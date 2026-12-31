@@ -129,7 +129,12 @@ function createRow(id: string) {
       if (!previous || ms !== read(previous) || (deadline && previous[deadline] !== check[deadline])) {
         const { summary, exact } = times[index]!;
         const empty = deadline ? "Not set" : "—";
-        summary.replaceChildren(age(ms, empty, deadline && check[deadline]));
+        if (label === "Received" && ms === null)
+          summary.replaceChildren(
+            <span class="report-dash">—</span>,
+            <span class="report-none">No reports received</span>,
+          );
+        else summary.replaceChildren(age(ms, empty, deadline && check[deadline]));
         exact.replaceChildren(exactTime(ms, empty));
         exact.toggleAttribute("data-overdue", !!deadline && check[deadline]);
       }
@@ -227,7 +232,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   let mounted = false;
   let sources: Source[] | undefined;
   let totalChecks = 0;
-  let sections = new Map<string, ReturnType<typeof sourceSection>>();
+  let sections = new Map<string, ReturnType<typeof sourceSection> | Element>();
   let bindings = new Map<string, SourceBinding>();
   for (const row of host.querySelectorAll<HTMLElement>("[data-check-id]")) {
     const source = row.closest<HTMLElement>("[data-source]")?.dataset.source;
@@ -252,22 +257,28 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       reportCount(sources.length, matches.length, "source"),
       " · " + reportCount(totalChecks, shown, "expected check"),
     );
-    const next = new Map<string, ReturnType<typeof sourceSection>>();
+    const next = new Map<string, ReturnType<typeof sourceSection> | Element>();
     const scroll = new Map<JSX.Element, number>();
     const groups = matches.map((group) => {
       const id = group.source.id;
-      if (!group.rows.length)
-        return (
-          <section data-source={id}>
-            <h2 data-owner={"source:" + id}>{id}</h2>
-            <p>No expected checks</p>
-          </section>
-        );
       const known = sections.get(id);
-      const view = known ?? sourceSection(id, expanded);
+      if (!group.rows.length) {
+        const empty =
+          known instanceof Element ? (
+            known
+          ) : (
+            <section data-source={id}>
+              <h2 data-owner={"source:" + id}>{id}</h2>
+              <p>No expected checks</p>
+            </section>
+          );
+        next.set(id, empty);
+        return empty;
+      }
+      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded);
       next.set(id, view);
       // Keep the operator's disclosures during polling, including the first read.
-      let open = !known || filtered ? group.exact || matches.length <= 4 : undefined;
+      let open = !known || known instanceof Element || filtered ? group.exact || matches.length <= 4 : undefined;
       if (!mounted) {
         const previous = host.querySelector('[data-source="' + id + '"]');
         const offset = previous?.querySelector(".table-scroll")?.scrollLeft;

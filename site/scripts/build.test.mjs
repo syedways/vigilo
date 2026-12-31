@@ -67,12 +67,16 @@ test("guide topic links reach every generated section in order", () => {
   assert.deepEqual(Array.from(jumps.matchAll(/href="#([^"]+)"/g), ([, id]) => id), sections);
 });
 
-test("each dashboard screenshot has a phone image in both themes", () => {
+test("each dashboard screenshot is keyboard accessible and has a phone image in both themes", () => {
   const gallery = pages.home.match(/<dialog\b[^>]*id="demo"[^>]*>([\s\S]*?)<\/dialog>/)?.[1];
   assert.ok(gallery);
   const slides = Array.from(gallery.matchAll(/<figure\b[^>]*>([\s\S]*?)<\/figure>/g));
   assert.ok(slides.length > 1);
   for (const [, slide] of slides) {
+    const frame = slide.match(/<div\b[^>]*role="region"[^>]*>/)?.[0];
+    assert.ok(frame);
+    assert.match(frame, /aria-label="[^"]+"/);
+    assert.match(frame, /tabindex="0"/);
     const pictures = Array.from(slide.matchAll(/<picture\b[^>]*data-theme="([^"]+)"[^>]*>([\s\S]*?)<\/picture>/g));
     assert.deepEqual(pictures.map(([, theme]) => theme).sort(), ["dark", "light"]);
     for (const [, , picture] of pictures) {

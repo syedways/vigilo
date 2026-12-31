@@ -83,8 +83,8 @@ mount("[data-nb-nav-list]", (filter) => {
     if (input.value.trim() === query) show(matchNavList(rows, query));
   };
 
-  const load = () =>
-    void loadNavList(url).catch(() => say("Filter unavailable"));
+  // Only an active query should announce a failure. Typing retries a failed preload.
+  const load = () => void loadNavList(url).catch(() => {});
 
   input.addEventListener("focus", load);
   input.addEventListener("input", update);

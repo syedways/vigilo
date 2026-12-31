@@ -16,7 +16,7 @@ first check](/start/first-website/). The dashboard is read-only.
 | Did an alert go out? | Open the incident and [inspect the delivery attempts](/operate/investigate/#trace-an-alert). |
 | Is a machine checking in? | In [**Reporting**](#inspect-check-ins-and-reports), choose **Agent check-ins** and read **Last contact**. |
 | Did a report arrive? | In **Source reports**, open the source and read **Received** on the check. |
-| Did the job succeed on time? | Expand the job and compare **Last success** with [**Success due**](/operate/missing-reports/). |
+| Is a successful run overdue? | Look for [**Success overdue**](/operate/missing-reports/). Expand the job to see **Last success** and **Success due**. |
 
 An agent can be online while a backup on that host is overdue. A source can
 also report results without an agent. Even if both are named `nas`, their
@@ -118,6 +118,10 @@ a new run for this check. A delayed run can arrive after a newer
 observation. Expand the row to compare exact times and read **Latest run**
 and **Evidence**. A dash means there's no recorded value. **Not set**
 means the check has no deadline of that kind.
+
+**Success due** is the deadline for the next successful run. Each qualifying
+success moves it forward. To tell whether a particular run was on time,
+compare **Observed** with the [deadline in effect before that run](/concepts/deadlines/).
 
 Select a check ID for its history. Long lists show ten agents or ten
 checks per source at first. Search and filters include the rest. Clear

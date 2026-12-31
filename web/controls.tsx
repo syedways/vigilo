@@ -242,7 +242,7 @@ export function listFilters<T extends string>(
   const state = read();
   const clear = clearFilters(doc, props.id, ["q", "status"], popstate);
   function update() {
-    clear.toggleAttribute("hidden", state.filter === "all");
+    clear.toggleAttribute("hidden", !state.query && state.filter === "all");
     if (toolbar.isConnected) render();
   }
   function controls() {

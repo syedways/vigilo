@@ -28,7 +28,7 @@ const ratio = (view: "desktop" | "phone") => {
   </div>
   {screenshots.map(({ title, alt, images }, i) => (
     <figure>
-      <div class="frame">
+      <div class="frame" role="region" aria-label={title} tabindex="0">
         <DashboardPicture images={images} alt={alt} />
       </div>
       <figcaption>{title} <span>{i + 1} / {screenshots.length}</span></figcaption>
@@ -49,6 +49,7 @@ const ratio = (view: "desktop" | "phone") => {
     max-width: 100%; max-height: 100%; overflow: auto; overscroll-behavior: contain;
     pointer-events: auto; border-radius: .75rem; outline-offset: -2px;
   }
+  .frame:focus-visible { outline: 2px solid var(--nb-brand); }
   .preview {
     background: var(--veil); margin: 3rem auto 0; border-radius: 1.44rem; padding: .5rem;
     border: 1px solid color-mix(in srgb,var(--nb-card) 80%,transparent);

@@ -67,7 +67,8 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(page.body).toContain("copy exit 23");
     for (const ms of [source.last_report_at_ms, now, source.checks[0].report_due_at_ms]) {
       const iso = new Date(ms).toISOString();
-      expect(page.body).toContain(`<time datetime='${iso}'>${iso} UTC</time>`);
+      const text = iso.slice(0, 19).replace("T", " ");
+      expect(page.body).toContain(`<time datetime='${iso}'>${text} UTC</time>`);
     }
     const sample = (await read("/checks/backup")).latest;
     expect(sample.result).toEqual(result);

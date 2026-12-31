@@ -568,7 +568,7 @@ describe("Overview", () => {
     const other = { ...check, id: "web", name: "Web", group: null, latest: null };
     const live = ui.start(overview(() => ({ checks: [check, other] })));
     await live.refresh();
-    const search = ui.get("#check-search");
+    const search = ui.get<HTMLInputElement>("#check-search");
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
     get(".group summary", ui.main).focus();
     check.latest = { ...sample, outcome: "down", reason: "timeout" };
@@ -576,12 +576,28 @@ describe("Overview", () => {
     expect(ui.main.querySelector(".group summary")).toBeNull();
     expect(document.activeElement).toBe(search);
     expect(select.hidden).toBe(false);
+    ui.get('[aria-controls="check-view"]').click();
     select.focus();
     check.group = null;
     await live.refresh();
     expect(select.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
     expect(Array.from(ui.main.querySelectorAll("thead th"), cell => cell.textContent)).not.toContain("Group");
+
+    check.group = "Hosts";
+    await live.refresh();
+    select.value = "group:Hosts";
+    select.dispatchEvent(new Event("change"));
+    search.value = "db";
+    search.dispatchEvent(new Event("input"));
+    const clear = ui.get<HTMLButtonElement>(".result-tools button");
+    expect(clear.hidden).toBe(false);
+    clear.focus();
+    check.group = null;
+    await live.refresh();
+    expect(clear.hidden).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(window.location.search).toBe("?q=db");
   });
 
   it("rejects probe incidents for current and removed agent contacts until recovery", async () => {

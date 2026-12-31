@@ -570,11 +570,12 @@ describe("Embedded dashboard in Chromium", () => {
         await machine.getByRole("button", { name: "Details for nas" }).tap();
         await expectLine(machine.locator(".mobile-detail + dd"), "2m30s");
         const clear = page.getByRole("button", { name: "Clear filters" });
-        expect(await clear.isVisible()).toBe(false);
+        expect(await clear.isVisible()).toBe(true);
         await page.setViewportSize({ width: 375, height: 844 });
         await page.locator('[data-focus="online"]').tap();
         expect(await clear.evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(50);
         await clear.tap();
+        expect(await clear.isVisible()).toBe(false);
         const name = page.getByRole("searchbox");
         expect(await name.inputValue()).toBe("");
         await name.fill("nas");
@@ -582,9 +583,10 @@ describe("Embedded dashboard in Chromium", () => {
         await reporting.getByRole("link", { name: "Source reports" }).tap();
         const search = page.getByRole("searchbox");
         await search.fill("nas");
-        expect(await clear.isVisible()).toBe(false);
+        expect(await clear.isVisible()).toBe(true);
         expect(await page.locator(".page-title").innerText()).toContain("1 of 21 sources");
         await search.fill("");
+        expect(await clear.isVisible()).toBe(false);
         const summary = page.locator("main summary").first();
         expect(await summary.locator("h2").innerText()).toBe("nas");
         expect(await summary.locator(".warnings > span").allTextContents()).toEqual([
@@ -601,18 +603,34 @@ describe("Embedded dashboard in Chromium", () => {
         expect(await received.isVisible()).toBe(true);
         expect(await received.evaluate((stamp: HTMLTimeElement) => Date.parse(stamp.dateTime))).toBeGreaterThanOrEqual(now);
         const summaryRow = row.locator("tr").first();
+        expect(await row.locator(".report-detail").isVisible()).toBe(false);
+        expect(await row.locator('[data-label="Last success"]').evaluate(el => getComputedStyle(el, "::before").content)).toBe('"· Last success "');
         const columns = () => summaryRow.locator(":scope > *").evaluateAll(cells =>
           cells.map(cell => [cell.getBoundingClientRect().left, cell.getBoundingClientRect().width]));
         const before = await columns();
         await row.getByRole("button", { name: "Details for backup" }).tap();
+        expect(await row.locator(".report-detail").isVisible()).toBe(true);
+        expect(await row.locator(".report-detail").evaluate(el => getComputedStyle(el).paddingRight)).toBe("0px");
         expect(await columns()).toEqual(before);
         expect(await received.isVisible()).toBe(true);
         for (const [label, hours] of [["Observed", 3], ["Last success", 29], ["Report due", 1], ["Success due", 5]] as const) {
           const time = row.locator('[data-field="' + label + '"] time');
           expect(await time.getAttribute("datetime")).toBe(new Date(now - hours * hour).toISOString());
           expect(await time.getAttribute("title")).toMatch(/GMT|UTC/);
+          expect(await time.textContent()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
           expect(await time.evaluate(stamp => stamp.getClientRects().length)).toBe(1);
         }
+        await page.setViewportSize({ width: 768, height: 844 });
+        const tabletToolbar = await page.locator(".toolbar").evaluate(bar => {
+          const input = bar.querySelector("input")!.getBoundingClientRect();
+          const group = bar.querySelector(".filter-group")!.getBoundingClientRect();
+          return { sameRow: Math.abs(group.top - input.top) < 8, width: group.width, total: bar.getBoundingClientRect().width };
+        });
+        expect(tabletToolbar.sameRow).toBe(true);
+        expect(tabletToolbar.width).toBeLessThan(tabletToolbar.total * 0.7);
+        const badgeTops = await summary.locator(".warnings > span").evaluateAll(items =>
+          items.map(item => Math.round(item.getBoundingClientRect().top)));
+        expect(Math.max(...badgeTops) - Math.min(...badgeTops)).toBeLessThanOrEqual(2);
         await page.setViewportSize({ width: 1366, height: 844 });
         await expectLine(row.locator('[data-label="Report due"] time[data-overdue]'), "1h overdue");
         await expectLine(row.locator('[data-label="Success due"] time[data-overdue]'), "5h overdue");
@@ -636,6 +654,16 @@ describe("Embedded dashboard in Chromium", () => {
         const nas = page.locator('[data-source="nas"]');
         const link = nas.getByRole("link", { name: "backup" });
         await duringRead(page, "**/api/v1/sources", () => page.goto("/sources"), async () => {
+          await page.setViewportSize({ width: 768, height: 844 });
+          const delivery = await nas.locator("summary").evaluate(el => {
+            const owner = el.querySelector("span[data-owner]")!;
+            const box = el.getBoundingClientRect();
+            const stamp = owner.getBoundingClientRect();
+            return { overflow: owner.scrollWidth - owner.clientWidth, gap: box.right - stamp.right };
+          });
+          expect(delivery.overflow).toBeLessThanOrEqual(1);
+          expect(delivery.gap).toBeGreaterThanOrEqual(8);
+          await page.setViewportSize({ width: 390, height: 844 });
           await nas.locator("summary").tap();
           await link.focus();
           await link.evaluate(element => element.scrollIntoView({ block: "center" }));
@@ -871,8 +899,10 @@ describe("Embedded dashboard in Chromium", () => {
     await reporting.getByRole("link", { name: "Agent check-ins" }).press("Enter");
     const row = page.locator('[data-agent-name="archive"]');
     await expectLine(row.locator(".pill"), "Never seen");
+    expect(await row.locator('[data-label="Last contact"]').isVisible()).toBe(false);
+    expect(await row.locator(".report-detail").isVisible()).toBe(false);
     await row.getByRole("button").tap();
-    expect(await row.locator('[data-label="Last contact"]').isVisible()).toBe(true);
+    expect(await row.locator('[data-field="Last contact"]').isVisible()).toBe(true);
     await page.getByRole("link", { name: "Back to Top" }).press("Enter");
     await page.waitForURL("**/agents#top");
     await page.keyboard.press("Tab");
