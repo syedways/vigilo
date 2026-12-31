@@ -111,6 +111,11 @@ raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
 
+[tasks."web:fmt"]
+description = "Format dashboard sources"
+dir = "{{config_root}}/web"
+run = "bun fmt"
+
 [tasks."web:check"]
 depends = ["web:deps"]
 description = "Check dashboard formatting, types and lint rules"
@@ -201,7 +206,22 @@ run = [
 
 [tasks."test:browser"]
 description = "Run the Chromium dashboard tests against the built Vigilo binary"
-run = "bun test ./tests/browser/*.test.ts"
+run = '''
+#!/bin/sh
+if [ -z "${VIGILO_TEST_BINARY+x}" ]; then
+  binary=target/.lisette/bin/vigilo
+  if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
+    echo "Warning: $binary is missing or not executable. Run 'mise run build' before browser tests." >&2
+  else
+    for asset in assets/dist/*; do
+      [ -f "$asset" ] && [ "$asset" -nt "$binary" ] || continue
+      echo "Warning: $binary is older than $asset. Run 'mise run build' before browser tests." >&2
+      break
+    done
+  fi
+fi
+exec bun test ./tests/browser/*.test.ts "$@"
+'''
 
 [tasks."test:dashboard"]
 description = "Build Vigilo and test dashboard state, embedded assets, live views and Chromium interactions"
