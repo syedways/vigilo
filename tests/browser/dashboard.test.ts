@@ -98,9 +98,14 @@ async function withPage(browser: Browser, address: string, use: (page: Page) => 
   });
   page.setDefaultTimeout(5_000);
   const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
+  page.on("pageerror", error => {
+    if (errors.length < 3) errors.push(error.message.slice(0, 240));
+  });
   try {
     await use(page);
+  } catch (error) {
+    if (error instanceof Error && errors.length) error.message += "\nBrowser errors\n" + errors.join("\n");
+    throw error;
   } finally {
     // A navigation can show cached data while a routed refresh is still in flight.
     await page.unrouteAll({ behavior: "wait" });
@@ -165,6 +170,24 @@ async function expectLine(label: Locator, text: string) {
 }
 
 describe("Embedded dashboard in Chromium", () => {
+  it("reports browser errors alone and alongside the original test failure", async ({ browser }) => {
+    const address = "http://127.0.0.1";
+    const failInPage = async (page: Page) => {
+      const received = page.waitForEvent("pageerror");
+      await page.evaluate(() => queueMicrotask(() => { throw new Error("sample page error"); }));
+      await received;
+    };
+    await expect(withPage(browser, address, failInPage)).rejects.toThrow("sample page error");
+
+    const failure = new Error("sample assertion");
+    await expect(withPage(browser, address, async page => {
+      await failInPage(page);
+      throw failure;
+    })).rejects.toBe(failure);
+    expect(failure.message).toContain("sample assertion");
+    expect(failure.message).toContain("sample page error");
+  }, timeout);
+
   for (const width of [320, 1366]) {
     it(`shows an empty resource inventory at ${width}px when no resources are configured`, async ({ dashboard: { page } }) => {
       await page.setViewportSize({ width, height: 844 });
