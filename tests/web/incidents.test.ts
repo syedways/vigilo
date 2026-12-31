@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, mock, onTestFinished, setSystemTime } from "bun:test";
+import { describe, expect, it, jest, mock, onTestFinished, setSystemTime } from "bun:test";
 import { localTime, shortTime } from "../../web/time";
 import {
   automation,
@@ -503,6 +503,25 @@ describe("Incidents dashboard", () => {
     expect(ui.main.textContent).toContain("No incidents match the active filters.");
   });
 
+  it("does not reuse paged detail or non-numeric incident queries as synchronous matches", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    const { live } = startHistory(ui, {});
+    await nextTurn();
+    await clickAndWait(ui.get("#older-notifications"));
+    expect(ui.main.textContent).toContain("No older notifications recorded.");
+
+    // Returning to Latest notifications from a paged cursor must not synchronously render the stale older page.
+    ui.get("#latest-notifications").click();
+    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    await nextTurn();
+    expect(ui.main.querySelector("#attempts-7")).not.toBeNull();
+
+    // Non-numeric incident query param must not treat cached detail as a match.
+    ui.triggerPopState("/incidents?incident=abc");
+    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    await live.refresh();
+  });
+
   it("protects paused navigation during interruptions, retries and access loss", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=3");
     const newest = firingPage([{ ...selected, id: 3 }], "old+");
@@ -550,13 +569,18 @@ describe("Incidents dashboard", () => {
     await retry;
     expectDetail(2);
     const releaseNavigation = holdNextRead();
-    ui.triggerPopState("/incidents?incident=3");
-    // Fast navigation keeps the list mounted without flashing a skeleton while dropping stale detail.
-    expect(ui.main.querySelector(".skeleton")).toBeNull();
-    expect(ui.main.querySelector("#incident-list")).not.toBeNull();
-    expect(ui.main.querySelector(".check-detail")).toBeNull();
-    await Bun.sleep(160);
-    expectLoading();
+    jest.useFakeTimers();
+    try {
+      ui.triggerPopState("/incidents?incident=3");
+      // Fast navigation keeps the list mounted without flashing a skeleton while dropping stale detail.
+      expect(ui.main.querySelector(".skeleton")).toBeNull();
+      expect(ui.main.querySelector("#incident-list")).not.toBeNull();
+      expect(ui.main.querySelector(".check-detail")).toBeNull();
+      jest.advanceTimersByTime(150);
+      expectLoading();
+    } finally {
+      jest.useRealTimers();
+    }
     releaseNavigation();
     await nextTurn();
     expectDetail(3);

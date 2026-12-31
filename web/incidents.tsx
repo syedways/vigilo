@@ -209,6 +209,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   let activeAtNavigation: Element | null = null;
   let lastData: Snapshot | undefined;
   let lastListKey = "";
+  let lastDetailPaged = false;
   let navigating = false;
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
@@ -370,18 +371,21 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     params = next;
     checkInput.value = params.get("check") ?? "";
     stateInput.value = params.get("state") ?? "";
+    const hasIncident = params.has("incident");
     const requestedIncident = Number(params.get("incident")) || 0;
+    const detailPaged = Boolean(
+      params.get("transition_cursor") || params.get("notif_cursor") || params.get("automation_cursor"),
+    );
     const sameDetail =
-      lastData &&
+      Boolean(lastData) &&
+      !lastDetailPaged &&
+      !detailPaged &&
       listKey(params) === lastListKey &&
-      !params.get("transition_cursor") &&
-      !params.get("notif_cursor") &&
-      !params.get("automation_cursor") &&
-      (!requestedIncident || lastData.detail?.item.id === requestedIncident);
+      (!hasIncident || (requestedIncident > 0 && lastData?.detail?.item.id === requestedIncident));
     clearLoadingTimer();
     signature = "";
     focusAfterNavigation = focus;
-    activeAtNavigation = doc.activeElement;
+    activeAtNavigation = host.contains(doc.activeElement) ? doc.activeElement : null;
     if (sameDetail && lastData) {
       navigating = false;
       pinned = lastData.detail?.item.id ?? 0;
@@ -395,6 +399,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         loadingTimer = undefined;
         if (navigating && !retry.isConnected) {
           lastData = undefined;
+          lastDetailPaged = false;
           host.replaceChildren(loading);
         }
       }, 150);
@@ -724,8 +729,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       if (!refreshing && (loading.isConnected || navigating)) {
         clearLoadingTimer();
         lastData = undefined;
+        lastDetailPaged = false;
         if (loading.isConnected) loading.replaceWith(retry);
-        else {
+        else if (!retry.isConnected) {
           pageTitle(doc, "Incident history and actions");
           host.replaceChildren(retry);
         }
@@ -735,6 +741,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       clearLoadingTimer();
       navigating = false;
       lastData = undefined;
+      lastDetailPaged = false;
       closeAttempts();
       signature = "";
       main.replaceChildren();
@@ -754,6 +761,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           if (navigating) {
             clearLoadingTimer();
             lastData = undefined;
+            lastDetailPaged = false;
             pageTitle(doc, "Incident history and actions");
             host.replaceChildren(retry);
           }
@@ -769,6 +777,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       pinned = data.detail?.item.id ?? 0;
       lastData = data;
       lastListKey = listKey(params);
+      lastDetailPaged = Boolean(
+        params.get("transition_cursor") || params.get("notif_cursor") || params.get("automation_cursor"),
+      );
       closeAttempts(data.detail?.notifications);
       render(data);
       signature = next;

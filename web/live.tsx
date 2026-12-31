@@ -159,7 +159,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   };
 
   const hidden = () => doc.visibilityState === "hidden";
-  const inactive = () => lifetime.aborted || hidden() || conn === "unauthorized" || navPaused;
+  const stagedPending = () => Boolean(stage && !stageCommitted);
+  const inactive = () => lifetime.aborted || (!stagedPending() && hidden()) || conn === "unauthorized" || navPaused;
 
   function cancel(suspend = true) {
     if (suspend) view.suspend?.();
@@ -339,7 +340,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       lastOkMs = Date.now();
       started = performance.now();
       ageMs = 0;
-      tickTimer ??= setInterval(syncStatusUi, 1000);
+      if (!hidden()) tickTimer ??= setInterval(syncStatusUi, 1000);
     }
   }
 

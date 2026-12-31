@@ -58,6 +58,7 @@ export interface LiveStage {
   fail(): void;
   afterRender(): void;
   controls?: LiveControls | undefined;
+  claimed?: boolean | undefined;
 }
 
 type PageInit = (doc?: Document, fetchFn?: FetchPage) => LiveHandle | undefined;
@@ -105,7 +106,10 @@ export function stageMain(doc: Document, page: PageId): HTMLElement | null {
 }
 
 export function claimStage(doc: Document): LiveStage | undefined {
-  return getRouter(doc)?.staging;
+  const stage = getRouter(doc)?.staging;
+  if (!stage || stage.claimed) return undefined;
+  stage.claimed = true;
+  return stage;
 }
 
 export function hasRouter(doc: Document): boolean {
@@ -478,6 +482,10 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       if (!hit) return;
       const { link, url } = hit;
       if (url.pathname === state.pathname) {
+        if (state.pending) {
+          state.pending.cancel();
+          state.activeControls?.resumeAfterNav();
+        }
         if (url.search === win.location.search) {
           if (url.hash) return;
           event.preventDefault();
@@ -485,7 +493,6 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           return;
         }
         event.preventDefault();
-        state.pending?.cancel();
         win.history.pushState(null, "", url.pathname + url.search + url.hash);
         state.activeControls?.popstate();
         if (!url.hash) win.scrollTo(0, 0);
@@ -523,9 +530,10 @@ export function bootPage(page: PageId, init: PageInit) {
   if (typeof document === "undefined" || getRouter(document)) return;
   const main = document.querySelector<HTMLElement>(`main[data-vigilo-page="${page}"]`);
   if (!main) return;
-  installRouter(document);
+  const router = installRouter(document);
   if (page === "overview") setMonitorAllowed(document, Boolean(main.querySelector("[data-vigilo-monitor]")));
   const run = () => {
+    if (!main.isConnected || (router && router.seq > 0)) return;
     if (!document.querySelector("main a:active")) {
       const handle = init(document, fetch);
       if (handle) bindInitialHandle(document, handle);

@@ -5,7 +5,7 @@ import { initChecks } from "../../web/checks";
 import { initDashboard } from "../../web/dashboard";
 import { initIncidents } from "../../web/incidents";
 import { initResources } from "../../web/resources";
-import { bindInitialHandle, installRouter, setMonitorAllowed } from "../../web/router";
+import { bindInitialHandle, bootPage, installRouter, setMonitorAllowed } from "../../web/router";
 import { initSources } from "../../web/sources";
 import type { FetchPage } from "../../web/connection";
 import { emptyIncidents, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
@@ -229,6 +229,128 @@ describe("Shell router", () => {
     } finally {
       router.destroy();
       initial.destroy();
+      document.head.replaceChildren();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("cancels pending cross-page navigation and resumes polling on same-pathname clicks", async () => {
+    mountShell("http://127.0.0.1:8080/checks?q=edge");
+    const main = get("main");
+    main.dataset.vigiloPage = "checks";
+    main.innerHTML = "";
+    const slowAgents = Promise.withResolvers<Response>();
+    let statusReads = 0;
+    const fetchFn = apiFetch({
+      [statusPath]: () => {
+        statusReads++;
+        return jsonResponse(statusBody);
+      },
+      "/api/v1/agents": () => slowAgents.promise,
+    });
+    const router = installRouter(document, {
+      fetchFn,
+      importModule: async (url) => modules[url] ?? Promise.reject(new Error(url)),
+      skipStyles: true,
+    });
+    const initial = initChecks(document, fetchFn);
+    if (!initial || !router) throw new Error("failed to start checks");
+    bindInitialHandle(document, initial);
+    try {
+      await nextTurn();
+      const before = statusReads;
+      // Start a slow cross-page navigation, then click the same-path tab with a different query.
+      get<HTMLAnchorElement>('header nav a[href="/agents"]').click();
+      await nextTurn();
+      expect(get("main").getAttribute("aria-busy")).toBe("true");
+      get<HTMLAnchorElement>('header nav a[href="/checks"]').click();
+      await nextTurn();
+      expect(window.location.pathname).toBe("/checks");
+      expect(window.location.search).toBe("");
+      expect(get("main").getAttribute("aria-busy")).toBeNull();
+      // Polling resumed and manual Refresh works (not stuck in navPaused).
+      await initial.refresh();
+      expect(statusReads).toBeGreaterThan(before);
+
+      // Same-query click while a cross-page navigation is pending cancels it and stays on Checks.
+      get<HTMLAnchorElement>('header nav a[href="/agents"]').click();
+      await nextTurn();
+      get<HTMLAnchorElement>('header nav a[href="/checks"]').click();
+      slowAgents.resolve(jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents }));
+      await nextTurn();
+      expect(window.location.pathname).toBe("/checks");
+      expect(get("main").dataset.vigiloPage).toBe("checks");
+      expect(get("main").getAttribute("aria-busy")).toBeNull();
+    } finally {
+      router.destroy();
+      initial.destroy();
+      document.head.replaceChildren();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("completes staged cross-page navigation if the tab becomes hidden mid-transition", async () => {
+    mountShell();
+    const pendingAgents = Promise.withResolvers<Response>();
+    const fetchFn = apiFetch({ "/api/v1/agents": () => pendingAgents.promise });
+    const router = installRouter(document, {
+      fetchFn,
+      importModule: async (url) => modules[url] ?? Promise.reject(new Error(url)),
+      skipStyles: true,
+    });
+    const initial = initDashboard(document, fetchFn);
+    if (!initial || !router) throw new Error("failed to start overview");
+    bindInitialHandle(document, initial);
+    try {
+      await nextTurn();
+      get<HTMLAnchorElement>('header nav a[href="/agents"]').click();
+      // Hide tab while navigation is in flight; staged transition must still commit without deadlocking.
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await nextTurn();
+      pendingAgents.resolve(jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents }));
+      await nextTurn();
+      expect(window.location.pathname).toBe("/agents");
+      expect(get("main").dataset.vigiloPage).toBe("agents");
+      expect(get("main").getAttribute("aria-busy")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      router.destroy();
+      initial.destroy();
+      document.head.replaceChildren();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("does not allow deferred bootPage to steal a target route stage", async () => {
+    mountShell();
+    const main = get("main");
+    const link = document.createElement("a");
+    link.href = "/agents";
+    link.textContent = "Agents";
+    main.append(link);
+    // Simulate a server-rendered link held active when bootPage runs.
+    const originalQuery = document.querySelector.bind(document);
+    let active = true;
+    document.querySelector = ((selector: string) =>
+      selector === "main a:active" ? (active ? link : null) : originalQuery(selector)) as typeof document.querySelector;
+    let initialBooted = false;
+    try {
+      bootPage("overview", () => {
+        initialBooted = true;
+        return { destroy() {} };
+      });
+      // Release pointer and immediately navigate before the deferred animation frame runs.
+      active = false;
+      window.dispatchEvent(new Event("pointerup"));
+      const router = installRouter(document);
+      if (!router) throw new Error("missing router");
+      router.seq = 1;
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      expect(initialBooted).toBe(false);
+      router.destroy();
+    } finally {
+      document.querySelector = originalQuery;
       document.head.replaceChildren();
       document.body.replaceChildren();
     }
