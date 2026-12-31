@@ -100,14 +100,21 @@ fn resource_fallback_orders_primary_measurements_and_groups_large_numbers() {
           unit: "ticks",
           value: 10541040.0,
         },
+        Measurement {
+          metric: "memory_total_bytes",
+          unit: "bytes",
+          value: 8589934592.0,
+        },
+        Measurement { metric: "load_5m", unit: "tasks", value: 0.74 },
         Measurement { metric: "cpu_utilization", unit: "percent", value: 10.0 },
       ],
       ..,
     },
   )
   assert row.scope == "Host"
-  let assert [cpu, ticks] = row.readings
+  let assert [cpu, load5, memory, ticks] = row.readings
   assert cpu.label == "CPU utilization" && cpu.text == "10%"
+  assert load5.metric == "load_5m" && memory.metric == "memory_total_bytes"
   assert ticks.text == "10,541,040 ticks"
   assert resource_amount(999.75) == "999.75"
   assert resource_amount(1000.25) == "1,000.25"
@@ -467,6 +474,56 @@ fn resource_warnings_keep_service_failures_separate_from_current_accounting() {
   assert warning(Some(1073741824)) == ""
   // compare this observation with the limit even before the sustain period.
   assert warning(Some(1073741825)) == "Cgroup memory above 1 GiB"
+
+  let inode_policy = storage.AlertPolicy {
+    name: "inodes",
+    condition: storage.AlertCondition.Measurement(
+      storage.Threshold {
+        measurement: "available_inodes",
+        above: false,
+        limit: 100000,
+        clear_at: 120000,
+        sustain_ms: 0,
+      },
+    ),
+  }
+  let low_inodes = agent.ResourceEvidence {
+    scope: "filesystem",
+    total_bytes: Some(100),
+    available_bytes: Some(50),
+    total_inodes: Some(200000),
+    available_inodes: Some(99999),
+    read_only: Some(false),
+    ..,
+  }
+  assert resource_warning(
+    counted_report(1000, agent.ReportData.Resource(&low_inodes)),
+    Some(&inode_policy),
+  ) ==
+  "Free inodes below 100,000"
+
+  let temp_policy = storage.AlertPolicy {
+    name: "temp",
+    condition: storage.AlertCondition.Measurement(
+      storage.Threshold {
+        measurement: "temperature_millicelsius",
+        above: true,
+        limit: 80125,
+        clear_at: 75000,
+        sustain_ms: 0,
+      },
+    ),
+  }
+  let hot = agent.ResourceEvidence {
+    scope: "temperature",
+    temperature_millicelsius: Some(80500),
+    ..,
+  }
+  assert resource_warning(
+    counted_report(1000, agent.ReportData.Resource(&hot)),
+    Some(&temp_policy),
+  ) ==
+  "Temperature above 80.125°C"
 
   let unit = agent.UnitEvidence {
     load_state: "loaded",

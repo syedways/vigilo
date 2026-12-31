@@ -226,7 +226,10 @@ function inspectedFields(host: HTMLElement) {
   const doc = host.ownerDocument;
   const selection = doc.getSelection();
   const keys = new Set<string>();
-  for (const node of [doc.activeElement, selection?.isCollapsed ? null : selection?.anchorNode]) {
+  const nodes = selection?.isCollapsed
+    ? [doc.activeElement]
+    : [doc.activeElement, selection?.anchorNode, selection?.focusNode];
+  for (const node of nodes) {
     const element = node instanceof Element ? node : node?.parentElement;
     if (!element || !host.contains(element)) continue;
     const field = element.closest<HTMLElement>('tr[data-owner], a[data-focus^="metric:"]');
@@ -340,12 +343,15 @@ function detailView(
             report.
           </p>
           {trends.length > 0 && <div class="resource-series">{trends.map((s) => choice(s, true))}</div>}
-          {other.length > 0 && (
-            <details open={other.some((s) => inspected.has("metric:" + s.metric))}>
-              <summary id={"resource-more-" + row.id}>{other.length} more series · constants and counters</summary>
+          {other.length > 0 &&
+            (trends.length > 0 ? (
+              <details open={other.some((s) => inspected.has("metric:" + s.metric))}>
+                <summary id={"resource-more-" + row.id}>{other.length} more series · constants and counters</summary>
+                <div class="resource-series">{other.map((s) => choice(s, false))}</div>
+              </details>
+            ) : (
               <div class="resource-series">{other.map((s) => choice(s, false))}</div>
-            </details>
-          )}
+            ))}
         </div>
       )}
     </section>

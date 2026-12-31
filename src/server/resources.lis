@@ -1,4 +1,5 @@
 import "go:context"
+import "go:strconv"
 import "go:time"
 
 import "agent"
@@ -405,17 +406,21 @@ fn resource_warning(
 // keep the comparison exact. use a larger unit only for whole multiples.
 fn resource_limit(rule: storage.Threshold) -> string {
   let (_, unit) = measurement_info(rule.measurement)
-  if unit == "bytes" && rule.limit > 0 {
-    let mut amount = rule.limit
-    let mut scale = "B"
-    for suffix in ["KiB", "MiB", "GiB", "TiB", "PiB"] {
-      if amount % 1024 != 0 { break }
-      amount /= 1024
-      scale = suffix
-    }
-    return f"{amount} {scale}"
+  match unit {
+    "bytes" if rule.limit > 0 => {
+      let mut amount = rule.limit
+      let mut scale = "B"
+      for suffix in ["KiB", "MiB", "GiB", "TiB", "PiB"] {
+        if amount % 1024 != 0 { break }
+        amount /= 1024
+        scale = suffix
+      }
+      f"{amount} {scale}"
+    },
+    "inodes" => resource_amount(rule.limit as float64),
+    "celsius" => f"{strconv.FormatFloat(raw_measurement(rule.measurement, rule.limit).value, 'f' as byte, -1, 64)}°C",
+    _ => gauge_label(rule.measurement, rule.limit),
   }
-  gauge_label(rule.measurement, rule.limit)
 }
 
 fn resource_label(metric: string) -> string {
