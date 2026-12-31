@@ -91,7 +91,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
   </div>
 </footer>
 </html>
-{{define \"stamp\"}}{{if .}}<time datetime='{{.}}'>{{.}} UTC</time>{{else}}&mdash;{{end}}{{end}}
+{{define \"stamp\"}}{{if .}}<time datetime='{{.}}'>{{if eq (len .) 24}}{{slice . 0 10}} {{slice . 11 19}} UTC{{else}}{{.}}{{end}}</time>{{else}}&mdash;{{end}}{{end}}
 {{define \"report_stamp\"}}{{if .Iso}}<time datetime='{{.Iso}}'>{{.Text}}</time>{{else}}&mdash;{{end}}{{end}}
 "
 

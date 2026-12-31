@@ -463,7 +463,8 @@ describe("Server integration", () => {
       expect(await read("/checks/mixed/incident")).toMatchObject({ state: "firing", reason: "certificate_unverified" });
       const page = (await request(address, "/checks?check=https_site")).body;
       const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
-      expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);
+      const expiryText = expiryIso.slice(0, 19).replace("T", " ");
+      expect(page).toContain(`<time datetime='${expiryIso}'>${expiryText} UTC</time>`);
     }, { env: { SSL_CERT_FILE: certPath } });
 
     const untrustedConfig = await writeConfig(fixture.path, {
