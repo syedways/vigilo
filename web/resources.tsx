@@ -2,7 +2,7 @@
 /** @jsx h */
 import { type Child, h } from "./dom";
 import { DataTable, setFilter, viewParams } from "./controls";
-import { startAfterPress, startLive } from "./live";
+import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
 import { localizeTimes, relative } from "./time";
@@ -283,7 +283,7 @@ function select(doc: Document, name: string, options: Record<string, string>) {
 }
 
 export function initResources(doc: Document = document, fetchFn: FetchPage = fetch) {
-  const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="resources"]');
+  const main = stageMain(doc, "resources");
   const host = main?.querySelector<HTMLElement>("[data-vigilo-resources]");
   if (!main || !host) return;
   localizeTimes(host);
@@ -477,4 +477,4 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   return handle;
 }
 
-startAfterPress(initResources);
+bootPage("resources", initResources);

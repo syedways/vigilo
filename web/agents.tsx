@@ -6,7 +6,7 @@ import { agentIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { rememberInventory } from "./row-focus";
 import { localizeTimes } from "./time";
 import { rowToggle, listFilters, mountPage } from "./controls";
-import { startAfterPress, startLive } from "./live";
+import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import {
   type AgentFilter,
@@ -20,7 +20,7 @@ import {
 } from "./model";
 
 export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch) {
-  const main = doc.querySelector<HTMLElement>('main[data-vigilo-page="agents"]');
+  const main = stageMain(doc, "agents");
   if (!main) return;
   localizeTimes(main);
   let agents: AgentInfo[] = [];
@@ -122,4 +122,4 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
   });
 }
 
-startAfterPress(initAgents);
+bootPage("agents", initAgents);

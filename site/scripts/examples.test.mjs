@@ -44,3 +44,34 @@ test("regenerating examples retires both the snippet and the download", (t) => {
   assert.equal(readFileSync(guide, "utf8"), "Guides");
   assert.equal(readFileSync(spec, "utf8"), "{}");
 });
+
+test("the monitoring client checks the reader token file before sending it", async (t) => {
+  const token = "aB".repeat(32);
+  const origin = "https://monitor.example.org";
+  const request = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 403 }));
+  t.after(() => { delete globalThis.Bun; });
+  let run = 0;
+  function read(contents) {
+    globalThis.Bun = {
+      argv: ["bun", "read-monitoring.mjs", origin, "reader.token"],
+      file: () => new Blob([contents]),
+    };
+    return import(`../src/examples/read-monitoring.mjs?run=${run++}`);
+  }
+
+  for (const contents of [token, token + "\n", token + "\r\n"]) {
+    await assert.rejects(read(contents), /Monitoring request failed with HTTP 403/);
+    const [url, options] = request.mock.calls.at(-1).arguments;
+    assert.equal(url.href, origin + "/api/v1/server");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+    assert.equal(options.redirect, "error");
+  }
+
+  request.mock.resetCalls();
+  for (const contents of [
+    " " + token, "\uFEFF" + token, token + " ", token + "\r", token + "\n\n", token + "\r\nx",
+  ]) {
+    await assert.rejects(read(contents), /Invalid reader token/);
+  }
+  assert.equal(request.mock.callCount(), 0);
+});

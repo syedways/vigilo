@@ -6,7 +6,7 @@ import { countLabel, pageTitle } from "./shell";
 import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { rowToggle, listFilters } from "./controls";
 import { rememberInventory } from "./row-focus";
-import { startAfterPress, startLive } from "./live";
+import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import {
   type ExpectedCheck,
@@ -75,7 +75,8 @@ function checkRow(check: ExpectedCheck, hidden: boolean) {
 }
 
 export function initSources(doc: Document = document, fetchFn: FetchPage = fetch) {
-  const host = doc.querySelector<HTMLElement>("[data-vigilo-sources]");
+  const main = stageMain(doc, "sources");
+  const host = (main ?? doc).querySelector<HTMLElement>("[data-vigilo-sources]");
   if (!host) return;
   localizeTimes(host);
   let mounted = false;
@@ -173,4 +174,4 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   });
 }
 
-startAfterPress(initSources);
+bootPage("sources", initSources);
