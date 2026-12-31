@@ -17,6 +17,25 @@ export function setFilter(doc: Document, key: string, value: string) {
   win.history.replaceState(win.history.state, "", url);
 }
 
+export function clearFilters(doc: Document, search: string, keys: string[], restore: () => void) {
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const win = doc.defaultView;
+        if (!win) return;
+        const url = new URL(win.location.href);
+        for (const key of keys) url.searchParams.delete(key);
+        win.history.replaceState(win.history.state, "", url);
+        restore();
+        const input = doc.getElementById(search);
+        (input?.closest("[hidden]") ? doc.querySelector<HTMLElement>("main") : input)?.focus();
+      }}>
+      Clear filters
+    </button>
+  );
+}
+
 // A check's source stays selectable when its latest observation changes.
 // Incidents restore focus by ID instead of the check's data-focus key.
 export function sourceLink(source: string, id?: string) {
@@ -195,32 +214,39 @@ export function listFilters<T extends string>(
     return { query: params.get("q") ?? "", filter: filter[0] };
   }
   const state = read();
+  const clear = clearFilters(doc, props.id, ["q", "status"], popstate);
+  function update() {
+    clear.toggleAttribute("hidden", !state.query && state.filter === "all");
+    if (toolbar.isConnected) render();
+  }
   function controls() {
     return (
       <FilterToolbar
         {...props}
+        extra={clear}
         search={state.query}
         initialFilter={state.filter}
         onSearch={(value) => {
           state.query = value;
           setFilter(doc, "q", value);
-          render();
+          update();
         }}
         onFilter={(value) => {
           state.filter = value;
           setFilter(doc, "status", value === "all" ? "" : value);
-          render();
+          update();
         }}
       />
     );
   }
   const toolbar = controls();
+  update();
   function popstate() {
     const next = read();
     if (next.query === state.query && next.filter === state.filter) return;
     Object.assign(state, next);
     toolbar.replaceChildren(...controls().childNodes);
-    if (toolbar.isConnected) render();
+    update();
   }
   return { state, toolbar, popstate };
 }

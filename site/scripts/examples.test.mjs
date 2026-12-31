@@ -51,16 +51,16 @@ test("the monitoring client checks the reader token file before sending it", asy
   const request = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 403 }));
   t.after(() => { delete globalThis.Bun; });
   let run = 0;
-  function read(contents) {
+  function read(contents, address = origin) {
     globalThis.Bun = {
-      argv: ["bun", "read-monitoring.mjs", origin, "reader.token"],
+      argv: ["bun", "read-monitoring.mjs", address, "reader.token"],
       file: () => new Blob([contents]),
     };
     return import(`../src/examples/read-monitoring.mjs?run=${run++}`);
   }
 
   for (const contents of [token, token + "\n", token + "\r\n"]) {
-    await assert.rejects(read(contents), /Monitoring request failed with HTTP 403/);
+    await assert.rejects(read(contents), /GET \/api\/v1\/server returned HTTP 403/);
     const [url, options] = request.mock.calls.at(-1).arguments;
     assert.equal(url.href, origin + "/api/v1/server");
     assert.equal(options.headers.Authorization, "Bearer " + token);
@@ -73,5 +73,9 @@ test("the monitoring client checks the reader token file before sending it", asy
   ]) {
     await assert.rejects(read(contents), /Invalid reader token/);
   }
+  for (const address of [origin + "/api/v1", origin + "?q=1", origin + "#status", "https://admin@monitor.example.org"]) {
+    await assert.rejects(read(token, address), /Supply a server origin/);
+  }
+  await assert.rejects(read(token, "http://monitor.example.org"), /Use HTTPS/);
   assert.equal(request.mock.callCount(), 0);
 });

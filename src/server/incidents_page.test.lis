@@ -61,7 +61,7 @@ fn record_lookups_distinguish_missing_rows_from_interrupted_reads() -> Result<()
     "/api/v1/automations/1",
   ] {
     let assert Some((route, key)) = read_route(handler.read_routes, path)
-    let request = ReadRequest { route, key, .. }
+    let request = ReadRequest { route, key, client: ReadClient.Admin, .. }
     let read = |request_ctx| monitoring_read(
       handler,
       access,
@@ -317,7 +317,10 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert body.contains(
     "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
   )
-  assert body.contains("<h3>Notifications</h3>")
+  assert body.contains("<a href='#notifications'>Notifications</a>")
+  assert body.contains(
+    "<h3 id='notifications' tabindex='-1'>Notifications</h3>",
+  )
   let notification_id = storage.INCIDENTS_LIMIT + 1
   let notification = row(f"notification:{notification_id}")
   assert notification.contains(
@@ -325,8 +328,9 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   )
   assert notification.contains("<th scope='row'>ntfy_alerts</th>")
   assert body.contains("<details>")
-  assert body.contains("<summary id='attempts-")
-  assert body.contains(">2/5</summary>")
+  assert body.contains(
+    f"<summary id='attempts-{notification_id}'>2/5<span class='sr-only'> attempts for ntfy_alerts on open, notification #{notification_id}</span></summary>",
+  )
   let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
   assert first_attempt < second_attempt
@@ -338,7 +342,8 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   }
   assert row(f"attempt:{notification_id}:2").contains("upstream busy")
   assert body.contains("Older notifications")
-  assert body.contains("<h3>Automations</h3>")
+  assert body.contains("<a href='#automations'>Automations</a>")
+  assert body.contains("<h3 id='automations' tabindex='-1'>Automations</h3>")
   assert body.contains("wake")
   assert body.contains("Older automations")
   assert body.contains("Suppressed by gw; Silenced by maint")
@@ -430,7 +435,7 @@ fn assert_recovery_snapshot(t: TestContext, state: string) -> Result<(), error> 
       "<h2 data-parent='4:api:server:1000'>#4 Public API Open</h2>",
     )
   }
-  assert pinned.contains(">2/5</summary>")
+  assert pinned.contains(">2/5<span class='sr-only'> attempts")
   assert pinned.contains("<td>#2</td>")
   assert !pinned.contains("<td>#3</td>")
   assert !pinned.contains("Open → Recovered")
@@ -445,7 +450,7 @@ fn assert_recovery_snapshot(t: TestContext, state: string) -> Result<(), error> 
     "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
   )
   assert recovered.contains("Open → Recovered")
-  assert recovered.contains(">3/5</summary>")
+  assert recovered.contains(">3/5<span class='sr-only'> attempts")
   assert recovered.contains("<td>#3</td>")
   Ok(())
 }

@@ -94,6 +94,46 @@ describe("Live timers", () => {
     expect(polls).toEqual([0, 10_000, 40_000, 45_000]);
   });
 
+  it("ages the inventory independently of monitor retries and announces pause and resume", async () => {
+    using ui = createDomHarness("overview");
+    let healthy = false;
+    let polls = 0;
+    ui.start(async path => {
+      if (path === statusPath) polls++;
+      if (path === readinessPath) return healthy ? jsonResponse(ready) : jsonResponse({}, 503);
+      return read(path);
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ui.live.dataset.state).toBe("partial");
+    expect(get(".pill", ui.live).title).toBe("Updated " + localTime(incident.opened_at_ms));
+    expect(ui.banner.textContent).not.toContain("Last updated");
+    // The third partial update arrives after 10s and 20s retries. The next is due 40s later.
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(polls).toBe(3);
+    expect(ui.live.dataset.state).toBe("partial");
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(ui.live.dataset.state).toBe("stale");
+    expect(ui.banner.textContent).toContain("Waiting for fresh data");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics");
+    const pause = get("button", ui.live);
+    pause.click();
+    expect(ui.announce.textContent).toContain("Live updates paused.");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics");
+    pause.click();
+    expect(ui.announce.textContent).toContain("Live updates resumed.");
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ui.live.dataset.state).toBe("partial");
+    expect(get(".pill", ui.live).title).toBe("Updated " + localTime(Date.now()));
+    expect(ui.banner.textContent).not.toContain("Last updated");
+    healthy = true;
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(polls).toBe(5);
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.banner.hidden).toBe(true);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls).toBe(6);
+  });
+
   it("retries hung reads and ignores late replies after recovering without input", async () => {
     using ui = createDomHarness("overview");
     const headers = Promise.withResolvers<Response>();
@@ -474,6 +514,7 @@ describe("Overview", () => {
     expect(ui.main.querySelector('[data-group="attention"]')).toBeNull();
     expect(document.activeElement).toBe(ui.main.querySelector('details[open] [data-check-id="probe-00"] a'));
 
+    ui.main.insertAdjacentHTML("beforebegin", '<header class="page-title" data-page="Overview"><div class="crumb"><a></a></div><h1></h1><p></p></header>');
     checks = [
       { ...probe(3), id: "backup", name: "Backup", kind: "reported", stale: true, latest: null },
       { ...probe(1), id: "job-1", kind: "reported", stale: true, latest: null },
@@ -498,6 +539,7 @@ describe("Overview", () => {
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
     expect(warning.textContent).toBe("1 failed, 5 stale, 1 skipped");
+    expect(ui.get(".page-title p").textContent).toContain("5 of 6 checks need attention");
     expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
@@ -508,6 +550,7 @@ describe("Overview", () => {
     await live.refresh();
     expect(document.activeElement).toBe(ui.main.querySelector("#check-search"));
     expect(ui.main.textContent).toContain("No checks configured.");
+    expect(ui.get(".empty a").getAttribute("href")).toEndWith("/start/first-website/");
     expect(ui.get(".open-incidents").hidden).toBe(true);
   });
 
@@ -596,6 +639,7 @@ describe("Overview", () => {
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.get("article").textContent).toContain("Job failed");
+    expect(ui.get("article").textContent).toContain("Still open · 1 consecutive success");
     expect(ui.get('[data-check-id="backup"]').textContent).toContain("Up");
 
     checks = [{ ...backup, latest: { ...up, outcome: "down", reason: "local_unhealthy" } }];
@@ -887,6 +931,28 @@ describe("Overview", () => {
     expect(ui.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]')).toHaveLength(2);
   });
 
+  it("carries only inventory filters into Checks and clears a search without resetting presentation", async () => {
+    using ui = createDomHarness("overview", "http://localhost/?by=group&sort=name&status=attention&group=group:Storage&q=db&history=failures&other=bad");
+    const live = ui.start(overview(() => inventory));
+    await live.refresh();
+    const target = new URL(ui.get<HTMLAnchorElement>('tr[data-check-id="db"] a').href);
+    expect(target.pathname).toBe("/checks");
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db", check: "db",
+    });
+    const search = ui.get<HTMLInputElement>("#check-search");
+    search.value = "absent";
+    search.dispatchEvent(new Event("input"));
+    expect(ui.main.querySelector("tr[data-check-id]")).toBeNull();
+    const clear = ui.get<HTMLButtonElement>(".toolbar > button");
+    expect(clear.textContent).toBe("Clear filters");
+    clear.click();
+    expect(window.location.search).toBe("?by=group&sort=name&history=failures&other=bad");
+    expect(document.activeElement).toBe(ui.get("#check-search"));
+    expect(ui.main.querySelectorAll("tr[data-check-id]")).toHaveLength(inventory.checks.length);
+    expect(ui.get<HTMLButtonElement>(".toolbar > button").hidden).toBe(true);
+  });
+
   it("filters checks by search, health and group while preserving focus and URL state", async () => {
     using ui = createDomHarness("overview");
     const live = ui.start(overview(() => inventory));
@@ -998,6 +1064,7 @@ describe("Overview", () => {
     await live.refresh();
     expect(state()).toBe("Sign in required");
     expect(ui.banner.textContent).toContain("Reload to sign in");
+    expect(ui.live.querySelectorAll("button:disabled")).toHaveLength(2);
     status = 200;
     const before = requests;
     pause.click();

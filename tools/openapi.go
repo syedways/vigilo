@@ -368,6 +368,41 @@ func content(description string, shape, example object) object {
 	return object{"description": description, "content": object{"application/json": object{"schema": shape, "example": example}}}
 }
 
+func errorResponse(body object, status int, code, message string) object {
+	example := object{"error": object{"code": code, "message": message}}
+	shape := object{"allOf": []object{body, {"const": example}}}
+	description := message
+	if status == 400 || status == 403 {
+		// The explanation varies by request. Keep both fields visible to
+		// tools that replace nested properties when flattening allOf.
+		failure := maps.Clone(schemas["Failure"].(object))
+		fields := maps.Clone(failure["properties"].(object))
+		fields["code"] = object{"type": "string", "const": code}
+		fields["message"] = maps.Clone(fields["message"].(object))
+		fields["message"].(object)["examples"] = []string{message}
+		failure["properties"] = fields
+		failure["examples"] = []any{example["error"]}
+		shape = maps.Clone(schemas["ErrorBody"].(object))
+		shape["properties"] = object{"error": failure}
+		description = "Check the path and query parameters. The message explains which rule failed."
+		if status == 403 {
+			description = "Check the required reader scope, admin access, or loopback host."
+		}
+	}
+	response := content(description, shape, example)
+	switch status {
+	case 401:
+		response["headers"] = object{"WWW-Authenticate": object{
+			"required": true, "description": "Vigilo sends separate Bearer and Basic challenges.", "schema": object{"type": "string"},
+		}}
+	case 405:
+		response["headers"] = object{"Allow": object{
+			"required": true, "description": "Monitoring endpoints accept GET.", "schema": object{"type": "string", "const": "GET"},
+		}}
+	}
+	return response
+}
+
 func describeMeasurements(identity object) {
 	for _, name := range []string{"ResourceInfo", "ResourceHistory"} {
 		constrain(name, "id", identity)
@@ -425,7 +460,17 @@ func document() object {
 	resource := object{"id": "worker", "name": "Worker", "source": "host", "scope": "service", "guest": nil, "services": []string{}, "observed_at_ms": 1700000090000, "stale": false, "measurements": []object{{"metric": "memory_current_bytes", "unit": "bytes", "value": 4096}}}
 	times, memory := make([]any, 60), make([]any, 60)
 	times[59], memory[59] = resource["observed_at_ms"], 4096
+	routes := server.ReadRoutes()
+	var endpoints []server.Endpoint
+	for _, route := range routes {
+		if route.Access.Name() == "incidents" {
+			endpoints = append(endpoints, server.Endpoint{Path: route.Path, Access: route.Access.Name(), Query: route.Query})
+		}
+	}
 	operations := map[server.ReadTag]operation{
+		server.ReadIndex: {"listEndpoints", "Server", "List available endpoints",
+			"Start here with any reader token or admin credentials. The response lists the other GET endpoints you can use, including path templates and optional query parameters. This example uses a token with only the `incidents` scope.",
+			"Endpoints available with the supplied credentials.", server.EndpointList{}, object{"endpoints": endpoints}},
 		server.ReadServer: {"getServer", "Server", "Get server status and uptime",
 			"See when Vigilo started, how long it has been running, and whether active probes are waiting for the startup grace period to end. Uptime resets on restart.",
 			"Server start time, uptime, and startup grace period.", server.ServerInfo{}, serverInfo},
@@ -503,16 +548,18 @@ func document() object {
 			fmt.Sprintf("See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
 			"Last contact and online status.", server.AgentInfo{}, agentExample},
 	}
+	errorBody := schema(reflect.TypeFor[server.ErrorBody]())
+	constrain("Failure", "message", object{"minLength": 1, "description": "A human-readable explanation. Use `code` for automation."})
 	failures := object{}
 	paths := object{}
 	identity := object{"type": "string", "pattern": identityPattern}
-	cursor := object{"type": "string", "minLength": 1}
+	cursor := object{"name": "cursor", "in": "query", "description": "Omit on the first request. For older records, pass `next_cursor` from the previous page with the same filters. Stop at `null`.", "schema": object{"type": "string", "minLength": 1}}
 	notificationStatuses := wireValues(storage.NotificationStatusVariants())
 	automationStatuses := wireValues(storage.AutomationStatusVariants())
 	transportErrors := []string{"dns", "connect", "tls", "timeout"}
 	actionErrors := slices.Concat(transportErrors, []string{"http_status", "error"})
 	sampleReasons := slices.Concat(transportErrors, []string{"unexpected_response", "error", "job_failed", "local_unhealthy", "local_unavailable", "missing_report", "stale_success"})
-	for _, route := range server.ReadRoutes() {
+	for _, route := range routes {
 		tag := route.Operation.Tag
 		op, ok := operations[tag]
 		if !ok || paths[route.Path] != nil {
@@ -562,28 +609,34 @@ func document() object {
 			params = append(params, object{"name": "window", "in": "query", "description": "Choose how much resource history to include, ending at the time of the request.", "schema": object{"type": "string", "enum": []string{"1h", "24h", "7d"}, "default": "24h"}, "example": "1h"})
 		case server.ReadIncidentExport:
 			params = append(params,
-				object{"name": "after", "in": "query", "description": "Use `next_after` from the last page to get transitions with higher IDs.", "schema": object{"type": "integer", "format": "int64", "minimum": 0, "default": 0}},
+				object{"name": "after", "in": "query", "description": "After saving the whole page, pass `next_after` to get transitions with higher IDs. An empty page keeps the same checkpoint.", "schema": object{"type": "integer", "format": "int64", "minimum": 0, "default": 0}},
 				object{"name": "limit", "in": "query", "description": "Choose how many transitions to return per page.", "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
 			)
 		case server.ReadHistory:
 			params = append(params,
 				object{"name": "limit", "in": "query", "description": "Choose how many results to return per page.", "example": 1, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.HistoryLimit, "default": storage.HistoryLimit}},
-				object{"name": "cursor", "in": "query", "description": "Leave this out on the first request. For older results, use `next_cursor` from the previous page for this check.", "schema": cursor},
+				cursor,
 			)
 		case server.ReadIncidents:
 			params = append(params,
 				object{"name": "state", "in": "query", "description": "Filter by incident state (`firing` or `recovered`).", "schema": object{"type": "string", "enum": []string{"firing", "recovered"}}},
 				object{"name": "check", "in": "query", "description": "Filter by configured check ID.", "schema": identity},
 				object{"name": "limit", "in": "query", "description": "Choose how many incidents to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
-				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older incidents.", "schema": cursor},
+				cursor,
 			)
 		case server.ReadIncidentTransitions:
 			params = append(params,
 				object{"name": "limit", "in": "query", "description": "Choose how many transitions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
-				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older transitions.", "schema": cursor},
+				cursor,
 			)
 		case server.ReadActionSummaries:
-			params = append(params, object{"name": "incidents", "in": "query", "description": "Comma-separated list of distinct positive incident IDs.", "example": "1", "schema": object{"type": "string", "pattern": fmt.Sprintf("^[1-9][0-9]{0,18}(,[1-9][0-9]{0,18}){0,%d}$", server.MaxSummaryIds-1)}})
+			params = append(params, object{
+				"name": "incidents", "in": "query", "style": "form", "explode": false,
+				"description": fmt.Sprintf("Supply up to %d distinct positive incident IDs separated by commas.", server.MaxSummaryIds),
+				"example":     []int{1},
+				"schema": object{"type": "array", "minItems": 1, "maxItems": server.MaxSummaryIds, "uniqueItems": true,
+					"items": object{"type": "integer", "format": "int64", "minimum": 1, "maximum": int64(1<<63 - 1)}},
+			})
 		case server.ReadNotifications:
 			params = append(params,
 				object{"name": "incident", "in": "query", "description": "Filter by numeric incident ID.", "schema": object{"type": "integer", "format": "int64", "minimum": 1}},
@@ -591,12 +644,12 @@ func document() object {
 				object{"name": "destination", "in": "query", "description": "Filter by configured notification destination ID.", "schema": identity},
 				object{"name": "status", "in": "query", "description": "Filter by notification status.", "schema": object{"type": "string", "enum": notificationStatuses}},
 				object{"name": "limit", "in": "query", "description": "Choose how many notifications to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
-				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older notifications.", "schema": cursor},
+				cursor,
 			)
 		case server.ReadNotificationAttempts:
 			params = append(params,
 				object{"name": "limit", "in": "query", "description": "Choose how many notification attempts to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
-				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older notification attempts.", "schema": cursor},
+				cursor,
 			)
 		case server.ReadAutomations:
 			params = append(params,
@@ -605,11 +658,16 @@ func document() object {
 				object{"name": "automation", "in": "query", "description": "Filter by configured automation ID.", "schema": identity},
 				object{"name": "status", "in": "query", "description": "Filter by automation execution status.", "schema": object{"type": "string", "enum": automationStatuses}},
 				object{"name": "limit", "in": "query", "description": "Choose how many automation executions to return per page.", "example": 10, "schema": object{"type": "integer", "minimum": 1, "maximum": storage.IncidentsLimit, "default": storage.IncidentsLimit}},
-				object{"name": "cursor", "in": "query", "description": "Use `next_cursor` from a previous page to load older automation executions.", "schema": cursor},
+				cursor,
 			)
 		}
-		hasQuery := slices.ContainsFunc(params, func(p object) bool { return p["in"] == "query" })
-		if hasQuery != route.AllowsQuery {
+		var query []string
+		for _, param := range params {
+			if param["in"] == "query" {
+				query = append(query, param["name"].(string))
+			}
+		}
+		if !slices.Equal(query, route.Query) {
 			panic("query parameters disagree with route " + route.Path)
 		}
 		bodyType := reflect.TypeOf(op.body)
@@ -622,18 +680,22 @@ func document() object {
 			constrain(schemaName(bodyType), name, object{"examples": []any{example}})
 		}
 		responses := object{"200": content(op.response, shape, op.example)}
-		for _, reason := range server.ApiErrorVariants() {
-			if reason.Tag == server.ApiErrorMissing && !detail || reason.Tag == server.ApiErrorUnavailable && (tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
+		for _, reason := range server.ApiErrorExamples() {
+			if reason.Tag == server.ApiErrorMissing && !detail || reason.Tag == server.ApiErrorUnavailable && (tag == server.ReadIndex || tag == server.ReadServer || tag == server.ReadReadiness || tag == server.ReadSilences) {
 				continue
 			}
 			status, code, message := server.ErrorDetails(reason)
-			example := object{"error": object{"code": code, "message": message}}
-			failures[code] = content(message, object{"allOf": []object{schema(reflect.TypeFor[server.ErrorBody]()), {"const": example}}}, example)
+			if failures[code] == nil {
+				failures[code] = errorResponse(errorBody, status, code, message)
+			}
 			responses[fmt.Sprint(status)] = object{"$ref": "#/components/responses/" + code}
 		}
 		get := object{"operationId": op.id, "tags": []string{op.tag}, "summary": op.summary, "description": op.description, "parameters": params, "responses": responses}
-		if route.ReaderScope.IsNone() {
+		switch route.Access.Tag {
+		case server.ReadAccessAdmin:
 			get["security"] = []object{{"admin": []string{}}}
+		case server.ReadAccessScope:
+			get["security"] = []object{{"reader": []string{route.Access.Name()}}, {"admin": []string{}}}
 		}
 		paths[route.Path] = object{"get": get}
 	}
@@ -678,6 +740,8 @@ func document() object {
 		"CheckList":               "Configured checks in ascending ASCII order by ID.",
 		"NotificationAttemptInfo": "One attempt to send an incident notification.",
 		"NotificationAttemptList": "A notification and one page of its attempts from the same database snapshot.",
+		"EndpointList":            "Monitoring endpoints available to this caller.",
+		"Endpoint":                "One GET endpoint and its access requirement.",
 		"ErrorBody":               "Response body for a failed monitoring request.",
 		"Failure":                 "Use the error code to handle the failure in your client. The message is safe to display.",
 		"HistoryPage":             "One page of check results and a cursor you can use to request older results.",
@@ -702,6 +766,10 @@ func document() object {
 		schemas[name].(object)["description"] = description
 	}
 	describeMeasurements(identity)
+	constrain("EndpointList", "endpoints", object{"description": "Other GET endpoints available with these credentials."})
+	constrain("Endpoint", "path", object{"description": "Path on this server. Replace each placeholder with a URL-encoded identifier.", "pattern": "^/api/v1/"})
+	constrain("Endpoint", "access", object{"description": "Required reader scope, or `admin` for admin-only diagnostics.", "enum": []string{"monitoring", "incidents", "actions", "admin"}})
+	constrain("Endpoint", "query", object{"description": "Optional query parameter names. Specify each at most once.", "uniqueItems": true})
 	constrain("IncidentExport", "next_after", object{"description": "Pass this value as `after` to request the next page.", "minimum": 0})
 	constrain("IncidentExport", "transitions", object{"description": "Incident state changes in ascending transition ID order.", "maxItems": storage.IncidentsLimit})
 	for _, name := range []string{"CheckDetail", "CheckInfo", "CheckOverview"} {
@@ -992,8 +1060,8 @@ func document() object {
 		"info": object{
 			"title":   "Vigilo Monitoring API",
 			"version": "1.0.0-preview",
-			"description": "Use this read-only API to monitor server readiness and uptime, browse check results and resource history, and track incidents. Review actions such as notifications and automations, see which maintenance silences are active, and compare source deliveries with agent heartbeats.\n\n" +
-				"The monitoring API is in preview. To send agent heartbeats or report results from a source, use the [agent protocol](/reference/agent-protocol/), which has its own version.\n\n" +
+			"description": "Start with `GET /api/v1` to see which endpoints you can read. Poll `GET /api/v1/status?view=summary` for a compact snapshot of checks and agents. Follow an incident through recovery or export changes for another system.\n\n" +
+				"The monitoring API is in preview. To send heartbeats or results, use the [agent protocol](/reference/agent-protocol/). To validate a local script, see the [integration protocol](/reference/integration-protocol/).\n\n" +
 				"In password mode, send either a reader token or your admin credentials. If you've disabled authentication on a trusted loopback address, omit the `Authorization` header. Readiness diagnostics require admin credentials and are unavailable when authentication is disabled.\n\n" +
 				"Timestamps count milliseconds since midnight UTC on January 1, 1970. Use only the query parameters listed for each endpoint and specify each one once.",
 		},
@@ -1016,7 +1084,7 @@ func document() object {
 			"securitySchemes": object{
 				"reader": object{
 					"type": "http", "scheme": "bearer",
-					"description": "Use a reader token with the scope for this endpoint. `monitoring` covers server status, checks, resources, sources, and agents. `incidents` covers incidents and silences. `actions` covers action summaries, notifications, delivery attempts, and automations. Agent and source tokens can't read monitoring data.",
+					"description": "Use a reader token with the listed scope. Any reader can list available endpoints. Agent and source tokens can't read monitoring data.",
 				},
 				"admin": object{
 					"type": "http", "scheme": "basic",

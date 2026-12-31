@@ -57,7 +57,7 @@ export const docs = defineNimbusConfig({
         label: "Reference",
         collapsed: true,
         items: [
-          "reference/server", "reference/agent", "reference/source-plans",
+          "reference/cli", "reference/server", "reference/agent", "reference/source-plans",
           "reference/local-checks", "reference/reporting-cli", "reference/integration-protocol",
           "reference/agent-protocol", "reference/monitoring-api", "reference/compatibility",
         ],
@@ -73,6 +73,7 @@ export const docs = defineNimbusConfig({
         convention: "resource-action-v2",
         stripPathPrefixes: ["/api/v1"],
         operations: {
+          listEndpoints: "endpoints/list",
           getCheckHistory: "checks/history",
           getCheckIncident: "checks/incident",
           exportIncidents: "incidents/export",

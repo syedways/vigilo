@@ -37,7 +37,7 @@ function attemptLabel(n: Notification) {
   return (
     <span class="sr-only">
       {" "}
-      for {n.destination} on {label(n.event_kind)}
+      for {n.destination} on {label(n.event_kind)} · notification #{n.id}
     </span>
   );
 }
@@ -142,7 +142,7 @@ function actionSummary(counts: Counts) {
   const attention = Boolean(
     counts.failed || counts.automation_failed || counts.automation_uncertain || counts.automation_abandoned,
   );
-  return { label, attention };
+  return { label, attention, pending: counts.pending + counts.automation_pending };
 }
 
 function httpResult(status: number | null, detail: string | null) {
@@ -278,7 +278,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               <tr data-owner={owner} data-version={a.id}>
                 <td data-label="Attempt">
                   {"#" + a.attempt_number}
-                  <button {...rowToggle(owner + ":" + a.id, "attempt " + a.attempt_number)} />
+                  <button
+                    {...rowToggle(owner + ":" + a.id, "attempt " + a.attempt_number + " of notification #" + n.id)}
+                  />
                 </td>
                 <td data-label="Time">{time(a.attempted_at_ms)}</td>
                 <td data-label="Duration">{a.duration_ms + " ms"}</td>
@@ -450,7 +452,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         )}
         {title === "transitions" ? (
           rows.length > 0 && (
-            <ol class="timeline mt-4 list-none border-t border-hair pt-2 pl-2" data-list={title}>
+            <ol class="timeline mt-4 list-none pt-2 pl-2" data-list={title}>
               {rows}
             </ol>
           )
@@ -463,6 +465,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   function incidentFacts(detail: Detail) {
     const { item } = detail;
+    const notifications = !!detail.notifications.length || params.has("notif_cursor");
+    const automations = !!detail.automations.length || params.has("automation_cursor");
     return (
       <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
         <div class="detail-header">
@@ -486,6 +490,19 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             </dd>
           </div>
         </dl>
+        <p class="monitor-links">
+          {notifications && (
+            <a id="jump-notifications" href="#notifications">
+              Notifications
+            </a>
+          )}
+          {automations && (
+            <a id="jump-automations" href="#automations">
+              Automations
+            </a>
+          )}
+          {!notifications && !automations && "No notifications or automations recorded."}
+        </p>
         {incidentDiagnostic(detail)}
       </div>
     );
@@ -638,7 +655,10 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             {reasonLabel(i.reason)}
                           </span>
                           {notes(i)}
-                          <span class="action-count" data-attention={actions.get(i.id)?.attention}>
+                          <span
+                            class="action-count"
+                            data-attention={actions.get(i.id)?.attention}
+                            data-pending={!!actions.get(i.id)?.pending}>
                             {actions.get(i.id)?.label}
                           </span>
                         </div>

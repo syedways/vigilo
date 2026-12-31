@@ -33,7 +33,7 @@ fn readiness_captures_time_after_a_concurrent_recovery() -> Result<(), error> {
     handler,
     (handler.access)(),
     context.Background(),
-    ReadRequest { route, .. },
+    ReadRequest { route, client: ReadClient.Admin, .. },
     || {
       reads += 1
       now

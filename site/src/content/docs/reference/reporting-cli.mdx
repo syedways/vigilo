@@ -10,6 +10,18 @@ without a running agent. They never launch the job.
 
 ## Record one outcome
 
+Run this on the machine that owns the job. To try the command without
+sending or saving a result, use a sample exit status.
+
+```sh
+vigilo report --source nas --check backup --exit-status 23
+```
+
+Look for `"outcome":"failure"` and `"exit_status":23`. The reporter exits
+zero because it recorded the outcome successfully. For programs with
+special exit codes, choose the outcome explicitly. You can include the
+stage and elapsed time as evidence.
+
 ```sh
 vigilo report --source nas --check backup --outcome failure \
   --stage copy --exit-status 23 --duration-ms 41203
@@ -22,13 +34,17 @@ neither a configuration file nor a credential is needed.
 | --- | --- |
 | `--source` | Reporting source ID. Required on both commands, including retries. |
 | `--check` | Reported check ID. Required on `report`. |
-| `--outcome` | `success`, `failure` or `skipped`. Required unless using `--systemd`. |
+| `--outcome` | `success`, `failure`, or `skipped`. Takes precedence over inference from the exit status. |
 | `--run-id` | Identifier shared by outcomes of one execution. Defaults to a fresh random ID. |
 | `--observed-at-ms` | Positive Unix timestamp in decimal milliseconds. Leading zeros are allowed. Defaults to the current time. |
 | `--stage` | Optional stage identifier, such as `copy` or `verify`. |
-| `--exit-status` | Optional integer between 0 and 255. |
+| `--exit-status` | Integer from 0 to 255. Without `--outcome`, 0 means success and any other value means failure. |
 | `--duration-ms` | Optional elapsed job time in whole milliseconds, from 0 to 9,223,372,036,854. Omit if unknown. |
 | `--systemd` | Derive the outcome and evidence from the unit's completion metadata. |
+
+Supply `--outcome`, `--exit-status`, or both. With `--systemd`, omit
+those options and `--stage`. Pass each option once and omit unused values.
+An empty argument such as `--run-id ""` is an error.
 
 Use up to 128 lowercase ASCII letters, digits, hyphens or underscores for each
 source and check ID. The source name `server` is reserved. Stages use the same
@@ -50,6 +66,28 @@ For an [isolated script](/monitor/scripts/#report-script-results),
 use the script's source binding. The scheduler queues a single `script`
 observation for each admitted run. Per-output states and measurements stay
 local. Reserve job bindings for existing systemd services.
+
+## Preserve a shell job's exit status
+
+For jobs outside systemd, run the reporter after the last step you want
+to measure. Replace the backup command and queue path. Run as the queue
+owner and arrange [delivery from a separate timer](#queue-and-retry).
+This example preserves the job's status even with `set -e`.
+
+```sh
+status=0
+/usr/local/bin/backup || status=$?
+if ! vigilo report --source nas --check backup --exit-status "$status" \
+    --queue /var/lib/vigilo-nas/results.db
+then
+  printf '%s\n' 'Vigilo could not record the backup result' >&2
+fi
+exit "$status"
+```
+
+Capture the exit status before running cleanup or logging commands.
+For a pipeline, check how your shell reports earlier failures. In Bash,
+use `set -o pipefail` when any failed step should fail the job.
 
 ## Run local checks
 
@@ -257,6 +295,9 @@ the new queue before restarting any remaining producers and delivery.
 A nonzero exit status indicates a CLI or delivery error. A successfully
 recorded failure outcome returns zero. Run reporting after cleanup, preserve
 the job's original exit status and check the reporter's errors separately.
+JSON on stdout by itself proves neither durable storage nor delivery.
+A write to stdout can fail after the queue has saved the result. Inspect
+the queue before replaying saved JSON.
 
 - Automatic timers pass `--due-only` with `--flush`. After a transport
   failure or temporary rejection, retry delays start at five seconds and

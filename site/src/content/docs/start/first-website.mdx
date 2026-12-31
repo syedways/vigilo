@@ -4,7 +4,7 @@ description: Create a password-protected server on Linux, check an HTTP response
 aiGenerated: true
 ---
 
-Use a Linux machine with a browser, a free loopback port 8080 and a
+Use a Linux machine with a browser, a free loopback port, and a
 website it can reach. Stop any running demo with Ctrl+C. If you don't
 have `vigilo` on your path, open a shell on x86-64 Linux with Nix and
 flakes enabled.
@@ -18,28 +18,30 @@ nix shell github:syedways/vigilo
 Run these commands as the account that will run Vigilo. Work in a
 writable directory where you want to keep the database. Use a real
 directory path without symlinks or `..`. Replace `https://example.com/`
-with the final URL of a public page you operate. Leave secrets out of
-the URL.
+with the final URL of a public page you operate. Keep the quotes around
+the whole argument so the shell preserves characters like `&`. Leave secrets out of the URL.
 
 ```sh
-vigilo init monitor https://example.com/
+vigilo init monitor 'homepage=https://example.com/'
 vigilo config show monitor/vigilo.toml
 ```
 
-`init` prints the path to a new configuration. If `monitor` already
-exists, choose another directory name and use it throughout. You can
-supply several URLs separated by spaces to create one check per site.
+`init` prints the path to a new configuration. Look for `homepage` in the
+JSON from `config show`. The check ID ties future results to the same
+history even if you change the URL. To monitor several pages, give each
+one a [distinct ID and URL](/reference/cli/#create-a-server).
 
-In the JSON from `config show`, find the check ID starting with `site-`.
-Vigilo derives it from the URL. For a recognizable ID, edit
-`monitor/vigilo.toml` **before the first run**. Replace the entire
-`[server.checks.site-…]` heading with `[server.checks.homepage]`. Keep
-the generated `url` and `interval`. This ID ties future results to the
-same history, even if the URL changes.
+If `monitor` already exists, inspect it before continuing. To reuse an
+existing installation, start its server. For a new installation, choose
+a fresh directory and substitute its name throughout.
 
 ## Start the server
 
-Check the edited file. A successful validation is silent. Read the
+The default address is `127.0.0.1:8080`. If port 8080 is busy, change
+`listen` under `[server]` in `monitor/vigilo.toml` to `"127.0.0.1:8081"`
+and use port 8081 throughout.
+
+Check the configuration. A successful validation is silent. Read the
 generated admin password in a private terminal, keep it out of logs and
 start Vigilo in the foreground.
 
@@ -49,9 +51,11 @@ cat monitor/admin.password
 vigilo server monitor/vigilo.toml
 ```
 
-When Vigilo prints its listening address, open
-[the dashboard](http://127.0.0.1:8080/) and sign in as `admin` with
-the generated password. Keep the terminal open.
+Open the printed address (by default,
+[the local dashboard](http://127.0.0.1:8080/)) and sign in as `admin`
+with the generated password. Keep the terminal open. From another shell
+with Vigilo installed, run `vigilo ready http://127.0.0.1:8080` to check
+[server readiness](/operate/readiness/).
 
 ## Check the response
 

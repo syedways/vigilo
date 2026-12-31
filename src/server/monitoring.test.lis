@@ -100,7 +100,7 @@ fn availability_and_latest_sample_share_a_snapshot_during_recovery() -> Result<(
         handler,
         (handler.access)(),
         ctx,
-        ReadRequest { route, key, .. },
+        ReadRequest { route, key, client: ReadClient.Admin, .. },
         clock,
       )
       let assert Some(value) = assert_type<CheckDetail>(body)
@@ -759,7 +759,12 @@ fn status_summary_pins_evidence_and_checks_freshness_after_reads() -> Result<(),
     handler.read_routes,
     "/api/v1/status",
   )
-  let req = ReadRequest { route, query: "view=summary", .. }
+  let req = ReadRequest {
+    route,
+    query: "view=summary",
+    client: ReadClient.Admin,
+    ..,
+  }
   let read = |c| monitoring_read(handler, (handler.access)(), c, req, || now)
   let assert Ok(first) = read(ctx)
   let assert Some(before) = assert_type<StatusSnapshot<SampleSummary>>(first)
@@ -847,7 +852,7 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
     now = start
     let assert Some((route, key)) = read_route(handler.read_routes, path)
     assert route.operation == operation
-    let req = ReadRequest { route, key, .. }
+    let req = ReadRequest { route, key, client: ReadClient.Admin, .. }
     let mut clock_reads = 0
     let assert Ok(body) = monitoring_read(
       handler,

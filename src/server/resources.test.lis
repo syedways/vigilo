@@ -230,7 +230,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
     handler.read_routes,
     "/api/v1/resources",
   )
-  let req = ReadRequest { route, .. }
+  let req = ReadRequest { route, client: ReadClient.Admin, .. }
   let assert Ok(body) = monitoring_read(
     handler,
     (handler.access)(),
@@ -283,7 +283,12 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
     handler.read_routes,
     "/api/v1/status",
   )
-  let summary = ReadRequest { route: status, query: "view=summary", .. }
+  let summary = ReadRequest {
+    route: status,
+    query: "view=summary",
+    client: ReadClient.Admin,
+    ..,
+  }
   for (at, current) in [(1300, 1), (2299, 1), (2300, 0), (1299, 0)] {
     let assert Ok(response) = monitoring_read(
       handler,
@@ -386,6 +391,6 @@ fn resource_windows_reject_unbounded_or_ambiguous_queries() {
     "foo=1",
     "window=%ZZ",
   ] {
-    let assert Err(ApiError.Invalid) = resource_window(query)
+    let assert Err(ApiError.Invalid(_)) = resource_window(query)
   }
 }

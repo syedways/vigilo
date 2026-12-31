@@ -65,6 +65,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{end}}
 {{if .Selected}}
   <h2{{if .SelectedParent}} data-parent='{{.SelectedParent}}'{{end}}>#{{.Selected}}{{if .SelectedLabel}} {{.SelectedLabel}}{{end}}</h2>
+  <p>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
   {{if or .Transitions .TransitionResetHref}}
   <h3>Transitions</h3>
   {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
@@ -103,7 +104,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{if .TransitionNextHref}}<p><a id='older-transitions' href='{{.TransitionNextHref}}'>Older transitions</a></p>{{end}}
   {{end}}
   {{if or .Notifications .NotifResetHref}}
-  <h3>Notifications</h3>
+  <h3 id='notifications' tabindex='-1'>Notifications</h3>
   {{if .NotifResetHref}}<p><a id='latest-notifications' href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
     <div class='table-scroll' tabindex='0'>
@@ -115,6 +116,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <th scope='col'>Event</th>
             <th scope='col'>Status</th>
             <th scope='col'>Attempts</th>
+            <th scope='col'>Next attempt</th>
             <th scope='col'>HTTP status</th>
             <th scope='col'>Detail</th>
           </tr>
@@ -129,7 +131,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td>
               {{if .AttemptRows}}
                 <details>
-                  <summary id='attempts-{{.Id}}'>{{.Attempts}}</summary>
+                  <summary id='attempts-{{.Id}}'>{{.Attempts}}<span class='sr-only'> attempts for {{.Destination}} on {{.Event}}, notification #{{.Id}}</span></summary>
                   <div id='history-{{.Id}}' class='table-scroll' role='region' aria-labelledby='attempts-{{.Id}}' tabindex='0'>
                   <table>
                     <thead>
@@ -162,6 +164,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
                 {{.Attempts}}
               {{end}}
             </td>
+            <td>{{template \"stamp\" .NextAttempt}}</td>
             <td>{{if .LastStatus}}{{.LastStatus}}{{else}}&mdash;{{end}}</td>
             <td data-owner='result:{{.Id}}:{{.AttemptCount}}' data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
@@ -175,7 +178,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{end}}
   {{end}}
   {{if or .Automations .AutomationResetHref}}
-  <h3>Automations</h3>
+  <h3 id='automations' tabindex='-1'>Automations</h3>
   {{if .AutomationResetHref}}<p><a id='latest-automations' href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
   {{if .Automations}}
     <div class='table-scroll' tabindex='0'>
@@ -185,6 +188,8 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <th scope='col'>Automation</th>
             <th scope='col'>Kind</th>
             <th scope='col'>Status</th>
+            <th scope='col'>Attempted</th>
+            <th scope='col'>Duration</th>
             <th scope='col'>HTTP status</th>
             <th scope='col'>Detail</th>
           </tr>
@@ -194,7 +199,9 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
           <tr data-owner='automation:{{.Id}}'>
             <th scope='row'>{{.Automation}}</th>
             <td>{{.Kind}}</td>
-            <td>{{.Status}}</td>
+            <td>{{.Status}}{{if .ErrorCode}} <small>{{.ErrorCode}}</small>{{end}}</td>
+            <td>{{template \"stamp\" .AttemptedAt}}</td>
+            <td>{{if .Duration}}{{.Duration}}{{else}}&mdash;{{end}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
             <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
@@ -314,6 +321,7 @@ pub struct NotificationSummary {
   pub status: string,
   pub attempt_count: int,
   pub attempts: string,
+  pub next_attempt: string,
   pub last_status: string,
   pub detail: string,
   pub attempt_rows: Slice<AttemptSummary>,
@@ -322,6 +330,9 @@ pub struct NotificationSummary {
 pub struct AutomationSummary {
   pub id: int64,
   pub automation: string,
+  pub attempted_at: string,
+  pub duration: string,
+  pub error_code: string,
   pub kind: string,
   pub status: string,
   pub status_code: string,
@@ -494,7 +505,7 @@ fn incidents_page(
       "transition_cursor" => transition_cursor = value,
       "notif_cursor" => notif_cursor = value,
       "automation_cursor" => automation_cursor = value,
-      _ => return Err(ApiError.Invalid),
+      _ => return Err(ApiError.Invalid("Invalid incident query")),
     }
   }
   let notif_before = page_before(NOTIFICATIONS_CURSOR, notif_cursor)?
@@ -502,7 +513,7 @@ fn incidents_page(
   let before = page_before(INCIDENTS_CURSOR, cursor)?
   if !["", "firing", "recovered"].contains(state) || (check != "" &&
   !valid_identity(check)) {
-    return Err(ApiError.Invalid)
+    return Err(ApiError.Invalid("Invalid incident query"))
   }
   let silence_list = list_silences(silences, now_ms).silences
   let latest_href = if cursor == "" {
@@ -534,7 +545,9 @@ fn incidents_page(
       let _ = page_before(transition_key(id), transition_cursor)?
       return Err(ApiError.Missing)
     }
-    if transition_cursor != "" { return Err(ApiError.Invalid) }
+    if transition_cursor != "" {
+      return Err(ApiError.Invalid("Invalid incident query"))
+    }
     return Ok(page)
   }
   // pin lists, totals and histories to the same committed state. release before rendering.
@@ -570,7 +583,9 @@ fn incidents_page(
     parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   }
   if selected == 0 {
-    if transition_cursor != "" { return Err(ApiError.Invalid) }
+    if transition_cursor != "" {
+      return Err(ApiError.Invalid("Invalid incident query"))
+    }
     return Ok(page)
   }
   let summaries = action_summaries(Some(records), ctx, ids)?
@@ -680,7 +695,7 @@ fn serve_incidents(
     now,
   ) {
     Ok(page) => render_page(handler.incidents_page, response, page),
-    Err(ApiError.Invalid) => http.Error(
+    Err(ApiError.Invalid(_)) => http.Error(
       response,
       "invalid incident query",
       http.StatusBadRequest,
@@ -745,6 +760,7 @@ fn notification_summary(
     ),
     attempt_count: item.attempt_count,
     attempts: f"{item.attempt_count}/{item.max_attempts}",
+    next_attempt: item.next_attempt_at_ms.map_or("", format_utc_timestamp),
     last_status: item.last_status_code.map_or("", strconv.Itoa),
     detail: action_detail(item.last_status_code, item.last_error).unwrap_or(""),
     attempt_rows,
@@ -755,15 +771,16 @@ fn automation_summary(item: AutomationInfo) -> AutomationSummary {
   AutomationSummary {
     id: item.id,
     automation: item.automation,
+    attempted_at: item.attempted_at_ms.map_or("", format_utc_timestamp),
+    duration: item.duration_ms.map_or("", |ms| f"{ms} ms"),
+    error_code: item.error_code.unwrap_or(""),
     kind: item.kind,
     status: item.suppression_reason.map_or(
       item.status,
       |reason| f"{item.status} ({reason})",
     ),
     status_code: item.status_code.map_or("", strconv.Itoa),
-    detail: action_detail(item.status_code, item.detail).unwrap_or_else(
-      || item.error_code.unwrap_or(""),
-    ),
+    detail: action_detail(item.status_code, item.detail).unwrap_or(""),
   }
 }
 

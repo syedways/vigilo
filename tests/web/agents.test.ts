@@ -119,6 +119,11 @@ describe("Agents dashboard", () => {
     expect(ui.main.textContent).toContain("No agents match the active filter.");
     ui.get('button[data-focus="all"]').click();
     expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
+    ui.get<HTMLButtonElement>(".toolbar > button").click();
+    expect(window.location.search).toBe("");
+    expect(window.location.hash).toBe("#main-content");
+    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(12);
+    expect(document.activeElement).toBe(ui.get("#agent-search"));
   });
 
   it("preserves agent filters and focus, rejects invalid refreshes and stops on lost access", async () => {

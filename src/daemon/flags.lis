@@ -1,0 +1,77 @@
+import "go:errors"
+import "go:flag"
+import "go:io"
+import "go:strconv"
+
+struct Flags {
+  values: Map<string, string>,
+  switches: Map<string, bool>,
+  rest: Slice<string>,
+}
+
+impl Flags {
+  fn enabled(self, name: string) -> bool {
+    self.switches.get(name).unwrap_or(false)
+  }
+
+  fn require(self, name: string) -> Result<string, error> {
+    self.values.get(name).ok_or_else(|| errors.New(f"expected --{name}"))
+  }
+}
+
+// go flag diagnostics echo supplied values. report only known option names.
+fn parse_flags(
+  args: Slice<string>,
+  names: Slice<string>,
+  switches: Slice<string>,
+) -> Result<Flags, error> {
+  let mut flags = flag.NewFlagSet("", flag.ContinueOnError)
+  flags.SetOutput(io.Discard)
+  let mut values = Map.new<string, string>()
+  let mut toggles = Map.new<string, bool>()
+  let mut problem = "unknown option or missing value. Run with --help to see the options."
+  for name in names {
+    flags.Func(name, "", |value| {
+      if value.is_empty() {
+        problem = f"--{name} must not be empty"
+        return Err(errors.New(problem))
+      }
+      if value.starts_with("-") {
+        match name {
+          "queue" | "config" | "directory" => {
+            problem = f"expected a path for --{name}. Use './' before a filename starting with '-'."
+            return Err(errors.New(problem))
+          },
+          "token-file" | "server-url" => {
+            problem = f"expected a value for --{name}"
+            return Err(errors.New(problem))
+          },
+          _ => (),
+        }
+      }
+      if values.get(name).is_some() {
+        problem = f"specify --{name} only once"
+        return Err(errors.New(problem))
+      }
+      values[name] = value
+      Ok(())
+    })
+  }
+  for name in switches {
+    flags.BoolFunc(name, "", |value| {
+      if toggles.get(name).is_some() {
+        problem = f"specify --{name} only once"
+        return Err(errors.New(problem))
+      }
+      toggles[name] = strconv
+        .ParseBool(value)
+        .map_err(|_| {
+          problem = f"expected true or false for --{name}"
+          errors.New(problem)
+        })?
+      Ok(())
+    })
+  }
+  flags.Parse(args).map_err(|_| errors.New(problem))?
+  Ok(Flags { values, switches: toggles, rest: flags.Args() })
+}

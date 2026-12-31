@@ -30,7 +30,7 @@ const it = test.extend<{
       checks: {
         api: { ...probe, url: "http://127.0.0.1:1/" },
         ssh: { ...probe, address: "127.0.0.1:1" },
-        "media-volume": { ...job, collector: "mount" },
+        "media-volume": { ...job, collector: "mount", recovery_threshold: 1 },
         "nightly-backup": { ...job, success_within: "24h" },
       },
     });
@@ -288,6 +288,73 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await toggle.getAttribute("aria-expanded")).toBe("true");
     await toggle.press("Enter");
     expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+  }, timeout);
+
+  it("shows pending delivery on a recovered incident before expansion at phone width", async ({ dashboard: { page, recover } }) => {
+    await page.setViewportSize({ width: 320, height: 760 });
+    await recover();
+    await page.route("**/api/v1/action-summaries?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const row of json.summaries) row.counts.pending = 1;
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/v1/notifications?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const incident = Number(new URL(route.request().url()).searchParams.get("incident"));
+      json.notifications = [{
+        id: 1, incident_id: incident, check_id: "media-volume", event_id: "alert", event_kind: "open",
+        destination: "team", destination_kind: "webhook", status: "pending", suppression_reason: null,
+        created_at_ms: 1000, completed_at_ms: null, attempt_count: 0, max_attempts: 3, last_status_code: null,
+        last_error: null, next_attempt_at_ms: 2000,
+      }];
+      await route.fulfill({ response, json });
+    });
+    await visit(page, "/incidents?check=media-volume&state=recovered");
+    const row = page.locator(".incident-row");
+    expect(await row.getByText("1 pending").isVisible()).toBe(true);
+    expect(await row.getByRole("button").getAttribute("aria-expanded")).toBe("false");
+    await row.getByRole("link").press("Enter");
+    await page.locator(".incident-facts").getByRole("link", { name: "Notifications" }).press("Enter");
+    // The refreshed history can replace the heading and restore focus between locator calls.
+    await page.locator("#notifications:focus").waitFor();
+    await page.getByText("Next attempt", { exact: false }).waitFor();
+  }, timeout);
+
+  it("moves focus to main when clearing the last filter hides the empty inventory toolbar", async ({ dashboard: { page } }) => {
+    await page.route("**/api/v1/status?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, checks: [] } });
+    });
+    await visit(page, "/checks?q=retired");
+    await page.getByRole("button", { name: "Clear filters" }).press("Enter");
+    expect(await page.getByLabel("Search checks").isVisible()).toBe(false);
+    expect(await page.getByRole("main").evaluate(focused)).toBe(true);
+    await page.keyboard.press("Tab");
+    expect(await page.getByRole("link", { name: "Monitor your first website" }).evaluate(focused)).toBe(true);
+  }, timeout);
+
+  it("keeps a filtered check investigation through the breadcrumb and Back on a phone", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 320, height: 760 });
+    await visit(page, "/?q=media&status=attention&by=group");
+    const row = page.locator('[data-check-id="media-volume"]');
+    await row.getByRole("link").first().press("Enter");
+    const crumb = page.locator(".crumb a");
+    await crumb.waitFor();
+    expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+    await crumb.press("Enter");
+    await row.waitFor();
+    await page.locator('[data-state="live"]').waitFor();
+    expect(await page.getByLabel("Search checks").inputValue()).toBe("media");
+    expect(await page.getByRole("button", { name: "Needs attention" }).getAttribute("aria-pressed")).toBe("true");
+    await page.getByRole("button", { name: "Clear filters" }).tap();
+    expect(await page.getByLabel("Search checks").evaluate(focused)).toBe(true);
+    expect(new URL(page.url()).search).toBe("?by=group");
+    await page.goBack();
+    await crumb.waitFor();
+    expect(new URL(page.url()).searchParams.get("q")).toBe("media");
   }, timeout);
 
   it("supports keyboard navigation through an incident, back to its list and on to Agents", async ({ dashboard: { page } }) => {

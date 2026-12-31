@@ -212,6 +212,10 @@ describe("Resources", () => {
     expect(document.querySelectorAll("[data-resource]")).toHaveLength(1);
     expect(get('[data-focus="open:vm"]').getAttribute("href")).toContain("q=Web.1");
     expect(get('[data-focus="row-service:probe"]').getAttribute("href")).toBe("/checks?check=probe");
+    get<HTMLButtonElement>(".toolbar > button").click();
+    expect(document.activeElement).toBe(query);
+    expect(location.search).toBe("?sort=load_1m");
+    expect(document.querySelectorAll("[data-resource]")).toHaveLength(16);
     ui.triggerPopState(base+"?scope=filesystem");
     await nextTurn();
     expect(query.value).toBe("");
