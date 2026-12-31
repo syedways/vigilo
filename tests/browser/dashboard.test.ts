@@ -569,6 +569,30 @@ describe("Embedded dashboard in Chromium", () => {
     }, timeout);
   }
 
+  it("keeps the history destination when a different tab fails during Back", async ({ dashboard: { page } }) => {
+    await visit(page, "/?q=Edge");
+    const start = page.url();
+    const nav = page.getByRole("navigation");
+    const checks = page.locator('main[data-vigilo-page="checks"]');
+    await nav.getByRole("link", { name: "Checks" }).click();
+    await checks.waitFor();
+    await page.route("**/api/v1/resources", route => route.fulfill({ status: 503 }));
+
+    await duringRead(page, "**/api/v1/incidents?*", () => page.goBack(), async () => {
+      expect(await checks.getAttribute("aria-busy")).toBe("true");
+      await nav.getByRole("link", { name: "Resources" }).click();
+      await page.locator('main[data-vigilo-page="overview"]').waitFor();
+      await page.locator('[data-state="live"]').waitFor();
+      expect(page.url()).toBe(start);
+      expect(await page.getByLabel("Search checks").inputValue()).toBe("Edge");
+      await page.goForward();
+      await checks.waitFor();
+    });
+    await afterPaint(page);
+    expect(await checks.getAttribute("aria-busy")).toBeNull();
+    expect(page.url()).toBe(new URL("/checks", start).href);
+  }, timeout);
+
   for (const destination of ["link", "main", "header"]) {
     it(`leaves focus on the ${destination} after a failed check navigation`, async ({ dashboard: { page } }) => {
       await visit(page, "/sources");

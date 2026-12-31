@@ -312,9 +312,10 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
 
+  const { location } = win;
   const push = (url: URL) => win.history.pushState(null, "", url.pathname + url.search + url.hash);
   const state: RouterState = {
-    pathname: win.location.pathname,
+    pathname: location.pathname,
     version: assetVersion(doc),
     seq: 0,
     prefetched: new Set(),
@@ -323,11 +324,11 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     async go(url, mode, trigger) {
       if (signal.aborted) return;
       const route = routeFor(url.pathname);
-      if (!route) return win.location.assign(url.href);
+      if (!route) return location.assign(url.href);
       state.pending?.cancel();
       const navId = ++state.seq;
       const oldMain = doc.querySelector<HTMLElement>("main[data-vigilo-page]");
-      if (!oldMain) return win.location.assign(url.href);
+      if (!oldMain) return location.assign(url.href);
 
       const origin = trigger && oldMain.contains(trigger) ? trigger : doc.activeElement;
       const fromMain = oldMain.contains(origin);
@@ -355,8 +356,8 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       const fallback = () => {
         cleanup();
         releaseOld();
-        if (mode === "pop") win.location.reload();
-        else win.location.assign(url.href);
+        if (mode === "pop") location.reload();
+        else location.assign(url.href);
       };
       const pending = {
         cancel() {
@@ -423,7 +424,8 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           cleanup();
           nextHandle?.destroy();
           releaseOld();
-          if (mode === "pop") return win.location.reload();
+          // A push can supersede Back or Forward after the address has already moved.
+          if (mode === "pop" || location.pathname !== state.pathname) return location.reload();
           // Inert drops keyboard focus. Try the link first, then the retained main if it can no longer take focus.
           if (origin instanceof HTMLElement && oldMain.contains(origin)) focusIfLost(origin);
           focusIfLost(oldMain);
@@ -499,7 +501,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           state.activeControls?.resumeAfterNav();
         }
         // Back or Forward can move the address before the new view commits.
-        if (url.pathname === win.location.pathname && url.search === win.location.search) {
+        if (url.pathname === location.pathname && url.search === location.search) {
           if (url.hash) return;
           event.preventDefault();
           win.scrollTo(0, 0);
@@ -520,7 +522,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   win.addEventListener(
     "popstate",
     () => {
-      const url = new URL(win.location.href);
+      const url = new URL(location.href);
       if (url.pathname === state.pathname) {
         state.pending?.cancel();
         state.activeControls?.resumeAfterNav();
