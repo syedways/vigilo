@@ -294,6 +294,49 @@ describe("Resources", () => {
     expect(open()).toEqual([]);
   });
 
+  it("keeps the inspected row visible when a source appears or recovers", async () => {
+    using ui = createDomHarness("resources", base);
+    let data = list(host);
+    const handle = ui.start(async () => jsonResponse(data));
+    await nextTurn();
+    const second = { ...host, id: "beta", source: "server2" };
+    const reading = () => get('[data-focus="reading:alpha:cpu_utilization"]');
+    reading().focus();
+    data = list(host, { ...second, stale: true });
+    await handle.refresh();
+    expect(document.activeElement).toBe(reading());
+    expect(reading().closest("details")?.open).toBe(true);
+
+    reading().blur();
+    const meta = () => get('[data-resource="beta"] th small');
+    const selected = document.getSelection()!;
+    selected.selectAllChildren(meta());
+    data = list(host, second);
+    await handle.refresh();
+    expect(meta().closest("details")?.open).toBe(true);
+    expect(selected.toString()).toBe("Host · beta");
+    expect(meta().contains(selected.anchorNode)).toBe(true);
+    selected.removeAllRanges();
+  });
+
+  it("keeps a focused trend reachable when its values become constant", async () => {
+    using ui = createDomHarness("resources", base + "?resource=alpha&window=1h");
+    const data = series();
+    const load = data.series.find(s => s.metric === "load_5m")!;
+    load.values[56] = 7;
+    load.maximum = 7;
+    load.mean = 3;
+    const handle = ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(host) : data));
+    await nextTurn();
+    const link = () => get('[data-focus="metric:load_5m"]');
+    expect(link().closest("details")).toBeNull();
+    link().focus();
+    load.values[56] = load.maximum = load.mean = 1;
+    await handle.refresh();
+    expect(link().closest("details")?.open).toBe(true);
+    expect(document.activeElement).toBe(link());
+  });
+
   it("distinguishes bytes from percentage, excluding overdue readings and undefined shares from those rankings", async () => {
     using ui = createDomHarness("resources", base + "?scope=filesystem&sort=available_percent");
     function filesystem(id: string, free: number, size: number): Resource {

@@ -597,6 +597,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     const offsets = Array.from(host.querySelectorAll("[id^=history-]"), (el) => [el, el.scrollLeft] as const);
     pageTitle(
       doc,
+      "",
       selected
         ? { title: "Incident #" + selected.id, back: "/incidents" + query({ state, check, cursor }) }
         : undefined,
@@ -755,7 +756,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         lastDetailPaged = false;
         if (loading.isConnected) loading.replaceWith(retry);
         else if (!retry.isConnected) {
-          pageTitle(doc);
+          pageTitle(doc, "");
           host.replaceChildren(retry);
         }
       }
@@ -785,7 +786,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             clearLoadingTimer();
             lastData = undefined;
             lastDetailPaged = false;
-            pageTitle(doc);
+            pageTitle(doc, "");
             host.replaceChildren(retry);
           }
         }

@@ -220,6 +220,22 @@ function currentValues(row: Resource) {
   ];
 }
 
+// A refresh can put an existing reading inside a new source group or
+// move a trend into the list of constants. Keep the inspected field visible.
+function inspectedFields(host: HTMLElement) {
+  const doc = host.ownerDocument;
+  const selection = doc.getSelection();
+  const keys = new Set<string>();
+  for (const node of [doc.activeElement, selection?.isCollapsed ? null : selection?.anchorNode]) {
+    const element = node instanceof Element ? node : node?.parentElement;
+    if (!element || !host.contains(element)) continue;
+    const field = element.closest<HTMLElement>('tr[data-owner], a[data-focus^="metric:"]');
+    const key = field?.dataset.owner ?? field?.dataset.focus;
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
 function detailView(
   row: Resource,
   data: ResourceHistory,
@@ -228,6 +244,7 @@ function detailView(
   reason: RenderReason,
   link: Link,
   inspection: Inspection | undefined,
+  inspected: Set<string>,
   remember: (value?: Inspection) => void,
 ) {
   const series = order.flatMap((key) => data.series.filter((s) => s.metric === key));
@@ -324,7 +341,7 @@ function detailView(
           </p>
           {trends.length > 0 && <div class="resource-series">{trends.map((s) => choice(s, true))}</div>}
           {other.length > 0 && (
-            <details>
+            <details open={other.some((s) => inspected.has("metric:" + s.metric))}>
               <summary id={"resource-more-" + row.id}>{other.length} more series · constants and counters</summary>
               <div class="resource-series">{other.map((s) => choice(s, false))}</div>
             </details>
@@ -505,7 +522,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     );
   };
 
-  function renderList(state: Snapshot) {
+  function renderList(state: Snapshot, inspected: Set<string>) {
     const query = search.value.trim().toLowerCase();
     const order = named(sortOptions, sort.value) ? sort.value : "source";
     clear.toggleAttribute("hidden", !scope.value && !search.value);
@@ -545,7 +562,9 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
               const key = "source:" + source;
               const issues = items.filter((row) => priority(row) < 2).length;
               const withoutCounters = items.filter((row) => gap(row) === "No counters").length;
-              const open = choices.get(key) ?? Boolean(query || scope.value || issues);
+              const open =
+                (choices.get(key) ?? Boolean(query || scope.value || issues)) ||
+                items.some((row) => inspected.has("resource:" + row.id));
               return (
                 <details data-owner={key} open={open} data-open={open}>
                   <summary data-focus={key}>
@@ -596,12 +615,12 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     const updateDetail = reason !== "refresh" || detail !== detailKey;
     if (!updateList && !updateDetail) return;
     const restore = rememberView(host, "#resource-query");
-    // Recompute automatic expansion as issues change. Keep explicit toggles and the group under inspection.
+    const inspected = reason === "refresh" ? inspectedFields(host) : new Set<string>();
+    // Only explicit toggles should outlive an issue or a temporary inspection.
     if (reason === "filter") choices.clear();
     else if (updateList) {
       for (const group of host.querySelectorAll<HTMLDetailsElement>("details[data-owner]")) {
-        if (group.open !== group.hasAttribute("data-open") || (group.open && group.contains(doc.activeElement)))
-          choices.set(group.dataset.owner!, group.open);
+        if (group.open !== group.hasAttribute("data-open")) choices.set(group.dataset.owner!, group.open);
       }
     }
     const scroll = Array.from(host.querySelectorAll<HTMLElement>(".table-scroll[data-focus]"), (el) => ({
@@ -621,6 +640,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
             reason,
             link,
             inspection,
+            inspected,
             (i) => {
               inspection = i;
             },
@@ -633,7 +653,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       } else detailHost.replaceChildren();
       if (!state.detail?.series.length) inspection = undefined;
     }
-    if (updateList) renderList(state);
+    if (updateList) renderList(state, inspected);
     listKey = list;
     detailKey = detail;
     restore(

@@ -40,7 +40,9 @@ export function bindTheme(doc: Document, signal: AbortSignal) {
   button.hidden = false;
 }
 
-export function pageTitle(doc: Document, detail?: { title: string; back: string }) {
+// Lazy pages can still call a previous runtime in an open tab. Its second
+// argument is the subtitle, even when the current header omits that line.
+export function pageTitle(doc: Document, _subtitle: string, detail?: { title: string; back: string }) {
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (!band) return;
   const heading = band.querySelector("h1")!;

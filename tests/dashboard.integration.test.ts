@@ -159,7 +159,7 @@ describe("Live dashboard integration", () => {
       },
     });
     await checkServer(config, async address => {
-      const route = "/resources?resource=volume&window=1h&metric=available_bytes";
+      const route = "/resources?resource=volume&window=1h&metric=available_bytes&q=a";
       using ui = createDomHarness("resources", address + route);
       const at = Date.now() - 5000;
       const response = await postResults(address, token, {
@@ -168,6 +168,13 @@ describe("Live dashboard integration", () => {
         evidence: { read_only: true, total_bytes: 4096, available_bytes: 1024, total_inodes: 100, available_inodes: 0 },
       });
       expect(response.status, response.body).toBe(204);
+      const params = (key: string) => new URL(ui.get(`[data-focus="${key}"]`).getAttribute("href")!, address).searchParams;
+      const filters = "q=Archive+%26+logs&scope=filesystem&sort=available_percent";
+      const filterState = Object.fromEntries(new URLSearchParams(filters));
+      const list = await request(address, "/resources?window=1h&" + filters);
+      ui.main.innerHTML = mainContent(list.body);
+      for (const key of ["open:volume", "reading:volume:available_bytes"])
+        expect(Object.fromEntries(params(key))).toMatchObject({ ...filterState, resource: "volume", window: "1h" });
       const page = await request(address, route);
       expect(page.status, page.body).toBe(200);
       expect((await request(address, "/resources?resource=unknown")).status).toBe(404);
@@ -181,8 +188,13 @@ describe("Live dashboard integration", () => {
       const links = () => ["resource-sources", "window:1h", "window:24h", "window:7d"].map(key =>
         ui.get(`[data-focus="${key}"]`).textContent);
       const serverLinks = links();
-      const selected = () => new URL(link().getAttribute("href")!, address).searchParams.get("metric");
-      expect(selected()).toBe("available_bytes");
+      const expectFilters = () => {
+        expect(Object.fromEntries(params("window:7d"))).toEqual({
+          q: "a", resource: "volume", metric: "available_bytes", window: "7d",
+        });
+        expect(Object.fromEntries(params("close-resource"))).toEqual({ q: "a" });
+      };
+      expectFilters();
       const group = () => ui.get<HTMLDetailsElement>('[data-owner="source:spare"]');
       expect(group().open).toBe(true);
       group().open = false;
@@ -208,7 +220,7 @@ describe("Live dashboard integration", () => {
       expect(requestPaths).toEqual(["/api/v1/resources", "/api/v1/resources/volume?window=1h"]);
       expect(document.activeElement).toBe(link());
       expect(links()).toEqual(serverLinks);
-      expect(selected()).toBe("available_bytes");
+      expectFilters();
       expect(group().open).toBe(false);
       expect(ui.get(".resource-plot").textContent).toContain("1 / 60");
       expect(observed().textContent).toContain("25%");

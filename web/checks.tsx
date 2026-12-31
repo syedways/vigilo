@@ -128,6 +128,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     back.delete("history");
     pageTitle(
       doc,
+      "",
       source ? { title: source.name, back: "/checks" + (back.size ? "?" + back.toString() : "") } : undefined,
     );
   });

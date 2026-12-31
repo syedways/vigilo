@@ -13,14 +13,14 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
   <section class='panel stack resource-detail' data-owner='detail:{{.Selected}}'>
     <div class='history-header'>
       <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
-      <a href='/resources' data-focus='close-resource'>All resources</a>
+      <a href='{{.ListHref}}' data-focus='close-resource'>All resources</a>
     </div>
     <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources?q={{.Source}}'>View source</a></p>
     <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
     <p>
-      <a data-focus='window:1h' href='/resources?resource={{.Selected}}{{if .Metric}}&amp;metric={{.Metric}}{{end}}&amp;window=1h'>1 hour</a> ·
-      <a data-focus='window:24h' href='/resources?resource={{.Selected}}{{if .Metric}}&amp;metric={{.Metric}}{{end}}&amp;window=24h'>24 hours</a> ·
-      <a data-focus='window:7d' href='/resources?resource={{.Selected}}{{if .Metric}}&amp;metric={{.Metric}}{{end}}&amp;window=7d'>7 days</a>
+      <a data-focus='window:1h' href='{{.HistoryHref}}&amp;window=1h'>1 hour</a> ·
+      <a data-focus='window:24h' href='{{.HistoryHref}}&amp;window=24h'>24 hours</a> ·
+      <a data-focus='window:7d' href='{{.HistoryHref}}&amp;window=7d'>7 days</a>
     </p>
     {{if .Series}}
     <div class='table-scroll' data-focus='resource-history' tabindex='0'>
@@ -47,7 +47,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
       <thead><tr><th scope='col'>Resource</th><th scope='col' data-label='Observed'>Observed</th><th scope='col'>Readings</th></tr></thead>
       <tbody>{{range .Rows}}
         <tr data-owner='resource:{{.Id}}'{{if or .Warning (and .Status (ne .Status \"No counters\"))}} data-issue{{end}}>
-          <th scope='row'><a data-focus='open:{{.Id}}' href='/resources?resource={{.Id}}{{if and $.Window (ne $.Window \"24h\")}}&amp;window={{$.Window}}{{end}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
+          <th scope='row'><a data-focus='open:{{.Id}}' href='{{$.RowPrefix}}{{.Id}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
           {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</div></th>
           <td data-label='Observed'>
             {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}<time datetime='{{.Observed}}'>{{.DisplayTime}} UTC</time>{{end}}
@@ -57,7 +57,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
             {{if .Readings}}<div class='resource-measures grid gap-3'>
               {{$id := .Id}}{{range .Readings}}
                 <div data-field='{{.Metric}}' title='{{.Exact}}'>
-                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='/resources?resource={{$id}}&amp;metric={{.Metric}}{{if and $.Window (ne $.Window \"24h\")}}&amp;window={{$.Window}}{{end}}'>
+                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='{{$.RowPrefix}}{{$id}}&amp;metric={{.Metric}}'>
                     <span>{{.Label}}</span><strong>{{.Text}}</strong>{{if .Share}}<small>{{.Share}}</small>{{end}}
                   </a>
                 </div>
@@ -115,7 +115,9 @@ pub struct ResourcePage {
   pub title: string,
   pub groups: Slice<ResourceGroup>,
   pub selected: string,
-  pub metric: string,
+  pub list_href: string,
+  pub row_prefix: string,
+  pub history_href: string,
   pub source: string,
   pub captured: string,
   pub window: string,
@@ -315,12 +317,36 @@ fn resources_page(
   clock: fn() -> time.Time,
 ) -> Result<ResourcePage, ApiError> {
   let selected = params.Get("resource")
-  let page = ResourcePage { title: "Resources", selected, .. }
+  let requested = params.Get("window")
+  // Keep the same list and time range when following a link before hydration.
+  // Encode the shared part once, even for a large inventory.
+  let mut query = url.Values(Map.new())
+  for key in ["q", "scope", "sort"] {
+    let value = params.Get(key)
+    if value != "" { query.Set(key, value) }
+  }
+  let filters = query.Encode()
+  let (list_href, prefix) = if filters == "" {
+    ("/resources", "/resources?")
+  } else {
+    (f"/resources?{filters}", f"/resources?{filters}&")
+  }
+  let row_prefix = if requested == "1h" || requested == "7d" {
+    f"{prefix}window={requested}&resource="
+  } else {
+    f"{prefix}resource="
+  }
+  let page = ResourcePage {
+    title: "Resources",
+    selected,
+    list_href,
+    row_prefix,
+    ..,
+  }
   if selected == "" {
     let list = resource_list(history, ctx, clock).map_err(storage_unavailable)?
     return Ok(ResourcePage { groups: resource_groups(list), ..page })
   }
-  let requested = params.Get("window")
   let window = if requested == "" { "24h" } else { requested }
   let choice = resource_window(f"window={url.QueryEscape(window)}")?
   let h = history.ok_or(ApiError.Missing)?
@@ -340,6 +366,8 @@ fn resources_page(
     list.captured_at_ms,
   )?
   let requested_metric = params.Get("metric")
+  query.Set("resource", selected)
+  if requested_metric != "" { query.Set("metric", requested_metric) }
   let rank = |s: ResourceSeries| {
     if s.metric == requested_metric { -1 } else { reading_rank(s.metric) }
   }
@@ -349,7 +377,7 @@ fn resources_page(
     ResourcePage {
       groups: resource_groups(list),
       source: data.source,
-      metric: requested_metric,
+      history_href: f"/resources?{query.Encode()}",
       captured: format_utc_timestamp(list.captured_at_ms),
       window,
       series: series.map(resource_range),

@@ -236,7 +236,7 @@ function updateChrome(doc: Document, route: Route) {
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (band) {
     band.dataset.page = route.title;
-    pageTitle(doc);
+    pageTitle(doc, "");
   }
   doc.title = route.title + " (Vigilo)";
 }

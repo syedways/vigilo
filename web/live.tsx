@@ -168,7 +168,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     }
     stopNavigation(doc);
     suspend();
-    pageTitle(doc);
+    pageTitle(doc, "");
     pillEl.removeAttribute("title");
     conn = "unauthorized";
     navError = "";
