@@ -126,11 +126,24 @@ fn registering_a_batch_rejects_a_changed_owner_without_adding_checks() -> Result
   let added = expected_job("verify", None, None)
   let mut db = registered_db([first, second])?
   defer db.Close()
+  // closing open intervals precedes the unordered ownership checks.
+  // its rollback is observable even if the conflicting owner is visited first.
+  let _ = db.Exec(
+    "INSERT INTO probe_intervals(check_name,start_ms,end_ms,up) VALUES('site',?,?,1)",
+    START_MS,
+    START_MS + 10,
+  )?
+  let mut until: int64 = 0
+  let interval = "SELECT end_ms FROM probe_intervals WHERE check_name='site'"
   let changed = Job { source: "other", ..second }
   let assert Err(err) = register_jobs(db, [first, added, changed], START_MS + 1)
   assert err.Error().contains("check sync cannot change source or collector")
   assert job_state(db, added).is_err()
+  db.QueryRow(interval).Scan(&until)?
+  assert until == START_MS + 10
   register_jobs(db, [second, added, first], START_MS + 2)?
+  db.QueryRow(interval).Scan(&until)?
+  assert until == START_MS + 2
   let saved = job_state(db, second)?
   let fresh = job_state(db, added)?
   assert saved.registered_at_ms == START_MS
