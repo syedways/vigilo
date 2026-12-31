@@ -252,14 +252,6 @@ by running a flush as its owner, quiesce it and confirm it is drained.
 Only retire expectations once all evidence has been reconciled. Resume
 the new queue before restarting any remaining producers and delivery.
 
-### Upgrade an incompatible queue
-
-Before upgrading, stop producers, flush with the
-previous release and retain the old file. Use a fresh path for the new queue.
-For a fixed path on NixOS or systemd, stop all writers and delivery after
-draining. Move the old database and any SQLite sidecars together into a
-private archive. Let the new release initialize the configured path.
-
 ## Resolve delivery errors
 
 A nonzero exit status indicates a CLI or delivery error. A successfully
