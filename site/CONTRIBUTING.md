@@ -71,7 +71,9 @@ mise run docs check
 A successful build shares newly optimized AVIF and WebP images. Other
 checkouts with the same lockfile, platform and Node version can reuse them
 when Astro requests the same source and transformation. Each checkout
-keeps its own content and build state. CI ignores this setting.
+loads only its current artwork and screenshots and keeps its own content
+and build state. To reclaim space from older images, clear the dedicated
+cache directory between builds. CI ignores this setting.
 
 To test the read-only documentation tools, connect an MCP client to
 `http://localhost:8787/mcp/` using Streamable HTTP. Keep the trailing

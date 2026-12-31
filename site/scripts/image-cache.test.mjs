@@ -12,7 +12,7 @@ function workspace(t) {
   const directory = mkdtempSync(join(tmpdir(), "vigilo-images-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const shared = join(directory, "shared");
-  function checkout(lock = "locked", warn = assert.fail) {
+  function checkout({ lock = "locked", phone = "original", warn = assert.fail } = {}) {
     const site = mkdtempSync(join(directory, "site-"));
     const root = pathToFileURL(site + "/");
     const config = { root, cacheDir: new URL("cache/", root) };
@@ -21,12 +21,19 @@ function workspace(t) {
     const output = join(site, "dist/_astro");
     mkdirSync(output, { recursive: true });
     writeFileSync(join(site, "aube-lock.yaml"), lock);
+    mkdirSync(join(site, "src/assets"), { recursive: true });
+    mkdirSync(join(site, "public/demo"), { recursive: true });
+    writeFileSync(join(site, "src/assets/day.webp"), "landscape");
+    writeFileSync(join(site, "public/demo/phone.webp"), phone);
     const { hooks } = sharedImages(shared);
     const logger = { warn };
     return {
       assets,
-      output,
       start: () => hooks["astro:config:setup"]({ config, command: "build", logger }),
+      render(name, bytes, cached = bytes) {
+        writeFileSync(join(assets, name), cached);
+        writeFileSync(join(output, name), bytes);
+      },
       finish: () => hooks["astro:build:done"]({ dir: new URL("dist/", root), logger }),
     };
   }
@@ -36,14 +43,12 @@ function workspace(t) {
 test("only completed image transforms cross checkouts with the same dependencies", (t) => {
   const { checkout } = workspace(t);
   const first = checkout();
-  writeFileSync(join(first.assets, "old.source_transform.webp"), "interrupted");
+  writeFileSync(join(first.assets, "day.old_transform.webp"), "interrupted");
   first.start();
-  writeFileSync(join(first.output, "old.source_transform.webp"), "interrupted");
-  writeFileSync(join(first.assets, image), "partial cache write");
-  writeFileSync(join(first.output, image), "optimized");
-  writeFileSync(join(first.assets, "remote.source_transform.webp"), "remote");
-  writeFileSync(join(first.output, "remote.source_transform.webp"), "remote");
-  writeFileSync(join(first.assets, "remote.source_transform.webp.json"), "{}");
+  first.render("day.old_transform.webp", "interrupted");
+  first.render(image, "optimized", "partial cache write");
+  first.render("day.remote_transform.webp", "remote");
+  writeFileSync(join(first.assets, "day.remote_transform.webp.json"), "{}");
   const parallel = checkout();
   parallel.start();
   assert.deepEqual(readdirSync(parallel.assets), []);
@@ -53,25 +58,40 @@ test("only completed image transforms cross checkouts with the same dependencies
   next.start();
   assert.deepEqual(readdirSync(next.assets), [image]);
   assert.equal(readFileSync(join(next.assets, image), "utf8"), "optimized");
-  const changed = checkout("upgraded");
+  const changed = checkout({ lock: "upgraded" });
   changed.start();
   assert.deepEqual(readdirSync(changed.assets), []);
+});
+
+test("a new screenshot skips obsolete variants and retains unchanged artwork", (t) => {
+  const { checkout } = workspace(t);
+  const first = checkout();
+  first.start();
+  first.render(image, "optimized");
+  first.render("phone.previous_small.webp", "small");
+  first.render("phone.previous_large.avif", "large");
+  first.finish();
+
+  const updated = checkout({ phone: "updated" });
+  updated.start();
+  assert.deepEqual(readdirSync(updated.assets), [image]);
+  const original = checkout();
+  original.start();
+  assert.deepEqual(readdirSync(original.assets).sort(), [image, "phone.previous_large.avif", "phone.previous_small.webp"]);
 });
 
 test("a damaged shared image misses and a fresh transform repairs it", (t) => {
   const { checkout, shared } = workspace(t);
   const first = checkout();
   first.start();
-  writeFileSync(join(first.assets, image), "complete");
-  writeFileSync(join(first.output, image), "complete");
+  first.render(image, "complete");
   first.finish();
   const [cached] = globSync("**/*.avif", { cwd: shared });
   writeFileSync(join(shared, cached), "partial");
   const repair = checkout();
   repair.start();
   assert.deepEqual(readdirSync(repair.assets), []);
-  writeFileSync(join(repair.assets, image), "complete");
-  writeFileSync(join(repair.output, image), "complete");
+  repair.render(image, "complete");
   repair.finish();
   const next = checkout();
   next.start();
@@ -82,7 +102,7 @@ test("an unavailable shared directory leaves the local build alone", (t) => {
   const { checkout, shared } = workspace(t);
   writeFileSync(shared, "occupied");
   const warnings = [];
-  const local = checkout("locked", (message) => warnings.push(message));
+  const local = checkout({ warn: (message) => warnings.push(message) });
   local.start();
   local.finish();
   assert.equal(warnings.length, 1);

@@ -1,11 +1,11 @@
 import { createHash, hash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Astro keys local images by the source and transform. Never share its
 // mutable content store, Vite state, or remote images with expiry metadata.
-const image = /^[\w-]+\.[\w-]+_[\w-]+\.(avif|webp)$/;
+const image = /^([\w-]+)\.[\w-]+_[\w-]+\.(avif|webp)$/;
 function sharedName(name, bytes) {
   const digest = createHash("sha256").update(name).update("\0").update(bytes).digest("hex");
   return `${digest}-${name}`;
@@ -25,14 +25,23 @@ function restore({ root, cacheDir }, directory) {
   const lock = hash("sha256", readFileSync(new URL("aube-lock.yaml", root)));
   const shared = join(directory, `${process.platform}-${process.arch}-${process.version}-${lock}`);
   const local = fileURLToPath(new URL("assets/", cacheDir));
-  mkdirSync(shared, { recursive: true, mode: 0o700 });
   mkdirSync(local, { recursive: true });
 
-  for (const entry of readdirSync(shared, { withFileTypes: true })) {
-    const name = entry.name.match(/^[a-f0-9]{64}-(.+)$/)?.[1];
-    if (!entry.isFile() || !name || !image.test(name) || existsSync(join(local, name))) continue;
-    const bytes = readFileSync(join(shared, entry.name));
-    if (entry.name === sharedName(name, bytes)) publish(local, name, bytes);
+  // Look up only the current artwork and screenshots. An older revision
+  // can still use its own images without copying them into every checkout.
+  const site = fileURLToPath(root);
+  const sources = new Map();
+  for (const path of globSync(["src/assets/*.webp", "public/demo/*.webp"], { cwd: site })) {
+    const stem = basename(path, ".webp");
+    const folder = join(shared, hash("sha256", readFileSync(join(site, path))));
+    sources.set(stem, folder);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const name = entry.name.match(/^[a-f0-9]{64}-(.+)$/)?.[1];
+      if (!entry.isFile() || !name || image.exec(name)?.[1] !== stem || existsSync(join(local, name))) continue;
+      const bytes = readFileSync(join(folder, entry.name));
+      if (entry.name === sharedName(name, bytes)) publish(local, name, bytes);
+    }
   }
 
   // Only publish new transforms from a successful build. A previous build
@@ -42,11 +51,12 @@ function restore({ root, cacheDir }, directory) {
     const output = new URL("_astro/", dir);
     for (const entry of readdirSync(output, { withFileTypes: true })) {
       const { name } = entry;
-      if (!entry.isFile() || existing.has(name) || !image.test(name)) continue;
+      const folder = sources.get(image.exec(name)?.[1]);
+      if (!folder || !entry.isFile() || existing.has(name)) continue;
       if (!existsSync(join(local, name)) || existsSync(join(local, name + ".json"))) continue;
       // Astro can finish the build even if writing its own cache failed.
       const bytes = readFileSync(new URL(name, output));
-      publish(shared, sharedName(name, bytes), bytes);
+      publish(folder, sharedName(name, bytes), bytes);
     }
   };
 }
