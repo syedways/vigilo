@@ -38,7 +38,9 @@ Exit 0 for healthy, 1 for unhealthy, or 2 for unavailable or failed checks.",
         desc: "Run one scheduled check and queue its configured report",
         action: Action.Run {
           args_usage: "NAME [--revision HASH]",
-          details: "Requires root and an installed check. Portable timers must supply the approved hash. Unconnected checks stay local.",
+          details: "Requires root and an installed check. Portable timers must supply the approved hash.
+Unconnected checks stay local. Print output statuses as JSON.
+Exit 0 for healthy, 1 for unhealthy, or 2 for unavailable or failed checks.",
           handler: |args| check_run(args, true),
         },
       },
@@ -55,8 +57,8 @@ Exit 0 for healthy, 1 for unhealthy, or 2 for unavailable or failed checks.",
         name: "file",
         desc: "Check a local regular file",
         action: Action.Run {
-          args_usage: "--expect present|absent [--max-age 24h] PATH",
-          details: "Use an absolute path without symlinks. Only present accepts a positive maximum age.
+          args_usage: "--expect present|absent [--max-age DURATION] PATH",
+          details: "Use an absolute path without symlinks. Only present accepts a positive age such as 24h.
 Print JSON and exit zero only when healthy.",
           handler: |args| check_filesystem("file", args),
         },
@@ -67,7 +69,8 @@ Print JSON and exit zero only when healthy.",
         action: Action.Run {
           args_usage: "[--fs-type TYPE] [--mount-source SOURCE] [--sentinel FILE] [--writable] PATH",
           details: "Use an absolute directory and a relative regular-file sentinel without symlinks.
-Check write and search access as the current user. Print JSON and exit zero only when healthy.",
+Use --writable to check write and search access as the current user.
+Print JSON and exit zero only when healthy.",
           handler: |args| check_filesystem("mount", args),
         },
       },

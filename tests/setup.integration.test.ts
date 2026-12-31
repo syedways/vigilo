@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  checkProcess, localReceiver, readinessLine, request, runVigilo, runVigiloAsync, tcpListener, temporaryDirectory,
+  binary, checkProcess, localReceiver, readinessLine, request, runVigilo, runVigiloAsync, tcpListener, temporaryDirectory,
   testTimeoutMs, waitUntil, writeConfig,
 } from "./fixtures";
 
@@ -15,6 +15,7 @@ it("runs a disposable loopback demo and removes its state after shutdown", async
     try {
       await checkProcess("demo", port, readinessLine, async address => {
         expect(address).toBe("http://127.0.0.1:" + port);
+        expect(runVigilo(["ready", address])).toEqual({ stdout: "ready\n", stderr: "" });
         expect((await request(address, "/")).status).toBe(200);
         await waitUntil(async () => {
           const page = await request(address, "/api/v1/checks/homepage/history");
@@ -30,13 +31,61 @@ it("runs a disposable loopback demo and removes its state after shutdown", async
   expect(await readdir(dir.path)).toEqual([]);
 }, testTimeoutMs);
 
+it("checks readiness without redirecting or treating arbitrary pages as ready", async () => {
+  const paths: string[] = [];
+  using receiver = localReceiver(req => {
+    paths.push(new URL(req.url).pathname);
+    if (paths.length === 1) return Response.redirect(new URL("/login", req.url));
+    if (paths.length === 2) return new Response("private", { status: 503 });
+    if (paths.length === 3) return new Response(null, { status: 302, headers: { location: "/private%ZZ" } });
+    return new Response("ok\nprivate");
+  });
+  for (const diagnostic of ["HTTP 302", "HTTP 503", "request to /readyz failed", "unexpected /readyz"]) {
+    const result = await runVigiloAsync(["ready", receiver.url.origin], 1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(diagnostic);
+    expect(result.stderr).not.toContain("private");
+  }
+  for (const origin of ["http://example.org", receiver.url.origin + "/private", "https://user:private@example.org"]) {
+    const result = runVigilo(["ready", origin], 1);
+    expect(result.stderr).not.toContain("private");
+  }
+  expect(paths).toEqual(["/readyz", "/readyz", "/readyz", "/readyz"]);
+}, testTimeoutMs);
+
+it("keeps help and mistaken flags from creating files or starting commands", async () => {
+  await using dir = await temporaryDirectory();
+  for (const [args, code] of [
+    [["token", "create", "-h"], 0],
+    [["token", "create", "--typo"], 1],
+    [["init", "--help", "https://example.org/"], 1],
+    [["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--queue", "--help"], 1],
+    [["help", "init", "monitor", "https://example.org/"], 1],
+    [["config", "systemd", "--apply", "--apply"], 1],
+  ] as const) {
+    const child = Bun.spawnSync([binary, ...args], { cwd: dir.path, env: {}, timeout: 2_000 });
+    expect(child.exitCode).toBe(code);
+    if (code === 0) {
+      expect(child.stdout.toString()).toContain("Usage: vigilo token create PATH");
+      expect(child.stderr.toString()).toBe("");
+    } else {
+      expect(child.stdout.toString()).toBe("");
+      expect(child.stderr.toString().trim().split("\n")).toHaveLength(1);
+    }
+  }
+  expect(await readdir(dir.path)).toEqual([]);
+});
+
 it("creates a private server and rotates bearer tokens with one protected overlap", async () => {
   await using dir = await temporaryDirectory();
   const path = join(dir.path, "server");
-  const url = "https://example.org/";
-  runVigilo(["init", path, url, url], 1);
+  const url = "https://example.org/?a=1&b=2";
+  const named = "homepage=https://example.net/?c=3";
+  for (const targets of [[url, url], [url, "home=" + url], [named, "homepage=" + url], ["bad.id=" + url], ["--url=" + url]]) {
+    runVigilo(["init", path, ...targets], 1);
+  }
   expect(await readdir(dir.path)).toEqual([]);
-  const result = runVigilo(["init", path, url, "https://example.net/"]);
+  const result = runVigilo(["init", path, url, named]);
   const file = join(path, "vigilo.toml");
   const password = join(path, "admin.password");
   const initial = (await readFile(password, "utf8")).trim();
@@ -49,7 +98,11 @@ it("creates a private server and rotates bearer tokens with one protected overla
   expect((await stat(file)).mode & 0o777).toBe(0o600);
   expect((await stat(password)).mode & 0o777).toBe(0o600);
   runVigilo(["config", "check", file]);
-  expect(Object.keys(JSON.parse(runVigilo(["config", "show", file]).stdout))).toHaveLength(2);
+  const ids = Object.keys(JSON.parse(runVigilo(["config", "show", file]).stdout)).sort();
+  expect(ids).toEqual(["homepage", expect.stringMatching(/^site-[a-f0-9]{16}$/)]);
+  expect(Bun.TOML.parse(config)).toMatchObject({
+    server: { checks: { homepage: { url: "https://example.net/?c=3" }, [ids[1]!]: { url } } },
+  });
   runVigilo(["init", path, url], 1);
   const token = join(path, "source.token");
   const previous = token + ".previous";
@@ -105,6 +158,7 @@ it("tests only the selected notification, honors dry-run and never schedules act
     checks: { api: { url: origin } },
     notifications: {
       hook: { kind: "webhook", url: origin + "/hook", method: "POST" },
+      "-h": { kind: "webhook", url: origin + "/hook", method: "POST" },
       put: { kind: "webhook", url: origin + "/put", method: "PUT" },
       get: { kind: "webhook", url: origin + "/get", method: "GET" },
       phone: { kind: "ntfy", base_url: origin + "/ntfy", topic_file: topic },
@@ -125,6 +179,8 @@ it("tests only the selected notification, honors dry-run and never schedules act
   const args = (id: string) => ["notification", "test", id, file];
   expect(runVigilo(args("hook")).stdout).toContain("dry run");
   runVigilo(args("wake"), 1);
+  runVigilo(args("-h"), 1);
+  expect(runVigilo(["notification", "test", "--", "-h", file]).stdout).toContain("dry run");
   expect(messages).toEqual([]);
   await setup(false);
   for (const id of ["hook", "put", "get", "phone", "hook"]) {
