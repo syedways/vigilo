@@ -36,11 +36,18 @@ fn parse_flags(
         problem = f"--{name} must not be empty"
         return Err(errors.New(problem))
       }
-      if ["queue", "config", "directory"].contains(name) && value.starts_with(
-        "-",
-      ) {
-        problem = f"expected a path for --{name}. Use './' before a filename starting with '-'."
-        return Err(errors.New(problem))
+      if value.starts_with("-") {
+        match name {
+          "queue" | "config" | "directory" => {
+            problem = f"expected a path for --{name}. Use './' before a filename starting with '-'."
+            return Err(errors.New(problem))
+          },
+          "token-file" | "server-url" => {
+            problem = f"expected a value for --{name}"
+            return Err(errors.New(problem))
+          },
+          _ => (),
+        }
       }
       if values.get(name).is_some() {
         problem = f"specify --{name} only once"

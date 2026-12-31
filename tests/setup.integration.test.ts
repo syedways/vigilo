@@ -37,9 +37,10 @@ it("checks readiness without redirecting or treating arbitrary pages as ready", 
     paths.push(new URL(req.url).pathname);
     if (paths.length === 1) return Response.redirect(new URL("/login", req.url));
     if (paths.length === 2) return new Response("private", { status: 503 });
+    if (paths.length === 3) return new Response(null, { status: 302, headers: { location: "/private%ZZ" } });
     return new Response("ok\nprivate");
   });
-  for (const diagnostic of ["HTTP 302", "HTTP 503", "unexpected /readyz"]) {
+  for (const diagnostic of ["HTTP 302", "HTTP 503", "request to /readyz failed", "unexpected /readyz"]) {
     const result = await runVigiloAsync(["ready", receiver.url.origin], 1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(diagnostic);
@@ -49,7 +50,7 @@ it("checks readiness without redirecting or treating arbitrary pages as ready", 
     const result = runVigilo(["ready", origin], 1);
     expect(result.stderr).not.toContain("private");
   }
-  expect(paths).toEqual(["/readyz", "/readyz", "/readyz"]);
+  expect(paths).toEqual(["/readyz", "/readyz", "/readyz", "/readyz"]);
 }, testTimeoutMs);
 
 it("keeps help and mistaken flags from creating files or starting commands", async () => {

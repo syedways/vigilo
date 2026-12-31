@@ -56,11 +56,11 @@ vigilo init monitor 'homepage=https://example.com/' &&
 
 If port 8080 is in use, [change the listener](https://vigilo.syed.page/start/first-website/#start-the-server)
 in `monitor/vigilo.toml` and run `vigilo server monitor/vigilo.toml` again.
-Leave the server running to keep monitoring. Open the address it prints
-and look for the first **homepage** result after signing in.
+Leave the server running to keep monitoring.
 
-Sign in at [127.0.0.1:8080](http://127.0.0.1:8080/) as `admin` with the
-password in `monitor/admin.password`. Keep that file private. Your configuration
+Open the address Vigilo prints. Sign in as `admin` with the password in
+`monitor/admin.password` and look for the first **homepage** result.
+Keep the password file private. Your configuration
 and check history stay in `monitor/` across restarts.
 
 ## What you can monitor

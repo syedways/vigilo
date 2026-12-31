@@ -1,6 +1,8 @@
+import "go:context"
 import "go:errors"
 import "go:io"
 import "go:net/http"
+import "go:syscall"
 import "go:time"
 
 import "agent"
@@ -19,6 +21,17 @@ Readiness covers the monitor itself. Individual checks can still be down.",
       handler: ready,
     },
   }
+}
+
+// transport errors can include untrusted response headers, even with redirects disabled.
+fn readiness_error(err: error) -> error {
+  if errors.Is(err, context.DeadlineExceeded) {
+    return errors.New("request to /readyz timed out")
+  }
+  if errors.Is(err, syscall.ECONNREFUSED) {
+    return errors.New("connection refused. Check the server listener and port.")
+  }
+  errors.New("request to /readyz failed. Check the address and TLS settings.")
 }
 
 fn ready(args: Slice<string>) -> Result<(), error> {
@@ -40,10 +53,7 @@ fn ready(args: Slice<string>) -> Result<(), error> {
     CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
     ..,
   }
-  let response = client
-    .Get(origin + "/readyz")
-    .map_err(|err| errors.Unwrap(err).unwrap_or(err))
-    .wrap_err("request /readyz")?
+  let response = client.Get(origin + "/readyz").map_err(readiness_error)?
   let unexpected = || errors.New(
     "unexpected /readyz response. Check the server address.",
   )
@@ -61,6 +71,6 @@ fn ready(args: Slice<string>) -> Result<(), error> {
   match io.ReadAll(io.LimitReader(body, 4)) {
     Partial.Ok(data) if (data as string) == "ok\n" => output("ready", Ok(())),
     Partial.Ok(_) => Err(unexpected()),
-    Partial.Err(err) | Partial.Both(_, err) => Err(err).wrap_err("read /readyz"),
+    Partial.Err(err) | Partial.Both(_, err) => Err(readiness_error(err)),
   }
 }

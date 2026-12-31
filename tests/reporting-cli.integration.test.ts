@@ -38,6 +38,8 @@ it("rejects ambiguous flags before opening the queue or printing an observation"
     ["--source=other"], ["--queue", path], ["--outcome", "failure"], ["--run-id", ""],
     ["--exit-status="], ["--stage="], ["--duration-ms", "1", "--duration-ms=2"],
     ["--server-url", "https://example.org", "--server-url=private", "--token-file", "/tmp/token"],
+    ["--server-url", "https://example.org", "--token-file", "--help"],
+    ["--token-file", "/tmp/token", "--server-url", "-h"],
     ["--private"], ["--systemd=false", "--systemd=false"],
   ]) {
     const result = runVigilo([...report, ...extra], 1);
