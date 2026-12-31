@@ -9,7 +9,7 @@ const AGENTS_CONTENT = "{{define \"content\"}}
 <table>
   <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th><th scope='col'>Offline after</th></tr></thead>
   <tbody>{{range .Agents}}
-    <tr data-owner='agent:{{.Name}}'{{if .Contact}} data-version='{{.Contact}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td data-field='Last contact'>{{template \"stamp\" .Contact}}</td><td>{{.OfflineAfter}}</td></tr>
+    <tr data-owner='agent:{{.Name}}'{{if .Contact.Iso}} data-version='{{.Contact.Iso}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td data-field='Last contact'>{{template \"report_stamp\" .Contact}}</td><td>{{.OfflineAfter}}</td></tr>
   {{end}}</tbody>
 </table>
 </div>
@@ -24,7 +24,7 @@ pub struct AgentsPage {
 pub struct AgentRow {
   pub name: string,
   pub status: string,
-  pub contact: string,
+  pub contact: ReportStamp,
   pub offline_after: string,
 }
 
@@ -37,7 +37,7 @@ fn agent_row(info: AgentInfo) -> AgentRow {
   AgentRow {
     name: info.name,
     status,
-    contact: info.last_contact_ms.map_or("", format_utc_timestamp),
+    contact: format_report_stamp(info.last_contact_ms),
     offline_after: ((info.offline_after_ms as time.Duration) * time.Millisecond).String(),
   }
 }

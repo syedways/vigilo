@@ -70,6 +70,7 @@ function agentRow(name: string) {
     row.toggleAttribute("data-attention", !agent.online);
     const last = agent.last_contact_ms;
     if (last !== previous?.last_contact_ms) {
+      row.toggleAttribute("data-unseen", last === null);
       if (last !== null) row.dataset.version = new Date(last).toISOString();
       else delete row.dataset.version;
       contact.replaceChildren(age(last));

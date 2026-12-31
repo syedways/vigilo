@@ -299,13 +299,13 @@ const SOURCES_CONTENT = "{{define \"content\"}}
     {{- if .Missing}}<span data-tone='warn'>{{.Missing}} missing</span>{{end}}
     {{- if .Stale}}<span data-tone='warn'>{{.Stale}} success{{if ne .Stale 1}}es{{end}} overdue</span>{{end -}}
   </span>
-  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last delivery · </span>{{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</span>
+  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last delivery · </span>{{if .Received.Iso}}{{template \"report_stamp\" .Received}}{{else}}Never seen{{end}}</span>
 </summary>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
 <table aria-labelledby='reports-for-{{.Id}}'>
 <thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Received</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
-<tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed}}'{{end}}>
+<tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed.Iso}}'{{end}}>
   <th scope='row'><a data-focus='report:{{.Id}}' href='/checks?check={{.Id}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
     {{- if or .Missing .Stale}}<div class='warnings'>
       {{- if .Missing}}<span data-tone='warn'>Missing report</span>{{end}}
@@ -313,11 +313,11 @@ const SOURCES_CONTENT = "{{define \"content\"}}
     </div>{{end -}}
   </th>
   <td>{{.Outcome}}</td><td data-field='Latest run'>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
-  <td data-field='Observed'>{{template \"stamp\" .Observed}}</td>
-  <td data-field='Received'>{{template \"stamp\" .Received}}</td>
-  <td data-field='Last success'>{{template \"stamp\" .Success}}</td>
-  <td data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue}}{{template \"stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
-  <td data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue}}{{template \"stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
+  <td data-field='Observed'>{{template \"report_stamp\" .Observed}}</td>
+  <td data-field='Received'>{{template \"report_stamp\" .Received}}</td>
+  <td data-field='Last success'>{{template \"report_stamp\" .Success}}</td>
+  <td data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue.Iso}}{{template \"report_stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
+  <td data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue.Iso}}{{template \"report_stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
 </tr>
 {{end}}</tbody></table></div>
 </details>
@@ -335,7 +335,7 @@ pub struct SourcesPage {
 
 pub struct SourceRow {
   pub id: string,
-  pub received: string,
+  pub received: ReportStamp,
   pub checks: Slice<JobRow>,
   pub failures: int,
   pub missing: int,
@@ -348,11 +348,11 @@ pub struct JobRow {
   pub run: string,
   pub outcome: string,
   pub evidence: string,
-  pub observed: string,
-  pub received: string,
-  pub success: string,
-  pub report_due: string,
-  pub success_due: string,
+  pub observed: ReportStamp,
+  pub received: ReportStamp,
+  pub success: ReportStamp,
+  pub report_due: ReportStamp,
+  pub success_due: ReportStamp,
   pub missing: bool,
   pub stale: bool,
 }
@@ -362,10 +362,10 @@ fn job_row(check: ExpectedCheck) -> JobRow {
     id: check.id,
     collector: check.collector.unwrap_or(""),
     outcome: "No current result",
-    received: check.received_at_ms.map_or("", format_utc_timestamp),
-    success: check.last_success_at_ms.map_or("", format_utc_timestamp),
-    report_due: check.report_due_at_ms.map_or("", format_utc_timestamp),
-    success_due: check.success_due_at_ms.map_or("", format_utc_timestamp),
+    received: format_report_stamp(check.received_at_ms),
+    success: format_report_stamp(check.last_success_at_ms),
+    report_due: format_report_stamp(check.report_due_at_ms),
+    success_due: format_report_stamp(check.success_due_at_ms),
     missing: check.missing,
     stale: check.stale,
     ..,
@@ -382,7 +382,7 @@ fn job_row(check: ExpectedCheck) -> JobRow {
       "unavailable" => "Unavailable",
       _ => outcome,
     }
-    row.observed = format_utc_timestamp(result.observed_at_ms)
+    row.observed = format_report_stamp(Some(result.observed_at_ms))
     row.evidence = strings.ReplaceAll(result.data.evidence(), " · ", " ")
     if let Some(duration) = job_duration(result) {
       row.evidence = strings.TrimSpace(f"{row.evidence} duration {duration}")
@@ -428,7 +428,7 @@ fn source_row(source: SourceInfo) -> SourceRow {
   slices.SortStableFunc(checks, |a, b| rank(a) - rank(b))
   let mut row = SourceRow {
     id: source.id,
-    received: source.last_report_at_ms.map_or("", format_utc_timestamp),
+    received: format_report_stamp(source.last_report_at_ms),
     checks,
     ..,
   }

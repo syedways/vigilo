@@ -92,6 +92,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 </footer>
 </html>
 {{define \"stamp\"}}{{if .}}<time datetime='{{.}}'>{{.}} UTC</time>{{else}}&mdash;{{end}}{{end}}
+{{define \"report_stamp\"}}{{if .Iso}}<time datetime='{{.Iso}}'>{{.Text}}</time>{{else}}&mdash;{{end}}{{end}}
 "
 
 const OVERVIEW_CONTENT = "{{define \"content\"}}
@@ -372,8 +373,23 @@ fn serve_overview(
   )
 }
 
+pub struct ReportStamp {
+  pub iso: string,
+  pub text: string,
+}
+
 fn format_utc_timestamp(timestamp_ms: int64) -> string {
   time.UnixMilli(timestamp_ms).UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+fn format_report_stamp(timestamp_ms: Option<int64>) -> ReportStamp {
+  timestamp_ms.map_or(ReportStamp { iso: "", text: "" }, |ms| {
+    let utc = time.UnixMilli(ms).UTC()
+    ReportStamp {
+      iso: utc.Format("2006-01-02T15:04:05.000Z"),
+      text: utc.Format("2006-01-02 15:04:05 UTC"),
+    }
+  })
 }
 
 fn parse_page(

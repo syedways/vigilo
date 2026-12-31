@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime, spyOn } from "bun:test";
+import { rememberReports } from "../../web/renderer";
 import { relativeLabel, reportTime } from "../../web/tables";
 import { isSources } from "../../web/source";
 import { dateFormats, localTime, relativeTime, shortTime } from "../../web/time";
@@ -173,7 +174,7 @@ describe("Live Sources", () => {
       expect(ui.get("summary h2").textContent).toBe("nas");
       expect(ui.main.querySelectorAll("details[open]")).toHaveLength(1);
       expect(ui.get("details[open] a").textContent).toBe("backup");
-      expect(ui.get(".toolbar > button").hidden).toBe(true);
+      expect(ui.get(".toolbar > button").hidden).toBe(false);
     }
     ui.triggerPopState("/sources?q=nas&status=missing");
     expect(ui.main.querySelector('[data-source="nas"]')).toBeNull();
@@ -371,7 +372,9 @@ describe("Live Sources", () => {
     const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks }] }));
     await nextTurn();
     const waitingRow = ui.get('[data-check-id="wait"]');
-    expect(ui.get('[data-label="Received"]', waitingRow).textContent).toBe("—");
+    const received = ui.get('[data-label="Received"]', waitingRow);
+    expect(ui.get(".report-dash", received).textContent).toBe("—");
+    expect(ui.get(".report-none", received).textContent).toBe("No reports received");
     expect(ui.get('[data-label="Last success"]', waitingRow).textContent).toBe("—");
     expect(ui.get('[data-label="Success due"]', waitingRow).textContent).toBe("Not set");
     const name = ui.get('[data-check-id="backup"] th');
@@ -417,6 +420,8 @@ describe("Live Sources", () => {
       const emptySource = ui.get('[data-source="unused"]');
       expect(emptySource.textContent).toContain("No expected checks");
       expect(emptySource.textContent).not.toContain("Last delivery");
+      await live.refresh();
+      expect(ui.get('[data-source="unused"]')).toBe(emptySource);
       const search = ui.get<HTMLInputElement>("input");
       search.value = "BaCK";
       search.dispatchEvent(new Event("input"));
@@ -465,12 +470,33 @@ it("keeps report deadlines distinct from event ages and waits for server confirm
   expect(relativeLabel(hour, 2 * hour, stamp)).toBe("1h ago");
   stamp.dataset.due = "";
   expect(relativeLabel(hour, hour - 60_000, stamp)).toBe("in 1m");
+  expect(relativeLabel(hour, hour - 1000, stamp)).toBe("in 1s");
+  expect(relativeLabel(hour, hour - 500, stamp)).toBe("Due now");
   expect(relativeLabel(hour, hour, stamp)).toBe("Due now");
   expect(relativeLabel(hour, 2 * hour, stamp)).toBe("Due now");
   stamp.dataset.overdue = "";
   expect(relativeLabel(hour, hour, stamp)).toBe("Overdue");
   expect(relativeLabel(hour, hour - 1, stamp)).toBe("Overdue");
   expect(relativeLabel(hour, 2 * hour, stamp)).toBe("1h overdue");
+});
+
+it("tracks scroll position when a selection anchors directly on a summary element", () => {
+  using ui = createDomHarness("sources");
+  const host = ui.get("[data-vigilo-sources]");
+  host.innerHTML = '<section data-source="nas"><details><summary data-focus="group:nas"><h2>nas</h2></summary></details></section>';
+  const summary = ui.get("summary", host);
+  let top = 120;
+  summary.getBoundingClientRect = () => ({ top, bottom: top + 30, height: 30, left: 0, right: 100, width: 100, x: 0, y: top, toJSON() {} });
+  const scrolled: [number, number][] = [];
+  const scroll = spyOn(window, "scrollBy").mockImplementation(((x: number, y: number) => {
+    scrolled.push([x, y]);
+  }) as typeof window.scrollBy);
+  onTestFinished(() => scroll.mockRestore());
+  document.getSelection()!.selectAllChildren(summary);
+  const view = rememberReports(host, "#source-search");
+  top = 1200;
+  view.restore();
+  expect(scrolled).toEqual([[0, 1080]]);
 });
 
 it("keeps relative times directional at unit boundaries", () => {

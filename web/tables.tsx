@@ -30,16 +30,16 @@ export function relativeLabel(ms: number, now: number, stamp: HTMLElement) {
   const delta = now - ms;
   const overdue = stamp.hasAttribute("data-overdue");
   if (overdue && delta < 1000) return "Overdue";
-  if (!overdue && stamp.hasAttribute("data-due") && delta >= 0) return "Due now";
+  if (!overdue && stamp.hasAttribute("data-due") && delta > -1000) return "Due now";
   // Use the shared compact duration and give deadlines their own direction.
   const value = relativeTime(0, Math.abs(delta), true);
   if (value === "now") return value;
   return overdue ? value + " overdue" : delta > 0 ? value + " ago" : "in " + value;
 }
 
-// Keep seconds, the year and the local zone visible on a narrow phone. The
-// title uses the same localized date and explicit offset as the other pages.
-const local = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "long", hourCycle: "h23" });
+// Keep seconds and the year compact on narrow phones; the footer names the
+// zone and each title carries the explicit offset format shared across pages.
+const local = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "medium", hourCycle: "h23" });
 export function reportTime(ms: number) {
   return local.format(ms).replace(",", "");
 }

@@ -23,7 +23,8 @@ export function rememberReports(host: Element, fallback: string) {
   const visible = inspectedRows(host, "[data-owner]");
   function position() {
     const selection = doc.getSelection();
-    const item = selection && !selection.isCollapsed ? selection.anchorNode?.parentElement : doc.activeElement;
+    const anchor = selection && !selection.isCollapsed ? selection.anchorNode : null;
+    const item = anchor ? (anchor instanceof Element ? anchor : anchor.parentElement) : doc.activeElement;
     if (item && host.contains(item) && item.closest("summary,tr")) return item.getBoundingClientRect();
   }
   const before = position();

@@ -137,11 +137,13 @@ describe("Agents dashboard", () => {
     const live = ui.start(async () => agentList([nas, ...others]));
     await live.refresh();
     const machine = () => ui.main.querySelector<HTMLElement>('[data-agent-name="nas"]');
+    expect(machine()!.hasAttribute("data-unseen")).toBe(false);
+    expect(ui.get('[data-agent-name="nas-10"]').hasAttribute("data-unseen")).toBe(true);
     expect(machine()!.hidden).toBe(true);
     ui.triggerPopState("/agents?q=NAS");
     expect(ui.get("[data-agent-name]")).toBe(machine()!);
     expect(machine()!.hidden).toBe(false);
-    expect(ui.get(".toolbar > button").hidden).toBe(true);
+    expect(ui.get(".toolbar > button").hidden).toBe(false);
     ui.triggerPopState("/agents?q=NAS&status=never_seen");
     expect(machine()).toBeNull();
   });
@@ -182,11 +184,12 @@ describe("Agents dashboard", () => {
     expect(ui.main.textContent).toContain("No agents match the active filter.");
     ui.get('button[data-focus="all"]').click();
     expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(1);
-    expect(ui.get(".toolbar > button").hidden).toBe(true);
+    expect(ui.get(".toolbar > button").hidden).toBe(false);
     ui.get('button[data-focus="online"]').click();
     const clear = ui.get<HTMLButtonElement>(".toolbar > button");
     expect(clear.hidden).toBe(false);
     clear.click();
+    expect(clear.hidden).toBe(true);
     expect(window.location.search).toBe("");
     expect(window.location.hash).toBe("#main-content");
     expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(12);
