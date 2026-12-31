@@ -70,7 +70,8 @@ interface RouterState {
   active?: LiveHandle | undefined;
   activeControls?: LiveControls | undefined;
   staging?: LiveStage | undefined;
-  pending?: { cancel(): void } | undefined;
+  pending?: { cancel(): void; resumeBoot?: () => void } | undefined;
+  initialError?: string;
   monitorAllowed?: boolean | undefined;
   prefetched: Set<PageId>;
   modules: Map<string, Promise<Record<string, unknown>>>;
@@ -129,6 +130,7 @@ export function bindInitialHandle(doc: Document, handle: LiveHandle) {
 export function bindInitialControls(doc: Document, controls: LiveControls) {
   const router = getRouter(doc);
   if (router && !router.activeControls) router.activeControls = controls;
+  return router?.initialError ?? "";
 }
 
 function assetVersion(doc: Document): string {
@@ -338,7 +340,11 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
         oldMain.removeAttribute("aria-busy");
       };
       const cleanup = () => {
-        if (state.pending === pending) state.pending = undefined;
+        if (state.pending === pending) {
+          const { resumeBoot } = state.pending;
+          if (resumeBoot) queueMicrotask(resumeBoot);
+          state.pending = undefined;
+        }
         if (stage && state.staging === stage) state.staging = undefined;
         stage = undefined;
       };
@@ -417,7 +423,8 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           if (mode === "pop") return win.location.reload();
           const message = `Couldn’t load ${route.title}. Try opening it again.`;
           if (state.activeControls) return state.activeControls.resumeAfterNav(message);
-          // The initial page can still be waiting for a server-rendered link press to finish.
+          // Preserve the failure until a deferred first render takes ownership.
+          state.initialError = message;
           const banner = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
           const announce = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
           if (banner) {
@@ -530,7 +537,11 @@ export function bootPage(page: PageId, init: PageInit) {
   const router = installRouter(document);
   if (page === "overview") setMonitorAllowed(document, Boolean(main.querySelector("[data-vigilo-monitor]")));
   const run = () => {
-    if (!main.isConnected || (router && (router.pending || router.active))) return;
+    if (!main.isConnected || router !== getRouter(document) || router?.active) return;
+    if (router?.pending) {
+      router.pending.resumeBoot = run;
+      return;
+    }
     if (!document.querySelector("main a:active")) {
       const handle = init(document, fetch);
       if (handle) bindInitialHandle(document, handle);

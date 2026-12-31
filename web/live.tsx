@@ -94,7 +94,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     </button>
   );
   const refreshBtn = (
-    <button type="button" onClick={() => void refresh()}>
+    <button type="button" onClick={refresh}>
       Refresh
     </button>
   );
@@ -136,7 +136,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    const banner = navError ? (navError + " " + warning).trim() : warning;
+    const banner = (navError + " " + warning).trim();
     bannerHost.hidden = !banner;
     if (banner) bannerHost.dataset.tone = navError ? "bad" : tone;
     bannerHost.textContent = banner;
@@ -347,7 +347,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     void poll(true);
   } else {
     activate(false);
-    bindInitialControls(doc, controls);
+    navError = bindInitialControls(doc, controls);
     if (hidden()) syncStatusUi();
     else onVisibility();
   }

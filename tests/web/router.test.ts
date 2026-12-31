@@ -383,37 +383,60 @@ describe("Shell router", () => {
     }
   });
 
-  it("does not allow deferred bootPage to steal a target route stage", async () => {
-    mountShell();
-    const main = get("main");
-    const link = document.createElement("a");
-    link.href = "/agents";
-    link.textContent = "Agents";
-    main.append(link);
-    // Simulate a server-rendered link held active when bootPage runs.
-    const originalQuery = document.querySelector.bind(document);
-    let active = true;
-    document.querySelector = ((selector: string) =>
-      selector === "main a:active" ? (active ? link : null) : originalQuery(selector)) as typeof document.querySelector;
-    let initialBooted = false;
-    try {
-      bootPage("overview", () => {
-        initialBooted = true;
-        return { destroy() {} };
-      });
-      const installed = installRouter(document);
-      if (!installed) throw new Error("missing router");
-      // Release pointer and start a pending navigation before the deferred animation frame runs.
-      active = false;
-      window.dispatchEvent(new Event("pointerup"));
-      installed.pending = { cancel() {} };
-      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
-      expect(initialBooted).toBe(false);
-      installed.destroy();
-    } finally {
-      document.querySelector = originalQuery;
-      document.head.replaceChildren();
-      document.body.replaceChildren();
-    }
-  });
+  for (const timing of ["before", "after"]) {
+    it(`keeps a failed navigation ${timing} the deferred first frame and boots the original page`, async () => {
+      mountShell();
+      const main = get("main");
+      const link = document.createElement("a");
+      link.href = "/agents";
+      link.textContent = "Agents";
+      main.append(link);
+      const failure = Promise.withResolvers<Response>();
+      const fetchFn = apiFetch({ "/api/v1/agents": () => failure.promise });
+      const originalQuery = document.querySelector.bind(document);
+      const originalFrame = window.requestAnimationFrame.bind(window);
+      const frame = Promise.withResolvers<FrameRequestCallback>();
+      let booted = false;
+      try {
+        // Hold the server link until a navigation can start before the first frame.
+        document.querySelector = ((selector: string) =>
+          selector === "main a:active" ? link : originalQuery(selector)) as typeof document.querySelector;
+        bootPage("overview", () => {
+          booted = true;
+          return initDashboard(document, fetchFn);
+        });
+        document.querySelector = originalQuery;
+        const router = installRouter(document);
+        if (!router) throw new Error("missing router");
+        router.modules.set("agents", Promise.resolve({ initAgents: () => initAgents(document, fetchFn) }));
+        router.styles.set("reports", Promise.resolve(document.createElement("link")));
+        window.requestAnimationFrame = callback => {
+          frame.resolve(callback);
+          return 1;
+        };
+        window.dispatchEvent(new Event("pointerup"));
+        window.requestAnimationFrame = originalFrame;
+        const render = await frame.promise;
+        await router.go(new URL(link.href), "push", link);
+        if (timing === "after") render(0);
+        expect(booted).toBe(false);
+        failure.resolve(new Response(null, { status: 503 }));
+        await nextTurn();
+        expect(get("[data-vigilo-banner]").textContent).toContain("Couldn’t load Agents");
+        if (timing === "before") render(0);
+        await nextTurn();
+        expect(booted).toBe(true);
+        expect(get("main")).toBe(main);
+        expect(get("[data-vigilo-live]").dataset.state).toBe("live");
+        expect(get("[data-vigilo-banner]").hidden).toBe(false);
+        expect(get("[data-vigilo-announce]").textContent).toContain("Couldn’t load Agents");
+      } finally {
+        document.querySelector = originalQuery;
+        window.requestAnimationFrame = originalFrame;
+        installRouter(document)?.destroy();
+        document.head.replaceChildren();
+        document.body.replaceChildren();
+      }
+    });
+  }
 });
