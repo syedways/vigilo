@@ -222,6 +222,51 @@ describe("Embedded dashboard in Chromium", () => {
     }, timeout);
   }
 
+  it("aligns overview counts under their labels", async ({ dashboard: { page } }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.setViewportSize({ width: 1152, height: 768 });
+    await visit(page, "/");
+    const metrics = await page.locator(".metrics > :not([hidden])").evaluateAll(cells => cells.map(cell => {
+      const label = cell.firstElementChild!.getBoundingClientRect();
+      const count = cell.querySelector("strong")!.getBoundingClientRect();
+      return { label: label.top, count: count.top, above: label.bottom <= count.top };
+    }));
+    expect(metrics.length).toBeGreaterThan(1);
+    expect(new Set(metrics.map(metric => metric.label)).size).toBe(1);
+    expect(new Set(metrics.map(metric => metric.count)).size).toBe(1);
+    expect(metrics.every(metric => metric.above)).toBe(true);
+  }, timeout);
+
+  it("keeps the live status on one line when sign-in is required on a phone", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await visit(page, "/");
+    const status = page.locator("[data-vigilo-live] .pill");
+    const before = await status.boundingBox();
+    await page.route("**/api/v1/status?*", route => route.fulfill({ status: 403 }));
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.getByText("Sign in required", { exact: true }).waitFor();
+    expect(await status.boundingBox()).toEqual(before);
+  }, timeout);
+
+  it("keeps related check filters together as Clear filters appears", async ({ dashboard: { page } }) => {
+    await page.route("**/api/v1/status?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.checks[0].group = "Production edge services";
+      await route.fulfill({ response, json });
+    });
+    await page.setViewportSize({ width: 768, height: 844 });
+    await visit(page, "/checks");
+    const top = (name: string) => page.getByLabel(name, { exact: true }).evaluate(el => el.getBoundingClientRect().top);
+    expect(await top("Filter checks by configured group")).toBe(await top("Sort checks within each status"));
+    await page.getByRole("button", { name: "Needs attention", exact: true }).click();
+    await page.getByRole("button", { name: "Clear filters" }).waitFor();
+    for (const width of [768, 1366]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await top("Group checks by")).toBe(await top("Filter checks by status"));
+    }
+  }, timeout);
+
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
     for (const width of [320, 375, 390, 450, 451, 920, 1024, 1440]) {
@@ -239,7 +284,7 @@ describe("Embedded dashboard in Chromium", () => {
       }
     }
     const mixed = page.getByRole("table").filter({ has: page.locator(media) });
-    await expectLine(mixed.getByRole("columnheader", { name: "Duration / Source" }), "Duration / Source");
+    await expectLine(mixed.getByRole("columnheader", { name: "Duration / Source" }), "DURATION / SOURCE");
     await expectLine(page.locator(media + ' [data-label="Source"]'), "storage");
     await page.getByRole("button", { name: "Dark theme" }).click();
     await visit(page, "/sources");

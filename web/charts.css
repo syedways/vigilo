@@ -7,15 +7,18 @@
     letter-spacing: -0.04em;
 
     &::marker {
-      @apply text-[.7em] text-soft;
+      font-size: 0.7em;
+      color: var(--color-soft);
     }
   }
+  .check-detail .latest + h3,
   [data-check-settings] h2:not(:first-child) {
     margin-top: 1.5rem;
   }
 
   [data-check-settings] dl {
-    @apply mt-4 grid gap-4 border-t border-hair pt-4;
+    @apply mt-4 grid gap-4 pt-4;
+    border-top: var(--rule);
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
   }
 
@@ -28,16 +31,24 @@
     vector-effect: non-scaling-stroke;
   }
   .chart-point[data-tone="bad"] {
-    @apply fill-panel stroke-fail stroke-[2.5];
+    fill: var(--color-panel);
+    stroke: var(--color-fail);
+    stroke-width: 2.5;
   }
   svg rect:focus-visible {
     outline-width: 2px;
   }
   svg rect:is([data-inspected], :focus-visible) {
-    @apply stroke-ink stroke-2;
+    stroke: var(--color-ink);
+    stroke-width: 2;
+  }
+  .chart-readout,
+  .detail-badges,
+  .skipped {
+    color: var(--color-muted);
   }
   .chart-readout {
-    @apply order-1 mt-3.5 min-h-[2.9em] text-label text-muted;
+    @apply order-1 mt-3.5 min-h-[2.9em] text-label;
   }
   figure.panel {
     @apply flex flex-col;
@@ -58,22 +69,26 @@
     @apply w-full overflow-visible;
   }
   .chart-svg line {
-    @apply stroke-line;
+    stroke: var(--color-line);
   }
   .chart-svg path {
-    @apply overflow-visible fill-none stroke-bar stroke-2;
+    @apply overflow-visible fill-none stroke-2;
+    stroke: var(--color-bar);
   }
   .chart-svg ~ small {
     @apply order-2 mt-1;
   }
   .chart-svg ~ small span {
-    @apply mr-2 inline-block size-[.55rem] border-2 border-fail;
+    @apply mr-2 inline-block size-[.55rem];
+    border: 2px solid var(--color-fail);
   }
   .bounds {
-    @apply justify-between gap-1 text-[.86rem] text-soft phone:text-[.8rem];
+    @apply justify-between gap-1 text-[.86rem] phone:text-[.8rem];
+    color: var(--color-soft);
   }
   .chart-alt {
-    @apply order-2 mt-3 border-t border-hair pt-3;
+    @apply order-2 mt-3 pt-3;
+    border-top: var(--rule);
   }
   .chart-alt ul {
     @apply mt-3 pl-5;
@@ -85,7 +100,7 @@
     @apply col-span-full gap-3 text-[.9rem];
   }
   .detail-badges {
-    @apply text-label text-muted;
+    @apply text-label;
   }
   [data-find-check] {
     @apply ml-auto;
@@ -100,7 +115,7 @@
     @apply max-w-[45rem];
   }
   .skipped {
-    @apply mb-3.5 text-muted;
+    @apply mb-3.5;
   }
   .check-detail {
     @apply items-start;

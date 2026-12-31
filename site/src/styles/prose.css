@@ -185,10 +185,7 @@
   border-radius: 0;
 }
 
-/* Tables: 14/20 cells on a 41px row, an unfilled header in secondary text,
-   and lines only between rows. Fills its column; scroll is owned by the
-   `.nb-table-scroll` wrapper (injected by the tableScroll() hast plugin),
-   since `overflow` is ignored on a table. */
+/* The tableScroll plugin adds a wrapper to keep wide tables inside the article. */
 .docs-content :where(table:not([class])) {
   display: table;
   width: 100%;
@@ -198,6 +195,7 @@
   border-spacing: 0;
   border-radius: var(--nb-radius);
   border: 1px solid var(--nb-border);
+  background: var(--nb-card);
   table-layout: auto;
   font-size: 0.875rem;
   line-height: 1.25rem;
@@ -222,7 +220,10 @@
 }
 
 .docs-content :where(th:not([class])) {
-  font-weight: 600;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--ink-muted);
   background: var(--nb-muted);
   white-space: nowrap;
 }

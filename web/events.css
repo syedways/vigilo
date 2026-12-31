@@ -69,6 +69,14 @@
       }
     }
   }
+  @media (max-width: 365px) {
+    .open-incidents .incident-row:has(> [aria-expanded="false"]) {
+      @apply grid-cols-1 gap-1;
+      & > strong {
+        max-width: none;
+      }
+    }
+  }
   .action-count:not(:empty)::before {
     content: " · ";
   }
@@ -81,12 +89,14 @@
   }
   .open-incidents strong,
   .response {
-    @apply w-fit rounded-md;
-    padding: 0.28rem 0.55rem;
     font: 0.86rem/1.4 var(--font-mono);
   }
+  .open-incidents strong {
+    color: var(--color-bad);
+  }
   .response {
-    @apply mr-[.45rem] inline-block;
+    @apply mr-[.45rem] inline-block rounded-md;
+    padding: 0.28rem 0.55rem;
   }
   .timeline {
     border-top: var(--rule);
