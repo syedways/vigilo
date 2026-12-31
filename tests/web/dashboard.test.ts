@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, jest, mock, onTestFinished
 import { STALE_AFTER_MS } from "../../web/connection";
 import { type AgentInfo, type CheckInfo, type Sample, type StatusSnapshot } from "../../web/model";
 import { bindTheme } from "../../web/shell";
-import { localTime } from "../../web/time";
+import { localTime, localTimeZone, shortTime } from "../../web/time";
 import {
   backup, checkOverviewBudget, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, incident, incidentFields,
   invalidDiagnostics, jsonResponse, nextFrame, nextTurn, overviewPath, readinessPath, ready, sampleDefaults, server, statusPath,
@@ -113,10 +113,14 @@ describe("Live timers", () => {
 
     await jest.advanceTimersByTimeAsync(31_000);
     expect(ui.live.dataset.state).toBe("stale");
-    const evidence = ui.get("#opened-4");
+    const evidence = ui.get(".open-incidents article time");
     await jest.advanceTimersByTimeAsync(4_000);
     expect(ui.live.dataset.state).toBe("disconnected");
-    expect(ui.get("#opened-4")).toBe(evidence);
+    expect(ui.banner.textContent).toBe(
+      `Connection lost (retry #1). Showing last known state. Last updated 35 seconds ago (${shortTime(incident.opened_at_ms)}).`,
+    );
+    expect(ui.announce.textContent).toBe("Connection lost (retry #1). Showing last known state.");
+    expect(ui.get(".open-incidents article time")).toBe(evidence);
     expect(polls[1]?.aborted).toBe(true);
     await jest.advanceTimersByTimeAsync(10_000);
     expect(polls).toHaveLength(3);
@@ -166,26 +170,34 @@ describe("Live timers", () => {
     using ui = createDomHarness("overview");
     ui.start(read);
     await jest.advanceTimersByTimeAsync(1_000);
-    const opened = ui.get("#opened-4");
-    const age = get(".freshness summary", ui.live);
-    opened.focus();
+    const opened = ui.get(".open-incidents article time");
+    const link = ui.get(".open-incidents article a");
+    link.focus();
+    expect(ui.tz.textContent).toBe("Times in " + localTimeZone);
     expect(opened.textContent).toBe("1 second ago");
+    expect(get(".pill", ui.live).title).toBe("Updated " + localTime(incident.opened_at_ms));
     ui.setVisibility("hidden");
     jest.advanceTimersByTime(59_000);
     expect(opened.textContent).toBe("1 second ago");
-    expect(age.textContent).toBe("Updated 1 second ago");
 
     ui.setVisibility("visible");
     expect(opened.textContent).toBe("1 minute ago");
-    expect(age.textContent).toBe("Updated 1 minute ago");
     expect(get(".pill", ui.live).textContent).toBe("Stale");
-    expect(ui.banner.textContent).toBe("Waiting for fresh data.");
+    expect(ui.banner.textContent).toBe(
+      `Waiting for fresh data. Last updated 1 minute ago (${shortTime(incident.opened_at_ms)}).`,
+    );
+    const announced = ui.announce.firstChild;
+    expect(ui.announce.textContent).toBe("Waiting for fresh data.");
     expect(ui.get(".server-meta").textContent).toContain("Server uptime 30s");
-    expect(document.activeElement).toBe(opened);
+    expect(document.activeElement).toBe(link);
+    const bannerNode = ui.banner.firstChild;
+    jest.advanceTimersByTime(1_000);
+    expect(ui.banner.firstChild).toBe(bannerNode);
+    expect(ui.announce.firstChild).toBe(announced);
     await jest.advanceTimersByTimeAsync(1_000);
     expect(get(".pill", ui.live).textContent).toBe("Live");
-    expect(age.textContent).toBe("Updated 1 second ago");
-    expect(document.activeElement).toBe(opened);
+    expect(ui.banner.hidden).toBe(true);
+    expect(document.activeElement).toBe(link);
   });
 
   it("keeps visible timestamps ticking while paused without restarting polls", async () => {
@@ -202,9 +214,9 @@ describe("Live timers", () => {
     ui.setVisibility("visible");
     ui.setVisibility("visible");
     expect(jest.getTimerCount()).toBe(1);
-    expect(ui.get("#opened-4").textContent).toBe("10 seconds ago");
+    expect(ui.get(".open-incidents article time").textContent).toBe("10 seconds ago");
     jest.advanceTimersByTime(5_000);
-    expect(ui.get("#opened-4").textContent).toBe("15 seconds ago");
+    expect(ui.get(".open-incidents article time").textContent).toBe("15 seconds ago");
     expect(get(".pill", ui.live).textContent).toBe("Paused");
     expect(fetch).not.toHaveBeenCalled();
     pause.click();
@@ -219,7 +231,7 @@ describe("Overview", () => {
     ['.metrics a[href="/checks?status=up"]', "check"],
     ['.metrics a[href="/incidents?state=firing"]', "check"],
     ["article a", "incident"],
-    ["#opened-4", "incident"],
+    ["article button", "incident"],
     ["#monitor-summary", "monitor"],
   ])("moves focus from %s to main when its %s disappears and search is hidden", async (selector, kind) => {
     using ui = createDomHarness("overview");
@@ -290,10 +302,11 @@ describe("Overview", () => {
     setSystemTime(now - 3_600_000);
     ui.setVisibility("visible");
     expect(get(".pill", ui.live).textContent).toBe("Stale");
-    expect(get("summary", ui.live).textContent).toBe("Updated 31 seconds ago");
+    expect(ui.banner.textContent).toBe(`Waiting for fresh data. Last updated 31 seconds ago (${shortTime(now)}).`);
     await nextTurn();
     expect(get(".pill", ui.live).textContent).toBe("Live");
-    expect(get("summary", ui.live).textContent).toBe("Updated now");
+    expect(ui.banner.hidden).toBe(true);
+    expect(get(".pill", ui.live).title).toBe("Updated " + localTime(now - 3_600_000));
   });
 
   it("links current readings, preserves valid coverage on failure and hides absent resources", async () => {
@@ -361,7 +374,7 @@ describe("Overview", () => {
     // visibility runs the same status tick as the one-second timer.
     ui.setVisibility("visible");
     expect(get(".pill", ui.live).textContent).toBe("Stale");
-    expect(ui.banner.textContent).toBe("Waiting for fresh data.");
+    expect(ui.banner.textContent).toBe(`Waiting for fresh data. Last updated 30 seconds ago (${shortTime(now)}).`);
     link.dispatchEvent(new Event("pointerup", { bubbles: true }));
     stalled.resolve(await read(statusPath));
     await pending;
@@ -648,31 +661,30 @@ describe("Overview", () => {
     expect(ui.get('[data-check-id="backup"]').textContent).toContain("Up");
   });
 
-  it("keeps the expanded server start time focused when Vigilo restarts", async () => {
+  it("updates the server start time when Vigilo restarts", async () => {
     using ui = createDomHarness("overview");
     let started_at_ms = 0;
     const live = ui.start(overview(() => ({ checks: [], server: { ...server, started_at_ms } })));
     await live.refresh();
-    const summary = () => ui.get("#server-started");
-    summary().click();
-    summary().focus();
+    const stamp = () => ui.get(".server-meta time");
+    expect(stamp().textContent).toBe(shortTime(started_at_ms));
+    expect(stamp().title).toBe(localTime(started_at_ms));
     started_at_ms = 2000;
     await live.refresh();
-    expect(summary().closest("details")?.open).toBe(true);
-    expect(document.activeElement).toBe(summary());
-    expect(ui.get("#server-started + small").textContent).toBe(localTime(started_at_ms));
+    expect(stamp().textContent).toBe(shortTime(started_at_ms));
+    expect(stamp().title).toBe(localTime(started_at_ms));
   });
 
-  it("binds Overview selection and timestamp disclosure to the original incident", async () => {
+  it("binds Overview selection and row details to the original incident", async () => {
     using ui = createDomHarness("overview");
     const checks = [backup, { ...backup, id: "other" }];
     let items = [incident];
     const live = ui.start(overview(() => ({ checks, incidents: items })));
     const selection = document.getSelection()!;
     await live.refresh();
-    const opened = () => ui.get("#opened-4");
-    opened().click();
-    opened().focus();
+    const toggle = () => ui.get(".open-incidents article .row-toggle");
+    toggle().click();
+    toggle().focus();
     selection.selectAllChildren(ui.get(".open-incidents article strong"));
     const text = selection.toString();
     expect(text).toBeTruthy();
@@ -682,21 +694,21 @@ describe("Overview", () => {
       await live.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
       expect(selection.toString()).toBe(text);
-      expect(opened().closest("details")?.open).toBe(true);
-      expect(document.activeElement).toBe(opened());
+      expect(toggle().getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle());
     }
     items = [{ ...incident, consecutive_failures: 2 }];
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
     expect(selection.toString()).toBe(text);
-    expect(opened().closest("details")?.open).toBe(true);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
     items = [];
     await live.refresh();
-    expect(ui.main.querySelector("#opened-4")).toBeNull();
+    expect(ui.main.querySelector(".open-incidents article")).toBeNull();
     items = [other];
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
-    expect(opened().closest("details")?.open).toBe(false);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(selection.toString()).toBe("");
   });
 
@@ -855,7 +867,7 @@ describe("Overview", () => {
 
     const lastUpdate = get(".pill", ui.live).title;
     expect(lastUpdate).toStartWith("Updated ");
-    expect(ui.get("#server-started + small").textContent).toBe(localTime(now - 65_000));
+    expect(ui.get(".server-meta time").title).toBe(localTime(now - 65_000));
     const lastGood = ui.main.textContent;
     checks = [{ ...healthyApi, name: "Invalid", stale: undefined }];
     await live.refresh();

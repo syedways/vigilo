@@ -1,15 +1,14 @@
 import { expandRow } from "./disclosure";
 import { rememberView } from "./selection";
 
-// A focused check link may move to a collapsed healthy group. A time
-// disclosure below the limit falls back to the control that reveals it.
+// A focused check link may move to a collapsed healthy group. A focused row
+// below the limit falls back to the control that reveals it.
 export function rememberInventory(host: Element, fallback?: string) {
   const doc = host.ownerDocument;
   const restore = rememberView(host, fallback);
   const active = doc.activeElement;
   const row = active && host.contains(active) && active.closest("tr");
   const owner = row && row.dataset.owner;
-  const column = active?.closest("td")?.cellIndex;
   const external = active?.closest("[data-check-ext]");
   const toggle = row && active.matches(".row-toggle");
   const check = row && (toggle || active.closest("a")) && row.dataset.checkId;
@@ -22,7 +21,6 @@ export function rememberInventory(host: Element, fallback?: string) {
     const target = current?.hidden
       ? current.closest(".table-scroll")?.nextElementSibling
       : (toggle && current?.querySelector(".row-toggle")) ||
-        (column !== undefined && current?.cells[column]?.querySelector("summary")) ||
         (external && current?.querySelector("[data-check-ext] a")) ||
         current?.querySelector("a") ||
         current;

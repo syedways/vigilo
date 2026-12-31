@@ -3,7 +3,7 @@
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
 import { countLabel, pageTitle } from "./shell";
-import { absolute, localizeTimes, relative } from "./time";
+import { localizeTimes, relative, time } from "./time";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
 import { readSummary } from "./check-api";
@@ -61,7 +61,7 @@ function monitorFields(status: Readiness) {
     if (!actions) return unavailable();
     const { last_attempt_outcome: outcome, last_attempt_at_ms: at } = actions;
     if (outcome === null || at === null) return "None";
-    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", relative(at, "monitor-attempt")];
+    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", relative(at)];
   }
   const probes = overdue_probes.length
     ? [
@@ -83,18 +83,14 @@ function monitorFields(status: Readiness) {
   const fields = (
     <dl>
       {row("Storage", "storage", pill(storageLabel(storage), storageTone(storage)))}
-      {row(
-        "Last sample",
-        "sampled",
-        status.sampled_at_ms === null ? "—" : relative(status.sampled_at_ms, "monitor-sampled"),
-      )}
+      {row("Last sample", "sampled", status.sampled_at_ms === null ? "—" : relative(status.sampled_at_ms))}
       {row("Active probes", "active-probes", String(status.active_probes))}
       {row("Overdue probes", "overdue-probes", probes)}
       {row("Report evaluation", "evaluation", evaluation)}
       {row(
         "Last evaluation",
         "last-evaluation",
-        last_evaluation_at_ms === null ? "—" : relative(last_evaluation_at_ms, "monitor-eval"),
+        last_evaluation_at_ms === null ? "—" : relative(last_evaluation_at_ms),
       )}
       {row(
         "Overdue reports",
@@ -110,7 +106,7 @@ function monitorFields(status: Readiness) {
         actions ? pill(pendingActionsLabel(actions), pending > 0 ? "warn" : undefined) : unavailable(),
       )}
       {row("Last delivery attempt", "last-attempt", lastAttempt())}
-      {row("Captured", "captured", relative(status.captured_at_ms, "monitor-captured"))}
+      {row("Captured", "captured", relative(status.captured_at_ms))}
     </dl>
   );
   if (!actions || (pending === 0 && actions.last_attempt_outcome === null)) return [fields];
@@ -332,7 +328,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             {item.status_code && " HTTP " + item.status_code}
           </strong>
           <div class="card-label">
-            <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
+            <div>Opened {relative(item.opened_at_ms)}</div>
           </div>
           <small>
             Check {item.check_id} · Source {item.source}
@@ -356,9 +352,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     footerMeta?.remove();
     if (state.server && startMs !== state.server.started_at_ms) {
       startMs = state.server.started_at_ms;
-      const restore = rememberView(started);
-      started.replaceChildren("Started ", absolute(startMs, "server-started"));
-      restore();
+      started.replaceChildren("Started ", time(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);

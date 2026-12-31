@@ -2,7 +2,7 @@
 /** @jsx h */
 import { bindTheme, pageTitle } from "./shell";
 import { followRow } from "./selection";
-import { localTime, relativeTime } from "./time";
+import { localTime, localTimeZone, relativeTime, shortTime } from "./time";
 import { h } from "./dom";
 import {
   bindInitialControls,
@@ -62,14 +62,6 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   let started = performance.now();
   let ageMs = 0;
   const pillEl = <span class="pill">Connecting</span>;
-  const ageLabel = <summary />;
-  const updated = <small />;
-  const freshness = (
-    <details class="freshness" hidden>
-      {ageLabel}
-      {updated}
-    </details>
-  );
   const pauseBtn = (
     <button
       type="button"
@@ -110,16 +102,14 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     view.tick?.(eff, nowMs, refreshing);
     liveHost.dataset.state = eff;
     const { label, tone, banner: messageText } = selectStatusMessage(eff, failures);
-    const banner =
+    const baseBanner =
       eff === "disconnected" && lastOkMs === undefined
         ? `Couldn’t load current monitoring data (retry #${failures}). Select Refresh to try again.`
         : messageText;
-    const show = lastOkMs !== undefined && conn !== "unauthorized";
-    freshness.toggleAttribute("hidden", !show);
-    if (show) {
-      const age = "Updated " + relativeTime(0, ageMs);
-      if (ageLabel.textContent !== age) ageLabel.textContent = age;
-    }
+    const banner =
+      (eff === "stale" || eff === "disconnected") && lastOkMs !== undefined
+        ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
+        : baseBanner;
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
@@ -135,9 +125,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
         delete bannerHost.dataset.navError;
         bannerHost.dataset.tone = tone;
       }
-      bannerHost.textContent = banner;
+      if (bannerHost.textContent !== banner) bannerHost.textContent = banner;
     }
-    const message = banner || (paused ? "Live updates paused." : "");
+    const message = baseBanner || (paused ? "Live updates paused." : "");
     if (lastMessage !== message) {
       lastMessage = message;
       announceHost.textContent = message || "Live updates resumed.";
@@ -255,8 +245,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       lastOkMs = Date.now();
       started = performance.now();
       ageMs = 0;
-      updated.textContent = localTime(lastOkMs);
-      pillEl.setAttribute("title", "Updated " + updated.textContent);
+      pillEl.setAttribute("title", "Updated " + localTime(lastOkMs));
     } else {
       conn = "disconnected";
       failures++;
@@ -303,7 +292,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function activate(unauthorized: boolean) {
     if (activated) return;
     activated = true;
-    liveHost!.replaceChildren(pillEl, freshness, pauseBtn, refreshBtn);
+    liveHost!.replaceChildren(pillEl, pauseBtn, refreshBtn);
+    const tzEl = host("tz");
+    if (tzEl) tzEl.textContent = "Times in " + localTimeZone;
     bindTheme(doc, lifetime);
     listen("pointerdown", (event) => {
       if (event.button > 1) return;

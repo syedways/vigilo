@@ -146,7 +146,7 @@ export function followRow(e: MouseEvent) {
     e.defaultPrevented ||
     e.button > 1 ||
     !(e.target instanceof Element) ||
-    e.target.closest("a,button,input,select,summary,.stamp")
+    e.target.closest("a,button,input,select,summary")
   )
     return;
   const row = e.target.closest("tr,article.event");

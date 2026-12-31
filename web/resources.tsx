@@ -145,7 +145,7 @@ function detailView(
       <p class="detail-id">
         {scopes[row.scope]}
         {row.guest && " · " + row.guest} · {row.source} / {row.id}
-        {row.observed_at_ms !== null && [" · ", relative(row.observed_at_ms, "resource-time")]}
+        {row.observed_at_ms !== null && [" · ", relative(row.observed_at_ms)]}
       </p>
       <p>
         <a href={"/checks?check=" + row.id} data-focus="resource-check">
@@ -257,7 +257,7 @@ function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, 
             </td>
             <td data-label="Observed">
               {stamp(row)}
-              {row.observed_at_ms !== null && relative(row.observed_at_ms, "at:" + row.id)}
+              {row.observed_at_ms !== null && relative(row.observed_at_ms)}
             </td>
             <td data-label="Key readings" data-version={row.observed_at_ms}>
               {currentValues(row, sort)}
