@@ -76,6 +76,7 @@ interface RouterState {
   modules: Map<string, Promise<Record<string, unknown>>>;
   styles: Map<string, Promise<HTMLLinkElement>>;
   go(url: URL, mode: "push" | "pop", trigger?: Element | null): Promise<void>;
+  stopNavigation(): void;
   destroy(): void;
 }
 
@@ -114,6 +115,12 @@ export function claimStage(doc: Document): LiveStage | undefined {
 
 export function hasRouter(doc: Document): boolean {
   return Boolean(getRouter(doc));
+}
+
+// keep the router registered so a late module cannot boot the page again.
+// links now load a fresh document for sign-in.
+export function stopNavigation(doc: Document) {
+  getRouter(doc)?.stopNavigation();
 }
 
 export function setMonitorAllowed(doc: Document, allowed: boolean) {
@@ -320,6 +327,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     modules: new Map(),
     styles: new Map(),
     async go(url, mode, trigger) {
+      if (signal.aborted) return;
       const route = routeFor(url.pathname);
       if (!route) return win.location.assign(url.href);
       state.pending?.cancel();
@@ -444,12 +452,15 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       if (!nextHandle) currentStage.fail();
       else if (state.staging !== currentStage && state.pathname === url.pathname) state.active = nextHandle;
     },
-    destroy() {
+    stopNavigation() {
       state.pending?.cancel();
+      lifecycle.abort();
+    },
+    destroy() {
+      state.stopNavigation();
       state.active?.destroy();
       state.active = undefined;
       state.activeControls = undefined;
-      lifecycle.abort();
       if (win[ROUTER_KEY] === state) delete win[ROUTER_KEY];
     },
   };

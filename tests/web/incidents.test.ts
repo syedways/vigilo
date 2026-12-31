@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, jest, mock, onTestFinished, setSystemTime } from "bun:test";
+import { initAgents } from "../../web/agents";
+import { bindInitialHandle, installRouter } from "../../web/router";
 import { localTime, shortTime } from "../../web/time";
 import {
   automation,
@@ -455,6 +457,42 @@ describe("Incidents dashboard", () => {
     await rejectDuplicates(incidents);
     await rejectDuplicates(notifications);
     await refreshAndExpect(live, "Live");
+  });
+
+  it("cancels a pending route when an open attempt history loses authorization", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    const attempts = Promise.withResolvers<Response>();
+    const agents = Promise.withResolvers<Response>();
+    let pending: AbortSignal | null | undefined;
+    const router = installRouter(document, {
+      fetchFn: async (path, options) => {
+        if (path !== "/api/v1/agents") throw new Error(path);
+        pending = options.signal;
+        return agents.promise;
+      },
+      importModule: async () => ({ initAgents }),
+      skipStyles: true,
+    });
+    if (!router) throw new Error("missing router");
+    onTestFinished(() => router.destroy());
+    const path = "/api/v1/notifications/7/attempts";
+    const { live, requests } = startHistory(ui, { [path]: () => attempts.promise });
+    bindInitialHandle(document, live);
+    await nextTurn();
+    ui.get("#attempts-7").click();
+    expect(requests).toContain(path);
+    await router.go(new URL("/agents", window.location.href), "push");
+    expect(pending?.aborted).toBe(false);
+
+    attempts.resolve(forbidden());
+    await nextTurn();
+    expect(pending?.aborted).toBe(true);
+    expect(ui.main.hasAttribute("aria-busy")).toBe(false);
+    agents.resolve(jsonResponse({ captured_at_ms: now, agents: [] }));
+    await nextTurn();
+    expect(window.location.pathname).toBe("/incidents");
+    expect(ui.get("main").childNodes).toHaveLength(0);
+    expect(ui.live.dataset.state).toBe("unauthorized");
   });
 
   it("cancels an attempt read on navigation and pages each history independently", async () => {

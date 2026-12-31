@@ -83,6 +83,26 @@ export function isSources(value: unknown): value is { sources: Source[] } {
   return ordered(value.sources, source, (row) => row.id);
 }
 
+// the initial HTML identifies the source, and the first API snapshot also binds the collector.
+export interface SourceBinding {
+  source: string;
+  collector?: ExpectedCheck["collector"];
+}
+
+// removed checks keep their registrations even while absent from the inventory.
+export function sourceBindings(previous: ReadonlyMap<string, SourceBinding>, sources: readonly Source[]) {
+  const next = new Map(previous);
+  for (const source of sources) {
+    for (const { id, collector } of source.checks) {
+      const known = previous.get(id);
+      if (known && (known.source !== source.id || (known.collector !== undefined && known.collector !== collector)))
+        throw new Error("Reported check identity changed");
+      next.set(id, { source: source.id, collector });
+    }
+  }
+  return next;
+}
+
 export type SourceFilter = "all" | "failures" | "missing" | "stale";
 export function matches(check: ExpectedCheck, filter: SourceFilter) {
   if (filter === "all") return true;

@@ -397,7 +397,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       pinned = 0;
       navigating = true;
       closeAttempts();
-      host.querySelector(".check-detail")?.remove();
+      host.querySelector('[data-owner^="detail:"]')?.remove();
       loadingTimer = setTimeout(() => {
         loadingTimer = undefined;
         if (navigating && !retry.isConnected) {

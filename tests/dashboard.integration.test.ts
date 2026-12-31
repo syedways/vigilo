@@ -109,6 +109,37 @@ describe("Live dashboard integration", () => {
     });
   }, testTimeoutMs);
 
+  it("drops server-rendered incident detail when filters change before the first live response", async () => {
+    await using fixture = await temporaryDirectory();
+    const token = "ab".repeat(32);
+    const config = await writeConfig(fixture.path, {
+      auth: "none", storage: { path: join(fixture.path, "state.db") },
+      sources: { host: await tokenFile(fixture.path, "source", token) },
+      checks: { backup: { kind: "reported", source: "host", report_within: "3m", failure_threshold: 1 } },
+    });
+    await checkServer(config, async address => {
+      using ui = createDomHarness("incidents", address + "/incidents");
+      const result = await postResults(address, token, {
+        source: "host", check: "backup", run_id: "first", observed_at_ms: Date.now() - 1000, outcome: "failure",
+      });
+      expect(result.status, result.body).toBe(204);
+      const page = await request(address, "/incidents");
+      expect(page.status, page.body).toBe(200);
+      ui.main.innerHTML = mainContent(page.body);
+      const list = ui.get('[data-owner^="incident:"]');
+      const heading = ui.get("[data-vigilo-incidents] h2:not([id])");
+      const transition = ui.get('[data-owner^="transition:"]');
+      ui.start(async () => new Response(null, { status: 503 }));
+      expect(transition.isConnected).toBe(true);
+      ui.get<HTMLSelectElement>('[name="state"]').value = "recovered";
+      ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+      expect(window.location.search).toBe("?state=recovered");
+      expect(list.isConnected).toBe(true);
+      expect(transition.isConnected).toBe(false);
+      expect(heading.isConnected).toBe(false);
+    });
+  }, testTimeoutMs);
+
   it("hydrates the server resource view from the published inventory and time series", async () => {
     await using fixture = await temporaryDirectory();
     const token = "ab".repeat(32);

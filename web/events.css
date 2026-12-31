@@ -8,7 +8,7 @@
   [data-vigilo-incidents] h3 {
     margin-bottom: 1rem;
   }
-  [data-vigilo-incidents] > .table-scroll {
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll {
     @apply rounded-panel bg-panel;
     border: var(--border);
   }
@@ -109,11 +109,11 @@
   .timeline .stamp {
     @apply phone:mt-1 phone:block;
   }
-  [data-vigilo-incidents] > .table-scroll table {
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll table {
     min-width: 66rem;
   }
-  [data-vigilo-incidents] > .table-scroll th,
-  [data-vigilo-incidents] > .table-scroll td:nth-child(3) {
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll th,
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll td:nth-child(3) {
     overflow-wrap: normal;
   }
 }
