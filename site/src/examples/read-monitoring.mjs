@@ -6,7 +6,9 @@ const local = ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
 if (origin.protocol !== "https:" && !(local && origin.protocol === "http:")) {
   throw new Error("Use HTTPS outside loopback");
 }
-const token = (await Bun.file(file).text()).trim();
+// Read one byte past a 64-byte token and optional CRLF to detect extra data.
+const bytes = await Bun.file(file).slice(0, 67).bytes();
+const token = String.fromCharCode(...bytes).replace(/\r?\n$/, "");
 if (!/^[0-9a-f]{64}$/i.test(token)) throw new Error("Invalid reader token");
 
 async function read(path) {
