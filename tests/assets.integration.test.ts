@@ -240,20 +240,26 @@ describe("Embedded dashboard assets", () => {
     expect(await Bun.file(binary).text()).toBe("original");
   });
 
+  const buildCommand = (out: string) => [process.execPath, "run", "tools/build-web.ts", "--out-dir", out];
+
+  async function failedBuild(root: string, tailwind: string) {
+    await writeFile(join(root, "tailwindcss"), `#!/bin/sh\n${tailwind}\n`, { mode: 0o700 });
+    const result = Bun.spawnSync(buildCommand(join(root, "dist")), { env: { PATH: root }, timeout: 3_000 });
+    expect(result.exitCode).not.toBe(0);
+    return result.stderr.toString();
+  }
+
   it("preserves the previous assets on a late Tailwind failure and replaces them on retry", async () => {
     await using fixture = await temporaryDirectory();
     const out = join(fixture.path, "dist");
     for (const file of releaseOrder) await Bun.write(join(out, file), `previous ${file}`);
-    await writeFile(join(fixture.path, "tailwindcss"), `#!/bin/sh
+    const error = await failedBuild(fixture.path, `
 case "$*" in
   *resources.css*) echo "forced Tailwind failure" >&2; exit 1 ;;
 esac
 echo 'new styles'
-`, { mode: 0o700 });
-    const command = [process.execPath, "run", "tools/build-web.ts", "--out-dir", out];
-    const failed = Bun.spawnSync(command, { env: { PATH: fixture.path }, timeout: 3_000 });
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr.toString()).toContain("forced Tailwind failure");
+`);
+    expect(error).toContain("forced Tailwind failure");
     expect((await readdir(out)).sort()).toEqual(releaseOrder.toSorted());
     for (const file of releaseOrder) expect(await Bun.file(join(out, file)).text(), file).toBe(`previous ${file}`);
 
@@ -263,7 +269,7 @@ echo 'new styles'
     await Bun.write(current, Bun.file("assets/dist/app.css"));
     await utimes(current, 0, 0);
 
-    const retry = Bun.spawnSync(command, { timeout: 8_000 });
+    const retry = Bun.spawnSync(buildCommand(out), { timeout: 8_000 });
     expect(retry.exitCode, retry.stderr.toString()).toBe(0);
     expect(await previous.readFile("utf8")).toBe("previous app.js");
     expect((await stat(current)).mtimeMs).toBe(0);
@@ -273,6 +279,18 @@ echo 'new styles'
       expect((await readFile(join(out, file))).equals(expected), file).toBe(true);
     }
   }, testTimeoutMs);
+
+  it("cleans up staged assets when a destination cannot be replaced", async () => {
+    await using fixture = await temporaryDirectory();
+    const out = join(fixture.path, "dist");
+    const existing = join(out, "app.css", "keep");
+    await Bun.write(existing, "original");
+
+    const error = await failedBuild(fixture.path, "echo 'new styles'");
+    expect(error).toContain("app.css");
+    expect(await Bun.file(existing).text()).toBe("original");
+    expect((await readdir(out)).filter(name => !releaseOrder.includes(name))).toEqual([]);
+  });
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
     await using scratch = await temporaryDirectory();
