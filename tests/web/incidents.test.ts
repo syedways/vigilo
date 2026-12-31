@@ -566,7 +566,7 @@ describe("Incidents dashboard", () => {
     summary.mockImplementationOnce(unavailable);
     await refreshAndExpect(live, "Paused");
     expect(ui.banner.textContent).toContain("Refresh failed");
-    expect(ui.announce.textContent).toBe(ui.banner.textContent);
+    expect(ui.announce.textContent).toBe("Live updates paused. " + ui.banner.textContent);
     expectDetail(3);
     await live.refresh();
     expect(ui.banner.hidden).toBe(true);

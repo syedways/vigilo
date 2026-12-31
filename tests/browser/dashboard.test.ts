@@ -321,6 +321,20 @@ describe("Embedded dashboard in Chromium", () => {
     await page.getByText("Next attempt", { exact: false }).waitFor();
   }, timeout);
 
+  it("moves focus to main when clearing the last filter hides the empty inventory toolbar", async ({ dashboard: { page } }) => {
+    await page.route("**/api/v1/status?*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, checks: [] } });
+    });
+    await visit(page, "/checks?q=retired");
+    await page.getByRole("button", { name: "Clear filters" }).press("Enter");
+    expect(await page.getByLabel("Search checks").isVisible()).toBe(false);
+    expect(await page.getByRole("main").evaluate(focused)).toBe(true);
+    await page.keyboard.press("Tab");
+    expect(await page.getByRole("link", { name: "Monitor your first website" }).evaluate(focused)).toBe(true);
+  }, timeout);
+
   it("keeps a filtered check investigation through the breadcrumb and Back on a phone", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 320, height: 760 });
     await visit(page, "/?q=media&status=attention&by=group");

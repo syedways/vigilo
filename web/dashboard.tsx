@@ -426,7 +426,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      if (readinessRes.status === "rejected") return "Monitor diagnostics may be out of date. Select Refresh to retry.";
+      if (readinessRes.status === "rejected") return "partial";
     },
   });
 }

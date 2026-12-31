@@ -27,7 +27,8 @@ export function clearFilters(doc: Document, search: string, keys: string[], rest
         for (const key of keys) url.searchParams.delete(key);
         win.history.replaceState(win.history.state, "", url);
         restore();
-        doc.getElementById(search)?.focus();
+        const input = doc.getElementById(search);
+        (input?.closest("[hidden]") ? doc.querySelector<HTMLElement>("main") : input)?.focus();
       }}>
       Clear filters
     </button>

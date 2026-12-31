@@ -94,6 +94,45 @@ describe("Live timers", () => {
     expect(polls).toEqual([0, 10_000, 40_000, 45_000]);
   });
 
+  it("ages the inventory independently of monitor retries and announces pause and resume", async () => {
+    using ui = createDomHarness("overview");
+    let healthy = false;
+    let polls = 0;
+    ui.start(async path => {
+      if (path === statusPath) polls++;
+      if (path === readinessPath) return healthy ? jsonResponse(ready) : jsonResponse({}, 503);
+      return read(path);
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ui.live.dataset.state).toBe("partial");
+    expect(ui.live.textContent).toContain("Updated now");
+    expect(ui.live.querySelector(".freshness")?.hasAttribute("hidden")).toBe(false);
+    // The third partial update arrives after 10s and 20s retries. The next is due 40s later.
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(polls).toBe(3);
+    expect(ui.live.dataset.state).toBe("partial");
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(ui.live.dataset.state).toBe("stale");
+    expect(ui.banner.textContent).toContain("Waiting for fresh data");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics");
+    const pause = get("button", ui.live);
+    pause.click();
+    expect(ui.announce.textContent).toContain("Live updates paused.");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics");
+    pause.click();
+    expect(ui.announce.textContent).toContain("Live updates resumed.");
+    await jest.advanceTimersByTimeAsync(0);
+    expect(ui.live.dataset.state).toBe("partial");
+    expect(ui.live.textContent).toContain("Updated now");
+    healthy = true;
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(polls).toBe(5);
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.banner.hidden).toBe(true);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls).toBe(6);
+  });
+
   it("retries hung reads and ignores late replies after recovering without input", async () => {
     using ui = createDomHarness("overview");
     const headers = Promise.withResolvers<Response>();
@@ -1012,6 +1051,7 @@ describe("Overview", () => {
     await live.refresh();
     expect(state()).toBe("Sign in required");
     expect(ui.banner.textContent).toContain("Reload to sign in");
+    expect(ui.live.querySelectorAll("button:disabled")).toHaveLength(2);
     status = 200;
     const before = requests;
     pause.click();

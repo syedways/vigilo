@@ -167,9 +167,10 @@ pause and resume.
 
 - **Stale** means more than 30 seconds have passed without a fresh update.
 - **Partial** on **Overview** means the inventory and incidents updated,
-  but **Monitor** diagnostics could be older. **Updated** refers to the
-  last complete refresh. Check **Captured** in **Monitor** before relying
-  on its readiness status.
+  but **Monitor** diagnostics could be older. **Updated** tracks the
+  inventory refresh. Check **Captured** in **Monitor** before relying on
+  its readiness status. If retries slow down, the inventory can turn
+  **Stale** while the diagnostics warning remains visible.
 - **Disconnected** shows the last known data while Vigilo retries. Choose
   **Refresh** to try again now.
 - **Sign in required** clears the monitoring data and stops updates.
