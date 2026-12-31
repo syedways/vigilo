@@ -5,8 +5,10 @@ import "agent"
 import "ascii"
 import "storage"
 
-// sqlite application id for the private execution journal (vigx).
-const APPLICATION_ID = 0x56494758
+// sqlite application id for the private execution journal (vigj).
+const APPLICATION_ID = 0x5649474a
+
+const SCHEMA_VERSION = 1
 
 const MAX_ACTIVE = 8
 
@@ -22,7 +24,6 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
   let schema = storage.read_schema(tx)?
   if schema.uninitialized() {
     let _ = tx.Exec(f"PRAGMA application_id = {APPLICATION_ID}")?
-    let _ = tx.Exec("PRAGMA user_version = 2")?
     let _ = tx.Exec(
       "CREATE TABLE attempts (
         run TEXT PRIMARY KEY,
@@ -63,12 +64,17 @@ fn initialize(db: mut Ref<sql.DB>) -> Result<(), error> {
         check_id TEXT NOT NULL, payload TEXT NOT NULL DEFAULT ''
       ) STRICT",
     )?
-  } else if schema.marker != APPLICATION_ID || schema.version != 2 || schema.empty {
+    // count reservations against the per-source limit. sqlite breaks ties by rowid.
+    let _ = tx.Exec("CREATE INDEX outbox_source ON outbox(source)")?
+    let _ = tx.Exec(f"PRAGMA user_version = {SCHEMA_VERSION}")?
+  } else if schema.marker != APPLICATION_ID || schema.version != SCHEMA_VERSION || schema.empty {
     return Err(errors.New("expected an execution journal"))
+  } else {
+    let mut rows = tx.Query(
+      "SELECT run, source, check_id, payload FROM outbox INDEXED BY outbox_source LIMIT 0",
+    )?
+    rows.Close()?
   }
-  // include reservations for the per-source limit. sqlite breaks ties by rowid.
-  // existing version 2 journals can add this index without rewriting reports.
-  let _ = tx.Exec("CREATE INDEX IF NOT EXISTS outbox_source ON outbox(source)")?
   tx.Commit()
 }
 

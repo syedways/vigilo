@@ -100,14 +100,13 @@ fn queue_refusal(
 }
 
 #[test]
-fn reopening_a_version_two_journal_indexes_pending_and_reserved_reports(
+fn reopening_preserves_indexed_pending_and_reserved_reports(
   t: TestContext,
 ) -> Result<(), error> {
   let (path, cleanup) = journal_path()?
   defer cleanup()
   let mut db = open(path)?
   defer db.Close()
-  let _ = db.Exec("DROP INDEX outbox_source")?
   let held = Request { task_id: "waiting", trigger: "held", ..request("held") }
   let target = Destination { source: "a", check: "status" }
   let assert Ok(Reservation.Reserved) = reserve(db, held, Some(target), || Ok(
@@ -120,10 +119,10 @@ fn reopening_a_version_two_journal_indexes_pending_and_reserved_reports(
   let _ = db.Exec("UPDATE rotation SET source = 'a'")?
   db.Close()?
 
-  let mut upgraded = open(path)?
-  defer upgraded.Close()
+  let mut reopened = open(path)?
+  defer reopened.Close()
   let mut column = ""
-  upgraded
+  reopened
     .QueryRow("SELECT name FROM pragma_index_info('outbox_source')")
     .Scan(&column)?
   assert column == "source"
@@ -133,10 +132,10 @@ fn reopening_a_version_two_journal_indexes_pending_and_reserved_reports(
     order = order.append(report.run_id)
     Ok(())
   }
-  forward(context.Background(), upgraded, send)?
+  forward(context.Background(), reopened, send)?
   let assert ["b", "a"] = order
-  let assert Outcome.Refused = finish(upgraded, held.run, Outcome.Refused, 1100)?
-  forward(context.Background(), upgraded, send)?
+  let assert Outcome.Refused = finish(reopened, held.run, Outcome.Refused, 1100)?
+  forward(context.Background(), reopened, send)?
   let assert ["b", "a", "held"] = order
   Ok(())
 }

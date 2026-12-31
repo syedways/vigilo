@@ -298,6 +298,7 @@ describe("Embedded dashboard in Chromium", () => {
     }
     const nav = page.getByRole("navigation");
     await nav.getByRole("link", { name: "Incidents" }).click();
+    await page.waitForURL("**/incidents");
     const incident = page.locator(".incident-row").getByRole("link", { name: /media-volume/ });
     await incident.press("Enter");
     expect(await page.locator("#incident-detail:visible").evaluate(focused)).toBe(true);
@@ -331,5 +332,55 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await bars.nth(index).getAttribute("aria-label")).toBe(await readout.innerText());
       expect(await bars.nth(index).evaluate(focused)).toBe(true);
     }
+  }, timeout);
+
+  it("navigates across tabs and cross-page links without reloading the document or flashing skeletons", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 1366, height: 844 });
+    await visit(page, "/");
+    // Sentinel survives only if the browser keeps the same document across navigations.
+    await page.evaluate(() => {
+      (window as unknown as { __vigiloStay?: string }).__vigiloStay = "same-doc";
+    });
+    const nav = page.getByRole("navigation");
+    const activeStyles = () =>
+      page.evaluate(() =>
+        Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))
+          .filter(link => link.media !== "not all")
+          .map(link => /\/assets\/(\w+)\.css/.exec(link.href)?.[1])
+          .filter(Boolean)
+          .sort(),
+      );
+
+    await nav.getByRole("link", { name: "Checks" }).click();
+    await page.locator('main[data-vigilo-page="checks"]').waitFor();
+    expect(await page.evaluate(() => (window as unknown as { __vigiloStay?: string }).__vigiloStay)).toBe("same-doc");
+    expect(await activeStyles()).toEqual(["app", "charts", "inventory"]);
+    expect(await page.locator('[data-vigilo-live]').getAttribute("data-state")).toBe("live");
+
+    await nav.getByRole("link", { name: "Incidents" }).click();
+    await page.locator('main[data-vigilo-page="incidents"]').waitFor();
+    expect(await activeStyles()).toEqual(["app", "events"]);
+    await page.locator(".incident-row").getByRole("link", { name: /media-volume/ }).click();
+    await page.locator("#incident-detail").waitFor();
+    expect(await page.locator(".skeleton").count()).toBe(0);
+
+    await nav.getByRole("link", { name: "Sources", exact: true }).click();
+    await page.locator('main[data-vigilo-page="sources"]').waitFor();
+    expect(await activeStyles()).toEqual(["app", "reports"]);
+
+    await page.locator(media).getByRole("link", { name: "media-volume" }).click();
+    await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
+    expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+    expect(await activeStyles()).toEqual(["app", "charts", "inventory"]);
+
+    await page.goBack();
+    await page.locator('main[data-vigilo-page="sources"]').waitFor();
+    expect(await page.evaluate(() => (window as unknown as { __vigiloStay?: string }).__vigiloStay)).toBe("same-doc");
+    expect(await activeStyles()).toEqual(["app", "reports"]);
+
+    await nav.getByRole("link", { name: "Overview" }).click();
+    await page.locator('main[data-vigilo-page="overview"]').waitFor();
+    expect(await page.evaluate(() => (window as unknown as { __vigiloStay?: string }).__vigiloStay)).toBe("same-doc");
+    expect(await activeStyles()).toEqual(["app", "events", "inventory", "metrics"]);
   }, timeout);
 });

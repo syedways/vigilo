@@ -79,7 +79,12 @@ fn serve_asset(
     return
   }
   response.Header().Set("Content-Type", asset.content_type)
-  response.Header().Set("Cache-Control", "private, no-cache")
+  let cache = if request.URL.map_or("", |u| u.Query().Get("v")) == catalog.version {
+    "private, max-age=31536000, immutable"
+  } else {
+    "private, no-cache"
+  }
+  response.Header().Set("Cache-Control", cache)
   response.Header().Set("ETag", asset.etag)
   response.Header().Set("X-Content-Type-Options", "nosniff")
   http.ServeContent(

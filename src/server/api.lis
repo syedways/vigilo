@@ -1288,7 +1288,7 @@ fn read_history(
   id: string,
   query: string,
 ) -> Result<HistoryPage, ApiError> {
-  // cursors from before schema 13 may refer to positions already reused.
+  // check names can also be collection names, such as incidents.
   let key = f"history:{id}"
   let (limit, before) = parse_page_query(query, key, storage.HISTORY_LIMIT)?
   let request = storage.HistoryQuery { limit, before, ..storage.recent(id) }

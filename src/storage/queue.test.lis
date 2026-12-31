@@ -1,3 +1,4 @@
+import "go:bytes"
 import "go:context"
 import "go:database/sql"
 import "go:errors"
@@ -8,6 +9,31 @@ import "go:time"
 
 fn memory_queue() -> Result<mut Ref<sql.DB>, error> {
   open_fast_sqlite(MEMORY_DSN, |db| bind_queue(db, "nas", true))
+}
+
+#[test]
+fn queue_refuses_foreign_and_unsupported_databases_without_changes() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-queue-schema-")?
+  defer cleanup()
+  let mut db = open_queue(path, "nas")?
+  defer db.Close()
+  let mut version = 0
+  db.QueryRow("PRAGMA user_version").Scan(&version)?
+  assert version == 1
+  for (id, revision) in [
+    (1234, 1),
+    (QUEUE_APPLICATION_ID, 0),
+    (QUEUE_APPLICATION_ID, 2),
+  ] {
+    let _ = db.Exec(
+      f"PRAGMA application_id = {id}; PRAGMA user_version = {revision}",
+    )?
+    let before = os.ReadFile(path)?
+    let assert Err(_) = open_queue(path, "nas")
+    let after = os.ReadFile(path)?
+    assert bytes.Equal(before, after)
+  }
+  Ok(())
 }
 
 #[test]

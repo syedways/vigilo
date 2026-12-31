@@ -38,7 +38,7 @@ const PAGE = "<!doctype html>
 {{if or (eq .Title \"Agents\") (eq .Title \"Sources\")}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Resources\"}}<link rel='stylesheet' href='/assets/resources.css?v=__ASSET_VERSION__'>{{end}}
-<script type='module' fetchpriority='low' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
+<script type='module' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
 <a class='skip-link' href='#main-content'>Skip to main content</a>
 <header id='top'>
   <div class='bg-sky'>
