@@ -1,0 +1,66 @@
+import "go:errors"
+import "go:io"
+import "go:net/http"
+import "go:time"
+
+import "agent"
+import "config"
+
+fn ready_command() -> Command {
+  Command {
+    name: "ready",
+    desc: "Check whether a running server is ready",
+    action: Action.Run {
+      args_usage: "[ORIGIN]",
+      details: f"Request /readyz on http://{config.DEFAULT_LISTEN} or the given origin.
+Use HTTPS or loopback HTTP. No credentials, config file or redirects.
+Print ready and exit zero only for a ready response within five seconds.
+Readiness covers the monitor itself. Individual checks can still be down.",
+      handler: ready,
+    },
+  }
+}
+
+fn ready(args: Slice<string>) -> Result<(), error> {
+  let origin = match args {
+    [] => f"http://{config.DEFAULT_LISTEN}",
+    [address] => agent
+      .reporting_origin(address)
+      .map_err(|err| errors.New(err.message("origin")))?,
+    _ => return Err(errors.New("expected at most one server origin")),
+  }
+  let mut transport = http.Transport {
+    DisableKeepAlives: true,
+    DisableCompression: true,
+    ..,
+  }
+  let client = http.Client {
+    Transport: Some(&transport),
+    Timeout: 5 * time.Second,
+    CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
+    ..,
+  }
+  let response = client
+    .Get(origin + "/readyz")
+    .map_err(|err| errors.Unwrap(err).unwrap_or(err))
+    .wrap_err("request /readyz")?
+  let unexpected = || errors.New(
+    "unexpected /readyz response. Check the server address.",
+  )
+  let body = response.Body.ok_or_else(unexpected)?
+  defer {
+    let _ = body.Close()
+  }
+  match response.StatusCode {
+    http.StatusServiceUnavailable => return Err(errors.New(
+      "server not ready (HTTP 503). Check storage and scheduled work.",
+    )),
+    http.StatusOK => (),
+    code => return Err(errors.New(f"/readyz returned HTTP {code}")),
+  }
+  match io.ReadAll(io.LimitReader(body, 4)) {
+    Partial.Ok(data) if (data as string) == "ok\n" => output("ready", Ok(())),
+    Partial.Ok(_) => Err(unexpected()),
+    Partial.Err(err) | Partial.Both(_, err) => Err(err).wrap_err("read /readyz"),
+  }
+}

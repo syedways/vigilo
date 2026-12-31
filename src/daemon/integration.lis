@@ -1,5 +1,4 @@
 import "go:errors"
-import "go:flag"
 import "go:fmt"
 import "go:io"
 import "go:os"
@@ -17,10 +16,14 @@ fn integration_command() -> Command {
         name: "check",
         desc: "Validate a script check or saved collector evidence",
         action: Action.Run {
-          args_usage: "[--config PATH [--check ID]] [--exit-status N | --response PATH]",
-          details: "Use --exit-status for a confirmed normal exit, or --response - to read JSON from stdin.
-Valid unhealthy results pass validation. This command never executes the program.
-Package authors can use --manifest PATH [--request PATH --response PATH | --exit-status N].",
+          args_usage: "--exit-status N
+       vigilo integration check --config PATH [--check ID] [evidence]
+       vigilo integration check --manifest PATH [evidence]",
+          details: "Use --exit-status N for a normal exit (0 to 255).
+For structured checks, use --response PATH or --response - to read stdin.
+A structured package also needs --request PATH with its response.
+Omit evidence to validate the declaration alone. Select --check for multiple checks.
+Valid unhealthy results pass validation. This never executes the program.",
           handler: integration_check,
         },
       },
@@ -58,20 +61,10 @@ fn integration_flags(
   args: Slice<string>,
   names: Slice<string>,
 ) -> Result<Map<string, string>, error> {
-  let mut flags = flag.NewFlagSet("integration", flag.ContinueOnError)
-  flags.SetOutput(io.Discard)
-  let mut values = Map.new<string, string>()
-  let invalid = errors.New("invalid or repeated integration option")
-  for name in names {
-    flags.Func(name, "", |value| {
-      if value == "" || values.get(name).is_some() { return Err(invalid) }
-      values[name] = value
-      Ok(())
-    })
-  }
-  flags.Parse(args).map_err(|_| invalid)?
-  if flags.NArg() != 0 { return Err(invalid) }
-  Ok(values)
+  let invalid = || errors.New("invalid or repeated integration option")
+  let flags = parse_flags(args, names, []).map_err(|_| invalid())?
+  if !flags.rest.is_empty() { return Err(invalid()) }
+  Ok(flags.values)
 }
 
 fn script_check(
@@ -116,7 +109,7 @@ fn integration_check(args: Slice<string>) -> Result<(), error> {
     "exit-status",
   ])?
   let invalid = errors.New(
-    "choose a script check, a package manifest or a normal exit status",
+    "choose a script check (--config), a package (--manifest) or --exit-status alone. Use --request and --response together with --manifest.",
   )
   let status = values.get("exit-status")
   let response = values.get("response")

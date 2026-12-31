@@ -11,6 +11,44 @@ import { readFrom } from "./openapi";
 import type { HistoryPage } from "../web/model";
 import type { Report } from "../web/report";
 
+it("reports shell exit statuses and respects explicit job outcomes", () => {
+  const args = ["report", "--source", "nas", "--check", "backup", "--exit-status"];
+  for (const [status, outcome] of [[0, "success"], [23, "failure"], [255, "failure"]] as const) {
+    const { stdout, stderr } = runVigilo([...args, String(status)]);
+    expect(stderr).toBe("");
+    expect(JSON.parse(stdout)).toMatchObject({ outcome, exit_status: status });
+  }
+  const named = runVigilo(["report", "--source", "-h", "--check", "--help", "--exit-status", "0"]);
+  expect(JSON.parse(named.stdout)).toMatchObject({ source: "-h", check: "--help" });
+  const skipped = runVigilo([...args, "3", "--outcome", "skipped"]);
+  expect(JSON.parse(skipped.stdout)).toMatchObject({ outcome: "skipped", exit_status: 3 });
+  for (const value of ["", "-1", "256", "private"]) {
+    const result = runVigilo([...args, value], 1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("private");
+  }
+});
+
+it("rejects ambiguous flags before opening the queue or printing an observation", async () => {
+  await using dir = await temporaryDirectory();
+  const path = join(dir.path, "queue.db");
+  const args = ["--source", "nas", "--queue", path];
+  const report = ["report", ...args, "--check", "backup", "--outcome", "success"];
+  for (const extra of [
+    ["--source=other"], ["--queue", path], ["--outcome", "failure"], ["--run-id", ""],
+    ["--exit-status="], ["--stage="], ["--duration-ms", "1", "--duration-ms=2"],
+    ["--server-url", "https://example.org", "--server-url=private", "--token-file", "/tmp/token"],
+    ["--private"], ["--systemd=false", "--systemd=false"],
+  ]) {
+    const result = runVigilo([...report, ...extra], 1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).not.toContain("private");
+  }
+  const repeated = runVigilo(["collect", ...args, "--flush", "--flush=false"], 1);
+  expect(repeated.stderr).toContain("--flush only once");
+  expect(await Bun.file(path).exists()).toBe(false);
+});
+
 it("parses observation times as positive decimal milliseconds", () => {
   const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];
   for (const [value, expected] of [["010", 10], ["00089", 89], ["1700000000001", 1700000000001]] as const) {
