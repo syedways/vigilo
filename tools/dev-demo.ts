@@ -1,19 +1,25 @@
+import { $ } from "bun";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { access, chmod, constants, lstat, mkdtempDisposable } from "node:fs/promises";
+import { chmod, mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import type { FailureReason } from "../web/model";
+import { refreshDemoBinary } from "./dev-build";
 
 const args = process.argv.slice(2).values();
 let port = 8080;
+let fast = false;
 for (const arg of args) {
   if (arg === "--help" || arg === "-h") {
-    console.log("usage: bun run tools/dev-demo.ts [--port <1-65535>]");
-    console.log("  VIGILO_DEMO_REUSE_BUILD=1  use the existing Vigilo binary and its embedded dashboard");
-    console.log("  VIGILO_DEMO_FAST=1         speed up synthetic failures and recovery");
+    console.log("usage: bun run tools/dev-demo.ts [--fast] [--port <1-65535>]");
+    console.log("  --fast  speed up synthetic failures and recovery");
     process.exit(0);
+  }
+  if (arg === "--fast") {
+    fast = true;
+    continue;
   }
   if (arg !== "--port") {
     console.error(`unknown argument: ${arg}`);
@@ -28,17 +34,6 @@ for (const arg of args) {
 }
 
 const root = resolve(import.meta.dir, "..");
-const binary = join(root, "target/.lisette/bin/vigilo");
-const reuseBuild = process.env.VIGILO_DEMO_REUSE_BUILD === "1";
-if (reuseBuild) {
-  try {
-    if (!(await lstat(binary)).isFile()) throw new Error("expected a regular file");
-    await access(binary, constants.X_OK);
-  } catch (cause) {
-    throw new Error("VIGILO_DEMO_REUSE_BUILD requires an executable target/.lisette/bin/vigilo. Run mise run build first.", { cause });
-  }
-}
-const fast = process.env.VIGILO_DEMO_FAST === "1";
 const issueInterval = (seconds: number) => fast ? "1s" : `${seconds}s`;
 const flakySeconds = fast ? 5 : 45;
 const warmupSeconds = fast ? 2 : 25;
@@ -273,10 +268,10 @@ let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let reportTimer: ReturnType<typeof setInterval> | undefined;
 
 try {
-  if (!reuseBuild) {
-    await runStep(["bun", "run", "tools/build-web.ts"], "web:build");
-    await runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build");
-  }
+  await runStep(["bun", "run", "tools/dev-web.ts"], "web:build");
+  // Include effective settings, even when configured with go env -w.
+  const goSettings = await $`go env -json GOVERSION GOOS GOARCH GOAMD64 GOARM64 CGO_ENABLED GOEXPERIMENT GOFLAGS GOWORK`.cwd(root).text();
+  const binary = await refreshDemoBinary(root, goSettings, () => runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build"));
 
   // a cold build can outlast a whole fast cycle.
   if (fast) flakyStartedAt = Date.now();

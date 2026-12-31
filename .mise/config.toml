@@ -97,7 +97,7 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
   --filter "$root_filter/src/**/*.lis" --filter "$root_filter/web/**/*.ts" \
   --filter "$root_filter/web/**/*.tsx" --filter "$root_filter/web/**/*.css" \
   --filter "$root_filter/assets/lookout/**" \
-  --filter "$root_filter/tools/build-web.ts" --filter "$root_filter/tools/dev-web.ts" \
+  --filter "$root_filter/tools/build-web.ts" --filter "$root_filter/tools/dev-web.ts" --filter "$root_filter/tools/dev-build.ts" \
   --filter "$root_filter/lisette.toml" --filter "$config_filter" --shell none -- sh -c '
     trap "exit 0" INT TERM
     bun run tools/dev-web.ts && lis run . --go-flags -trimpath -- server "$1" || :
@@ -106,7 +106,7 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
 
 [tasks."dev:demo"]
 depends = ["web:deps"]
-description = "Run a populated local demo server with synthetic checks and agents"
+description = "Run the demo with synthetic checks and agents (use --fast for quicker incidents)"
 raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
