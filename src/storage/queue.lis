@@ -6,10 +6,9 @@ import "go:time"
 
 import "agent"
 
-// separate application ids keep an older writer out of a quiesced queue.
 const QUEUE_APPLICATION_ID = 0x56475132
 
-const OLD_QUEUE_ID = 0x56494751
+const QUEUE_SCHEMA_VERSION = 1
 
 const MAX_BATCHES = 256
 
@@ -87,13 +86,9 @@ fn bind_queue(
       lease_until INTEGER NOT NULL DEFAULT 0
     )",
     )?
+    let _ = tx.Exec(f"PRAGMA user_version = {QUEUE_SCHEMA_VERSION}")?
   } else {
-    if schema.marker == OLD_QUEUE_ID {
-      return Err(errors.New(
-        "old reporting queue, drain with the previous release and use a fresh path",
-      ))
-    }
-    if schema.marker != QUEUE_APPLICATION_ID || schema.version != 0 {
+    if schema.marker != QUEUE_APPLICATION_ID || schema.version != QUEUE_SCHEMA_VERSION {
       return Err(errors.New("expected a reporting queue database"))
     }
     let mut owner = ""

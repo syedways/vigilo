@@ -63,8 +63,7 @@ optional fields.
 
 Use short public identifiers. Keep command lines, secrets and logs out of
 all fields. Duration is evidence only. It never changes the outcome or
-deadlines. Upgrade the server before sending job duration. Older versions
-reject unknown fields.
+deadlines.
 
 ### Replay and ordering
 
@@ -136,11 +135,7 @@ With `cpu_usage_ms`, a source can also send a boot-specific
 start time breaks the CPU counter series. The monitoring API preserves
 these fields in source and check results.
 
-Upgrade the server before upgrading systemd collectors. Collectors send
-available counters automatically. A server that does not recognize them
-rejects the entire batch. After upgrading the server, [retry rejected
-batches](/reference/reporting-cli/#resolve-delivery-errors) with
-`collect --flush --retry-exhausted`.
+Collectors send available counters automatically.
 
 ```json
 {

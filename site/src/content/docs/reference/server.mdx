@@ -155,57 +155,30 @@ This keeps startup recovery from repeating a delivery that is still in flight.
 
 ### Upgrade the database
 
-Use a new file or an existing Vigilo server database. Vigilo refuses
-to initialize a nonempty database without a schema version. A current
-server database must contain its check history and registration tables
-with the expected columns.
+Start with a new file or an empty, unmarked SQLite database. Vigilo creates
+the server tables and sets the schema version to `1` in one transaction.
+On restart, it checks the version and the history and registration tables
+before enabling WAL. Keep the server database, reporting queue, and
+execution journal in separate files.
 
-Vigilo upgrades older server databases automatically on startup. The
-upgrade tracks the history cutoff for each check, prevents reuse of
-history IDs after samples expire, and clears obsolete cooldown links on
-finished notifications. Every `down` result must have a failure reason.
-Older binaries reject the upgraded database. Restart check history
-pagination at the first page after upgrading.
-
-The upgrade resets live success counts that have no last success. For
-reported checks in the unknown or recovered state, it also checks for
-counts higher than all remaining undisputed successes. If no success has
-been archived, it restarts those counts with the successes credited after
-the last recorded failure. Older records may lack enough evidence to
-reconstruct an exact streak. Closed incidents and their transitions keep
-their original counts.
+Run `PRAGMA user_version;` in SQLite to check the schema version. If
+Vigilo refuses the file, check its path and the version of the binary
+that created it. Never change the schema version by hand. See
+[Versions and compatibility](/reference/compatibility/#upgrading-within-v1)
+for supported upgrades.
 
 Vigilo keeps 30 days of probe intervals for
 [elapsed availability](/reference/monitoring-api/#elapsed-availability)
 separately from seven days of raw samples. Consecutive observations
 with the same state share one interval while coverage lasts. Frequent
-state changes and gaps require more space. Coverage starts with the
-first observation after upgrade.
+state changes and gaps require more space. After a long outage,
+[cleanup runs in batches](/reference/agent-protocol/#local-retention).
+SQLite can reuse freed pages without shrinking the database file.
 
 Before upgrading, stop the server and save a consistent backup of the
 database, including any remaining SQLite WAL, with the matching binary
-and configuration. Keep the backup private. Run `PRAGMA user_version;`
-in SQLite to check the schema version. For versions 3 through 8, check
-for missing reasons before starting the new server.
-
-```sql
-SELECT id, check_name, checked_at_ms
-FROM check_results
-WHERE outcome = 'down' AND reason IS NULL
-ORDER BY id;
-```
-
-If the query returns rows, the upgrade will roll back and startup will
-report the first affected ID. Recover the missing reasons from reliable
-evidence or restore a known-good backup before retrying. Versions 1 and
-2 store the failure type in the outcome and upgrade automatically.
-
-For versions 1 through 12, allow time and extra disk space to rebuild
-the history table and its indexes in one transaction. Budget for the
-working database, its journal or WAL, the saved backup and a fresh
-restore alongside the upgraded database. After a long outage,
-[cleanup runs in batches](/reference/agent-protocol/#local-retention).
-SQLite can reuse freed pages without shrinking the database file.
+and configuration. Keep the backup private and allow enough disk space
+to restore a separate copy.
 
 To roll back, stop the new server and preserve its state separately. Restore
 the saved database and matching files together in a clean directory.
@@ -710,8 +683,7 @@ are empty, it matches every check. Automations always require explicit check IDs
 By default, notifications cover openings and recoveries. To receive reminders,
 set a reminder interval and include `"reminder"` in `on`. The first interval
 starts at opening. A late evaluation processes one due reminder and waits
-a full interval before the next. An upgrade preserves an existing deadline,
-so the first reminder after upgrading can arrive sooner. Delivery retries
+a full interval before the next. Delivery retries
 follow their own backoff. For a batch of reports, Vigilo evaluates the
 reminder after processing the evidence for that check. A report that
 recovers the incident cancels a reminder due in the same evaluation,
@@ -737,18 +709,6 @@ no body and accepts a custom `content-type`. Both `POST` and `PUT` send JSON
 with `Content-Type: application/json`. For these methods, Vigilo rejects
 `content-type` in `headers` or `header_secrets`, even if the value is
 `application/json`. The same rules apply to `vigilo notification test`.
-
-**Before upgrading**, check `POST` and `PUT` webhooks for a `content-type`
-entry, including values read from files or credentials. Earlier versions
-accepted these entries but ignored them when sending requests. Let pending
-notifications for affected destinations finish before removing the entries.
-Removing a header changes the destination fingerprint, so pending deliveries
-[fail on a live restart](#retries-and-restarts).
-
-If the webhook receives both openings and recoveries, Vigilo skips the
-recovery when the opening used the old fingerprint. For incidents still
-firing, wait for Vigilo to deliver the recovery or arrange manual follow-up
-before removing the header.
 
 Here is an example opening event.
 
