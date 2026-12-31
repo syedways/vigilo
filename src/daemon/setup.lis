@@ -17,10 +17,12 @@ import "server"
 fn demo_command() -> Command {
   Command {
     name: "demo",
-    desc: "Monitor a temporary loopback dashboard",
+    desc: "Try a temporary dashboard on this machine",
     action: Action.Run {
       args_usage: "[PORT]",
-      details: "Anyone on this machine can read the demo. Stop with Ctrl+C to remove temporary state.",
+      details: "Open http://127.0.0.1:8080/ and look for homepage under Checks.
+Anyone on this machine can read the demo. If the port is busy, try vigilo demo 8081.
+Stop with Ctrl+C to remove temporary state.",
       handler: demo,
     },
   }
@@ -29,10 +31,15 @@ fn demo_command() -> Command {
 fn init_command() -> Command {
   Command {
     name: "init",
-    desc: "Initialize a private server directory",
+    desc: "Create a private server directory with website checks",
     action: Action.Run {
-      args_usage: "DIRECTORY URL [URL ...]",
-      details: "Create a new directory with vigilo.toml and an admin password file.",
+      args_usage: "DIRECTORY [ID=]URL [[ID=]URL ...]",
+      details: "Use a new directory under an existing parent without symlinks or '..'.
+Name each check or let Vigilo derive an ID from its URL. IDs cannot start with '-'.
+Print the configuration path. Sign in as admin with DIRECTORY/admin.password.
+
+  vigilo init monitor 'homepage=https://example.com/' &&
+    vigilo server monitor/vigilo.toml",
       handler: initialize,
     },
   }
@@ -44,7 +51,9 @@ fn token_command() -> Command {
     desc,
     action: Action.Run {
       args_usage: "PATH",
-      details: "Use a private directory. Rotation saves PATH.previous and refuses to overwrite an earlier generation.",
+      details: "Use a directory you own with mode 0700 and no symlinks or '..'.
+Rotation saves PATH.previous and refuses to overwrite an earlier generation.
+Reload server access after updating the configured token files.",
       handler: |args| issue_token(args, name == "rotate"),
     },
   }
@@ -68,10 +77,20 @@ fn notification_command() -> Command {
         desc: "Send one synthetic notification unless dry-run is enabled",
         action: Action.Run {
           args_usage: "NAME [path]",
-          details: "Read local server settings. Never run automations or record an incident.",
+          details: f"Use the local server settings and credentials. Print the test result.
+Never run automations or record an incident.
+Use '--' before a notification name starting with '-'.
+{config_lookup_help()}",
           handler: |args| {
-            let [name, ..paths] = args else {
-              return Err(errors.New("expected a notification name"))
+            let (name, paths) = match args {
+              ["--", name, ..paths] => (name, paths),
+              [name, ..paths] if !name.starts_with("-") => (name, paths),
+              _ => return Err(errors.New(
+                "expected a notification name. Use '--' before names starting with '-'.",
+              )),
+            }
+            if !server.valid_identity(name) {
+              return Err(errors.New("expected a notification ID"))
             }
             let path = config_path(paths)?
             let settings = extract_server_config(config.load(path)?, path)?
@@ -108,14 +127,25 @@ fn starter(
     settings["admin"] = admin
   }
   let mut checks = Map.new<string, Unknown>()
-  for url in urls {
-    let hash = sha256.Sum256(url.bytes()).to_slice()
-    let id = if temporary {
-      "homepage"
+  let mut seen = Map.new<string, bool>()
+  for target in urls {
+    let (prefix, suffix, found) = strings.Cut(target, "=")
+    let (id, url) = if temporary {
+      ("homepage", target)
+    } else if found && !prefix.contains(":") {
+      if !server.valid_identity(prefix) || prefix.starts_with("-") {
+        return Err(errors.New(
+          "use lowercase letters, digits, '-' or '_' in a check ID. Avoid a leading '-'.",
+        ))
+      }
+      (prefix, suffix)
     } else {
-      "site-" + hex.EncodeToString(hash[..8])
+      let hash = sha256.Sum256(target.bytes()).to_slice()
+      ("site-" + hex.EncodeToString(hash[..8]), target)
     }
-    if checks.get(id).is_some() { return Err(errors.New("duplicate URL")) }
+    if seen.get(url).is_some() { return Err(errors.New("duplicate URL")) }
+    seen[url] = true
+    if checks.get(id).is_some() { return Err(errors.New("duplicate check ID")) }
     let mut check = Map.new<string, string>()
     check["url"] = url
     check["interval"] = "30s"
@@ -130,10 +160,14 @@ fn starter(
 fn demo(args: Slice<string>) -> Result<(), error> {
   let port = match args {
     [] => 8080,
-    [value] => strconv.Atoi(value)?,
+    [value] => strconv
+      .Atoi(value)
+      .map_err(|_| errors.New("expected a port from 1 to 65535"))?,
     _ => return Err(errors.New("expected at most one port")),
   }
-  if port < 1 || port > 65535 { return Err(errors.New("invalid demo port")) }
+  if port < 1 || port > 65535 {
+    return Err(errors.New("expected a port from 1 to 65535"))
+  }
   let listen = f"127.0.0.1:{port}"
   let dir = os.MkdirTemp("", "vigilo-demo-")?
   defer {
@@ -155,11 +189,20 @@ fn initialize(args: Slice<string>) -> Result<(), error> {
   let dir = setup_path(directory)?
   let data = starter(dir, config.DEFAULT_LISTEN, urls, false)?
   let _ = config.parse(data)?
-  let container = open_directory(unix.AT_FDCWD, filepath.Dir(dir))?
+  let container = open_directory(unix.AT_FDCWD, filepath.Dir(dir)).wrap_err(
+    "open parent directory (must exist and contain no symlinks)",
+  )?
   defer container.Close()
   let fd = container.Fd() as int
   let name = filepath.Base(dir)
-  unix.Mkdirat(fd, name, 0o700)?
+  if let Err(err) = unix.Mkdirat(fd, name, 0o700) {
+    if errors.Is(err, unix.EEXIST) {
+      return Err(errors.New(
+        "directory already exists. Choose a new directory or start the existing server with 'vigilo server DIRECTORY/vigilo.toml'.",
+      ))
+    }
+    return Err(err).wrap_err("create server directory")
+  }
   let parent = private_directory(fd, name)?
   defer parent.Close()
   let base = f"/proc/self/fd/{parent.Fd()}"
@@ -170,6 +213,11 @@ fn initialize(args: Slice<string>) -> Result<(), error> {
 }
 
 fn setup_path(path: string) -> Result<string, error> {
+  if path.starts_with("-") {
+    return Err(errors.New(
+      "expected a path. Prefix a filename starting with '-' with './'.",
+    ))
+  }
   if path.is_empty() || strings.Split(path, "/").contains("..") {
     return Err(errors.New("expected a path without parent traversal"))
   }

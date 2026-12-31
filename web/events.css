@@ -1,7 +1,7 @@
 @reference "./theme.css";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./incidents.tsx";
-@source not inline("filter blur visible table hidden");
+@source not inline("filter blur visible table hidden sr-only");
 
 @layer components {
   #incident-list h2,
@@ -33,7 +33,7 @@
     @apply stacked:grid-cols-1 phone:pr-9 phone:pl-[.15rem];
   }
   .incident-row:has(> [aria-expanded="false"]) {
-    & > small,
+    & > small:last-of-type,
     :is(.also-opened, .reminder) {
       display: none;
     }
@@ -45,7 +45,7 @@
     }
     @variant stacked {
       grid-template-columns: minmax(0, 1fr) auto;
-      :is(.card-label, .action-count:not([data-attention]), .response + span, strong[data-http] span) {
+      :is(.card-label, .action-count:not([data-attention], [data-pending]), .response + span, strong[data-http] span) {
         display: none;
       }
     }
@@ -58,7 +58,7 @@
         display: none;
       }
       [data-list="incidents-recovered"] & {
-        & > :nth-child(2):not(:has([data-attention], div)),
+        & > :nth-child(2):not(:has([data-attention], [data-pending], div)),
         .card-label > :not(:last-child),
         .card-label > div > span {
           display: none;
@@ -71,6 +71,9 @@
   }
   .action-count:not(:empty)::before {
     content: " · ";
+  }
+  .action-count[data-pending] {
+    color: var(--color-warn);
   }
   .action-count[data-attention],
   .event[data-attention] [data-owner^="evidence:"] > div:not(:empty) {
@@ -85,8 +88,12 @@
   .response {
     @apply mr-[.45rem] inline-block;
   }
+  .timeline {
+    border-top: var(--rule);
+  }
   .timeline time {
     color: var(--color-muted);
+    @apply phone:mt-1 phone:block;
   }
   .timeline .response {
     margin-left: 0.4rem;
@@ -105,9 +112,6 @@
   }
   :is(.event:not(.incident-row) > div + div, [id^="history-"]) {
     margin-top: 0.55rem;
-  }
-  .timeline .stamp {
-    @apply phone:mt-1 phone:block;
   }
   :is([data-vigilo-incidents], .incident-history) > .table-scroll table {
     min-width: 66rem;

@@ -114,8 +114,7 @@
   :is(h2, h3) {
     font-size: clamp(1.27rem, 2vw, 1.54rem);
   }
-  time,
-  :is(.stamp, .freshness) small {
+  time {
     text-wrap: balance;
   }
   code {

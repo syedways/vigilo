@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="https://vigilo.syed.page/start/introduction/">Docs</a> ·
+  <a href="https://vigilo.syed.page/reference/cli/">CLI</a> ·
   <a href="https://vigilo.syed.page/start/nixos/">NixOS</a> ·
   <a href="https://vigilo.syed.page/api/">API</a>
 </p>
@@ -37,28 +38,34 @@ Open [the dashboard](http://127.0.0.1:8080/), select **Checks** and open
 `homepage`. This check requests the dashboard every 30 seconds. Look for
 **Up** and HTTP `200`.
 
-Press **Ctrl+C** to stop the demo and remove its temporary database.
+If port 8080 is busy, run `nix run github:syedways/vigilo -- demo 8081`
+and open [port 8081](http://127.0.0.1:8081/). Press **Ctrl+C** to stop
+the demo and remove its temporary database.
 
 ## Monitor your first website
 
 Run `nix shell github:syedways/vigilo` if you need the `vigilo` command.
-Replace the example URL with a page you operate. `vigilo init` creates a new
-`monitor/` directory.
+Choose a new directory and replace the example URL with a public page
+you operate. Keep the quotes around the whole argument. The name
+`homepage` ties the check to its history even if you change the URL later.
 
 ```sh
-vigilo init monitor https://example.com/
+vigilo init monitor 'homepage=https://example.com/' &&
+  vigilo server monitor/vigilo.toml
 ```
 
-Vigilo groups check history by ID. To [choose your own ID](https://vigilo.syed.page/start/first-website/),
-edit `monitor/vigilo.toml` before starting the server for the first time.
+If port 8080 is in use, [change the listener](https://vigilo.syed.page/start/first-website/#start-the-server)
+in `monitor/vigilo.toml` and run `vigilo server monitor/vigilo.toml` again.
+Leave the server running to keep monitoring.
 
-```sh
-vigilo server monitor/vigilo.toml
-```
-
-Sign in at [127.0.0.1:8080](http://127.0.0.1:8080/) as `admin` with the
-password in `monitor/admin.password`. Keep that file private. Your configuration
+Open the address Vigilo prints. Sign in as `admin` with the password in
+`monitor/admin.password` and look for the first **homepage** result.
+Keep the password file private. Your configuration
 and check history stay in `monitor/` across restarts.
+
+In [the dashboard](https://vigilo.syed.page/operate/dashboard/), open **Checks**
+and select the ID from your configuration. Compare two results in **History**.
+If a request failed, expand its row to see the reason and any diagnostic detail.
 
 ## What you can monitor
 
@@ -73,6 +80,21 @@ Send alerts to [ntfy](https://vigilo.syed.page/notify/ntfy/) or a
 original failure and how many successful checks confirmed recovery.
 
 ![Vigilo dashboard showing check health, open incidents and agent status with sample data](.github/assets/dashboard.png)
+
+## Read monitoring data
+
+With the [local demo](https://vigilo.syed.page/start/try-locally/) running,
+try these requests in a second terminal on the same machine.
+
+```sh
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1'
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1/status?view=summary'
+```
+
+The first lists the endpoints you can read. The second shows the latest
+results, including `homepage` once its first probe finishes. For a script,
+[configure a reader token](https://vigilo.syed.page/reference/monitoring-api/#authentication)
+and use the [OpenAPI spec](https://vigilo.syed.page/openapi.json).
 
 ## Contributing
 

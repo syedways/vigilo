@@ -508,11 +508,16 @@ impl Handler {
     let heartbeat = url.Path == agent.ReportRoute.Heartbeat.path()
     let results = url.Path == agent.ReportRoute.Results.path()
     let monitoring = !heartbeat && !results &&
-    strings.HasPrefix(url.Path, "/api/v1/")
+    (url.Path == API_ROOT || strings.HasPrefix(url.Path, API_ROOT + "/"))
     if let Auth.Disabled = access.auth {
       if !is_loopback_host(request.Host) {
         if monitoring {
-          api_error(response, ApiError.Forbidden)
+          api_error(
+            response,
+            ApiError.Forbidden(
+              "Use a loopback host when authentication is disabled",
+            ),
+          )
         } else {
           http.Error(response, "forbidden host", http.StatusForbidden)
         }

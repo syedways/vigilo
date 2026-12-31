@@ -86,6 +86,7 @@ describe("Incidents dashboard", () => {
       await live.refresh();
       expect(ui.live.textContent).toContain("Live");
       expect(ui.get(".check-detail").textContent).toContain("Unavailable (clock difference)");
+      expect(ui.get(".incident-facts").textContent).toContain("No notifications or automations recorded.");
       expect(Boolean(ui.main.querySelector("[data-opened]"))).toBe(!closed);
     }
   });
@@ -127,12 +128,11 @@ describe("Incidents dashboard", () => {
     expect(dates()).toEqual(["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:02.000Z"]);
     expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last success · Last evidence");
     expect(ui.get('[data-owner^="diagnostic:"] p').textContent).toBe("Consecutive results · 2 successes");
-    ui.get("#incident-recovered").click();
     item.last_success_at_ms = 1500;
     await live.refresh();
     expect(ui.get('[data-field="last_success"] time').getAttribute("datetime")).toBe("1970-01-01T00:00:01.500Z");
     expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last evidence");
-    expect(ui.get('[data-field="recovered"] details[open] small').textContent).toBe(localTime(2000));
+    expect(ui.get('[data-field="recovered"] time').title).toBe(localTime(2000));
   });
 
   it("uses the recovery timeline for matching evidence and preserves a different last failure", async () => {
@@ -271,6 +271,7 @@ describe("Incidents dashboard", () => {
   function expectDetail(id: number) {
     expect(get("#incident-detail").textContent).toStartWith(`#${id} `);
     expect(get("#notifications").textContent).toBe("Notifications");
+    expect(get("#jump-notifications").getAttribute("href")).toBe("#notifications");
   }
 
   it("shows a recovery once across list reads and keeps the last consistent detail", async () => {
@@ -307,19 +308,13 @@ describe("Incidents dashboard", () => {
     expect(requests).toContain("/api/v1/action-summaries?incidents=2%2C4");
     expect(ui.main.querySelectorAll("#incident-4")).toHaveLength(1);
     const fields = () => ui.get<HTMLButtonElement>("#incident-fields-2");
+    fields().focus();
     fields().click();
     expect(fields().getAttribute("aria-expanded")).toBe("true");
-    const opened = () => ui.get("#opened-2");
-    opened().focus();
-    opened().click();
-    expect(opened().closest("details")?.open).toBe(true);
-    expect(opened().nextElementSibling?.textContent).toBe(localTime(now));
-    expect(ui.main.querySelector("#opened-4")?.closest("details")?.open).toBe(false);
+    expect(ui.get('[data-owner="incident:2"] [data-field="opened"] time').title).toBe(localTime(now));
     await live.refresh();
-    expect(opened().closest("details")?.open).toBe(true);
-    expect(document.activeElement).toBe(opened());
+    expect(document.activeElement).toBe(fields());
     expect(fields().getAttribute("aria-expanded")).toBe("true");
-    opened().click();
     expectDetail(2);
 
     transitions.push(...Array.from({ length: 9 }, (_, i) => ({ ...pending, id: 98 - i, occurred_at_ms: now - 1000 - i })));
@@ -366,13 +361,11 @@ describe("Incidents dashboard", () => {
       "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
       "Uncertain", "Suppressed", "Dry run", "Succeeded"]) expect(text).toContain(part);
     expect(ui.get('[data-list="silences"] time').textContent).toBe(shortTime(0));
-    expect(text).toContain(localTime(0) + " to ");
+    expect(ui.get('[data-list="silences"] time').title).toBe(localTime(0));
+    expect(text).toContain(shortTime(0) + " to ");
     expect(text).toContain("Until " + shortTime(now));
     expect(ui.get(".timeline time").textContent).toBe(shortTime(now - 500));
-    const stamp = ui.get<HTMLDetailsElement>(".timeline .stamp");
-    stamp.querySelector("summary")!.click();
-    expect(stamp.open).toBe(true);
-    expect(stamp.querySelector("small")?.textContent).toBe(localTime(now - 500));
+    expect(ui.get(".timeline time").title).toBe(localTime(now - 500));
     expect(ui.get(".timeline").textContent).toMatch(/Unknown → Pending.*Pending → Open/s);
     expect(ui.main.querySelector("script")).toBeNull();
   });
@@ -403,6 +396,7 @@ describe("Incidents dashboard", () => {
     newest.id = 3;
     const beforeExpand = requests.length;
     const attempts = ui.get("#attempts-7");
+    expect(attempts.textContent).toContain("notification #7");
     attempts.focus();
     await clickAndWait(attempts);
     expect(document.activeElement).toBe(ui.main.querySelector("#attempts-7"));
@@ -427,6 +421,7 @@ describe("Incidents dashboard", () => {
     expect(attempts.getAttribute("aria-expanded")).toBe("false");
     await clickAndWait(attempts);
     expect(ui.get("#retry-7").textContent).toContain("Retry loading attempts");
+    expect(ui.get("#retry-7").textContent).toContain("notification #7");
     attempts.click();
     read.mockReturnValueOnce(jsonResponse({
       notification: owner, attempts: attemptsPage.map(row => ({ ...row, notification_id: 99 })), next_cursor: null,
@@ -638,7 +633,7 @@ describe("Incidents dashboard", () => {
     summary.mockImplementationOnce(unavailable);
     await refreshAndExpect(live, "Paused");
     expect(ui.banner.textContent).toContain("Refresh failed");
-    expect(ui.announce.textContent).toBe(ui.banner.textContent);
+    expect(ui.announce.textContent).toBe("Live updates paused. " + ui.banner.textContent);
     expectDetail(3);
     await live.refresh();
     expect(ui.banner.hidden).toBe(true);
@@ -947,17 +942,17 @@ describe("Incidents dashboard", () => {
     expect(duration()).toBe("10s");
     await live.refresh();
     expect(duration()).toBe("3m10s");
-    const opened = () => ui.get("#opened-13");
-    opened().click();
+    const fields = () => ui.get("#incident-fields-13");
+    fields().click();
     ui.get("[name=check]").focus();
     rows.unshift(rows.pop()!);
     await live.refresh();
-    expect(opened().closest("details")?.open).toBe(true);
-    expect(opened().closest("[hidden]")).toBeNull();
+    expect(fields().getAttribute("aria-expanded")).toBe("true");
+    expect(fields().closest("[hidden]")).toBeNull();
     ui.get("#more-incidents-firing").click();
     rows[0]!.check_name = "New name";
     await live.refresh();
-    expect(opened().closest("[hidden]")).not.toBeNull();
+    expect(fields().closest("[hidden]")).not.toBeNull();
 
     const reason = () => ui.get('[data-owner="incident:12"] [data-field="reason"]');
     const text = reason().textContent.slice(0, 3);

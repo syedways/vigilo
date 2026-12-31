@@ -2,7 +2,7 @@
 /** @jsx h */
 import { bindTheme, pageTitle } from "./shell";
 import { followRow } from "./selection";
-import { localTime, relativeTime } from "./time";
+import { localTime, localTimeZone, relativeTime, shortTime } from "./time";
 import { h } from "./dom";
 import {
   bindInitialControls,
@@ -32,6 +32,12 @@ export { bootPage, currentHref, currentSearch, setMonitorAllowed, stageMain };
 export type Loader = (signal: AbortSignal) => Load;
 export type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
 
+interface InventoryRefresh {
+  receivedAt: number;
+  tick: number;
+  partial: boolean;
+}
+
 interface LiveView {
   popstate?(): void;
   update(
@@ -39,7 +45,7 @@ interface LiveView {
     signal: AbortSignal,
     beforeCommit: BeforeCommit,
     background: () => Loader | undefined,
-  ): Promise<void | "partial">;
+  ): Promise<void | InventoryRefresh>;
   suspend?(): void;
   unauthorized(): void;
   tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
@@ -55,6 +61,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const stage = claimStage(doc);
   let stageCommitted = !stage;
   let navPaused = false;
+  let navError = "";
   let paused = false;
   let conn: Connection = "connecting";
   let failures = 0;
@@ -63,14 +70,6 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   let started = performance.now();
   let ageMs = 0;
   const pillEl = <span class="pill">Connecting</span>;
-  const ageLabel = <summary />;
-  const updated = <small />;
-  const freshness = (
-    <details class="freshness" hidden>
-      {ageLabel}
-      {updated}
-    </details>
-  );
   const pauseBtn = (
     <button
       type="button"
@@ -82,13 +81,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
           clearTimeout(timer);
           view.suspend?.();
         } else cancel();
-        syncStatusUi();
+        syncStatusUi(!paused);
       }}>
       Pause
     </button>
   );
   const refreshBtn = (
-    <button type="button" onClick={() => void poll(true)}>
+    <button type="button" onClick={refresh}>
       Refresh
     </button>
   );
@@ -101,7 +100,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const lifecycle = new AbortController();
   const { signal: lifetime } = lifecycle;
 
-  const syncStatusUi = () => {
+  const syncStatusUi = (resumed = false) => {
     if (!stageCommitted) return;
     const nowMs = Date.now();
     // the wall clock can go backwards, and the monotonic clock can pause during sleep.
@@ -110,17 +109,16 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     if (held && eff === "live") return;
     view.tick?.(eff, nowMs, refreshing);
     liveHost.dataset.state = eff;
-    const { label, tone, banner: messageText } = selectStatusMessage(eff, failures);
-    const banner =
+    const { label, tone, banner: messageText } = selectStatusMessage(eff, failures, conn);
+    const warning =
       eff === "disconnected" && lastOkMs === undefined
         ? `Couldn’t load current monitoring data (retry #${failures}). Select Refresh to try again.`
         : messageText;
-    const show = lastOkMs !== undefined && conn !== "unauthorized";
-    freshness.toggleAttribute("hidden", !show);
-    if (show) {
-      const age = "Updated " + relativeTime(0, ageMs);
-      if (ageLabel.textContent !== age) ageLabel.textContent = age;
-    }
+    const baseBanner = (navError + " " + warning).trim();
+    const banner =
+      (eff === "stale" || eff === "disconnected") && lastOkMs !== undefined
+        ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
+        : baseBanner;
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       const label = relativeTime(Number(node.dataset.relative), nowMs);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
@@ -130,18 +128,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    if (banner || !bannerHost.dataset.navError) {
-      bannerHost.hidden = !banner;
-      if (banner) {
-        delete bannerHost.dataset.navError;
-        bannerHost.dataset.tone = tone;
-      }
-      bannerHost.textContent = banner;
-    }
-    const message = banner || (paused ? "Live updates paused." : "");
+    bannerHost.hidden = !banner;
+    if (banner) bannerHost.dataset.tone = navError ? "bad" : tone;
+    if (bannerHost.textContent !== banner) bannerHost.textContent = banner;
+    const message = eff === "paused" ? ("Live updates paused. " + baseBanner).trim() : baseBanner;
     if (lastMessage !== message) {
       lastMessage = message;
-      announceHost.textContent = message || "Live updates resumed.";
+      announceHost.textContent = !message || resumed ? ("Live updates resumed. " + message).trim() : message;
     }
   };
 
@@ -174,6 +167,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     pageTitle(doc, "");
     pillEl.removeAttribute("title");
     conn = "unauthorized";
+    navError = "";
+    pauseBtn.setAttribute("disabled", "");
+    refreshBtn.setAttribute("disabled", "");
     failures = 0;
     view.unauthorized();
     syncStatusUi();
@@ -220,12 +216,16 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     }
   }
 
+  function refresh() {
+    if (navError) {
+      navError = "";
+      syncStatusUi();
+    }
+    return poll(true);
+  }
+
   async function poll(force = false) {
     if (inactive() || (!force && paused)) return;
-    if (force && bannerHost?.dataset.navError) {
-      delete bannerHost.dataset.navError;
-      bannerHost.hidden = true;
-    }
     cancel(false);
     inflight = new AbortController();
     refreshing = true;
@@ -235,33 +235,33 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     // started while paused may start new background reads then.
     const startedPaused = paused;
     const background = () => (paused && !startedPaused ? undefined : loader);
-    let complete = false;
+    let next: Connection;
+    let inventory: InventoryRefresh | void = undefined;
     const wasStaged = Boolean(stage && !stageCommitted);
     try {
-      complete = (await view.update(loader(signal), signal, beforeCommit, background)) !== "partial";
+      inventory = await view.update(loader(signal), signal, beforeCommit, background);
+      next = inventory?.partial ? "partial" : "live";
     } catch {
       if (stage && !stageCommitted) {
         if (!signal.aborted) stage.fail();
         return;
       }
       if (!signal.aborted) view.suspend?.();
+      next = "disconnected";
     }
     if (signal.aborted) return;
     if (stage && !stageCommitted) {
       stage.fail();
       return;
     }
-    if (complete) {
-      conn = "live";
-      failures = 0;
-      lastOkMs = Date.now();
-      started = performance.now();
+    conn = next;
+    // A partial update refreshed the inventory. Keep backing off until all reads succeed.
+    failures = conn === "live" ? 0 : failures + 1;
+    if (conn !== "disconnected") {
+      lastOkMs = inventory?.receivedAt ?? Date.now();
+      started = inventory?.tick ?? performance.now();
       ageMs = 0;
-      updated.textContent = localTime(lastOkMs);
-      pillEl.setAttribute("title", "Updated " + updated.textContent);
-    } else {
-      conn = "disconnected";
-      failures++;
+      pillEl.setAttribute("title", "Updated " + localTime(lastOkMs));
     }
     clearTimeout(timer);
     waiting = false;
@@ -291,9 +291,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       navPaused = true;
       suspend();
     },
-    resumeAfterNav() {
+    resumeAfterNav(error = "") {
       if (!navPaused) return;
       navPaused = false;
+      navError = error;
       if (inactive()) return;
       tickTimer ??= setInterval(syncStatusUi, 1000);
       syncStatusUi();
@@ -305,7 +306,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function activate(unauthorized: boolean) {
     if (activated) return;
     activated = true;
-    liveHost!.replaceChildren(pillEl, freshness, pauseBtn, refreshBtn);
+    liveHost!.replaceChildren(pillEl, pauseBtn, refreshBtn);
+    const tzEl = host("tz");
+    if (tzEl) tzEl.textContent = "Times in " + localTimeZone;
     bindTheme(doc, lifetime);
     listen("pointerdown", (event) => {
       if (event.button > 1) return;
@@ -324,6 +327,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     listen("click", followRow);
     listen("auxclick", followRow);
     if (!unauthorized && stage) {
+      announceHost!.replaceChildren();
       conn = "live";
       lastOkMs = Date.now();
       started = performance.now();
@@ -337,7 +341,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     void poll(true);
   } else {
     activate(false);
-    bindInitialControls(doc, controls);
+    navError = bindInitialControls(doc, controls);
     if (hidden()) syncStatusUi();
     else onVisibility();
   }
@@ -345,7 +349,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   return {
     loader,
     beforeCommit,
-    refresh: () => poll(true),
+    refresh,
     destroy() {
       lifecycle.abort();
       suspend();

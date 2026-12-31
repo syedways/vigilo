@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "bun:test";
 import { isReadiness, type Readiness } from "../../web/readiness";
+import { localTime } from "../../web/time";
 import {
   backup,
   createDomHarness,
@@ -113,17 +114,15 @@ describe("Readiness diagnostics", () => {
     expect(ui.main.querySelector('[data-field="pending-actions"]')?.textContent).toBe("1 notification, 2 automations");
     expect(ui.main.querySelector('[data-field="last-attempt"]')?.textContent).toContain("Permanent error");
 
-    // preserve expanded timestamp disclosure and text selection across a new captured_at_ms poll.
-    const sampleStamp = ui.get("#monitor-sampled");
-    sampleStamp.click();
-    expect(sampleStamp.closest("details")?.open).toBe(true);
+    // preserve text selection and focus across a new captured_at_ms poll.
+    expect(ui.get('[data-field="sampled"] time').title).toBe(localTime(readiness.sampled_at_ms!));
     selection.selectAllChildren(ui.get('[data-field="storage"]'));
     expect(selection.toString()).toBe("Stale");
     apiLink.focus();
 
     readiness = { ...readiness, captured_at_ms: 1700000110000 };
     await handle.refresh();
-    expect(ui.get("#monitor-sampled").closest("details")?.open).toBe(true);
+    expect(ui.get('[data-field="captured"] time').title).toBe(localTime(1700000110000));
     expect(selection.toString()).toBe("Stale");
     expect(document.activeElement).toBe(ui.main.querySelector('[data-focus="overdue:api"]'));
 
@@ -212,9 +211,19 @@ describe("Readiness diagnostics", () => {
     expect(ui.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Storage writable");
 
     mode = "malformed";
+    status.checks = [];
     await handle.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.live.textContent).toContain("Partial");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics may be out of date");
+    expect(ui.announce.textContent).toBe(ui.banner.textContent);
+    expect(ui.main.textContent).toContain("No checks configured.");
     expect(ui.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Storage writable");
+
+    mode = "ok";
+    status.checks = [backup];
+    await handle.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.banner.hidden).toBe(true);
 
     // 403 clears protected monitor diagnostics immediately while leaving Overview checks live.
     const summary = ui.get("#monitor-summary");

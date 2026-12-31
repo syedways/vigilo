@@ -4,9 +4,15 @@ description: Distinguish an HTTP listener from a monitor that can write to stora
 aiGenerated: true
 ---
 
-Probe the running server from a machine that can reach it. Replace the
-loopback origin with your own if needed. Both endpoints accept unauthenticated
-GET requests and return `200` with the body `ok` on success.
+On the server, run `vigilo ready` to check the default listener at
+`http://127.0.0.1:8080`. For another listener, pass the origin explicitly,
+for example `vigilo ready https://monitor.example.org`. It prints `ready`
+and exits zero when the monitor is ready. Individual checks may still
+be down.
+
+If the command fails, compare the two endpoints below from the same machine.
+Replace the loopback origin with your own if needed. Both endpoints accept
+unauthenticated GET requests and return `200` with the body `ok` on success.
 
 ```sh
 curl -i http://127.0.0.1:8080/healthz

@@ -3,7 +3,7 @@
 /** @jsxFrag Fragment */
 import { inspectedRows, rememberView } from "./selection";
 import { pageTitle } from "./shell";
-import { absolute, localizeTimes, relative, time } from "./time";
+import { localizeTimes, relative, time } from "./time";
 import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
 import { Fragment, h } from "./dom";
 import { bootPage, currentHref, stageMain, startLive } from "./live";
@@ -37,7 +37,7 @@ function attemptLabel(n: Notification) {
   return (
     <span class="sr-only">
       {" "}
-      for {n.destination} on {label(n.event_kind)}
+      for {n.destination} on {label(n.event_kind)} · notification #{n.id}
     </span>
   );
 }
@@ -51,7 +51,7 @@ function incidentDates(item: Incident) {
   return Array.from(dates, ([at, keys]) => (
     <div>
       <dt>{keys.map(label).join(" · ")}</dt>
-      <dd data-field={keys[0]}>{absolute(at, "incident-" + keys[0])}</dd>
+      <dd data-field={keys[0]}>{time(at)}</dd>
     </div>
   ));
 }
@@ -142,7 +142,7 @@ function actionSummary(counts: Counts) {
   const attention = Boolean(
     counts.failed || counts.automation_failed || counts.automation_uncertain || counts.automation_abandoned,
   );
-  return { label, attention };
+  return { label, attention, pending: counts.pending + counts.automation_pending };
 }
 
 function httpResult(status: number | null, detail: string | null) {
@@ -166,14 +166,13 @@ function result(item: Result) {
 }
 
 function actionStatus(item: Action) {
-  const id = ("automation" in item ? "automation-" : "notification-") + item.id;
   return (
     <>
       <strong>{label(item.status)}</strong>
       {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
       <div class="card-label">
-        <div>Created {absolute(item.created_at_ms, "created-" + id)}</div>
-        {item.completed_at_ms != null && <div>Completed {absolute(item.completed_at_ms, "completed-" + id)}</div>}
+        <div data-field="created">Created {time(item.created_at_ms)}</div>
+        {item.completed_at_ms != null && <div data-field="completed">Completed {time(item.completed_at_ms)}</div>}
       </div>
     </>
   );
@@ -279,7 +278,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               <tr data-owner={owner} data-version={a.id}>
                 <td data-label="Attempt">
                   {"#" + a.attempt_number}
-                  <button {...rowToggle(owner + ":" + a.id, "attempt " + a.attempt_number)} />
+                  <button
+                    {...rowToggle(owner + ":" + a.id, "attempt " + a.attempt_number + " of notification #" + n.id)}
+                  />
                 </td>
                 <td data-label="Time">{time(a.attempted_at_ms)}</td>
                 <td data-label="Duration">{a.duration_ms + " ms"}</td>
@@ -451,7 +452,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         )}
         {title === "transitions" ? (
           rows.length > 0 && (
-            <ol class="timeline mt-4 list-none border-t border-hair pt-2 pl-2" data-list={title}>
+            <ol class="timeline mt-4 list-none pt-2 pl-2" data-list={title}>
               {rows}
             </ol>
           )
@@ -464,6 +465,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   function incidentFacts(detail: Detail) {
     const { item } = detail;
+    const notifications = !!detail.notifications.length || params.has("notif_cursor");
+    const automations = !!detail.automations.length || params.has("automation_cursor");
     return (
       <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
         <div class="detail-header">
@@ -487,6 +490,19 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             </dd>
           </div>
         </dl>
+        <p class="monitor-links">
+          {notifications && (
+            <a id="jump-notifications" href="#notifications">
+              Notifications
+            </a>
+          )}
+          {automations && (
+            <a id="jump-automations" href="#automations">
+              Automations
+            </a>
+          )}
+          {!notifications && !automations && "No notifications or automations recorded."}
+        </p>
         {incidentDiagnostic(detail)}
       </div>
     );
@@ -505,7 +521,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               <strong class="mr-2.5 text-[1.07rem]">
                 {label(step.from_state)} → {label(step.to_state)}
               </strong>{" "}
-              {absolute(step.occurred_at_ms, "transition-" + step.id)}
+              {time(step.occurred_at_ms)}
               <div class="mt-1 mb-2 text-label text-soft">{counters(step)}</div>
               {evidence(step)}
             </li>
@@ -525,7 +541,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 <strong>{n.destination}</strong> <span>{label(n.destination_kind)}</span>{" "}
                 <span>{label(n.event_kind)}</span> {actionStatus(n)}
               </div>
-              {n.next_attempt_at_ms != null && <div>Next attempt {absolute(n.next_attempt_at_ms, "next-" + n.id)}</div>}
+              {n.next_attempt_at_ms != null && (
+                <div data-field="next-attempt">Next attempt {time(n.next_attempt_at_ms)}</div>
+              )}
               <div data-owner={"result:" + n.id + ":" + n.attempt_count}>
                 {httpResult(n.last_status_code, n.last_error)}
               </div>
@@ -543,7 +561,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               class="event"
               data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
               <strong>{a.automation}</strong> <span>{label(a.kind)}</span> {actionStatus(a)}
-              {a.attempted_at_ms != null && <div>Attempted {absolute(a.attempted_at_ms, "attempted-" + a.id)}</div>}
+              {a.attempted_at_ms != null && <div data-field="attempted">Attempted {time(a.attempted_at_ms)}</div>}
               {result(a)}
             </article>
           )),
@@ -637,26 +655,29 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             {reasonLabel(i.reason)}
                           </span>
                           {notes(i)}
-                          <span class="action-count" data-attention={actions.get(i.id)?.attention}>
+                          <span
+                            class="action-count"
+                            data-attention={actions.get(i.id)?.attention}
+                            data-pending={!!actions.get(i.id)?.pending}>
                             {actions.get(i.id)?.label}
                           </span>
                         </div>
                         <div class="card-label gap-y-1">
-                          <div class={i.recovered_at_ms == null ? undefined : "also-opened"}>
-                            Opened {relative(i.opened_at_ms, "opened-" + i.id)}
+                          <div class={i.recovered_at_ms == null ? undefined : "also-opened"} data-field="opened">
+                            Opened {relative(i.opened_at_ms)}
                           </div>
                           {i.recovered_at_ms != null && (
                             <>
                               <div>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</div>
-                              <div>
+                              <div data-field="recovered">
                                 <span>Recovered </span>
-                                {relative(i.recovered_at_ms, "recovered-" + i.id)}
+                                {relative(i.recovered_at_ms)}
                               </div>
                             </>
                           )}
                           {i.next_reminder_at_ms != null && (
-                            <div class="reminder">
-                              Next reminder {relative(i.next_reminder_at_ms, "next_reminder-" + i.id)}
+                            <div class="reminder" data-field="next-reminder">
+                              Next reminder {relative(i.next_reminder_at_ms)}
                             </div>
                           )}
                         </div>
@@ -687,8 +708,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                 {s.id} {s.active ? "Active" : s.expired ? "Expired" : "Scheduled"}
               </strong>
               <div>
-                {s.starts_at_ms != null ? <>{absolute(s.starts_at_ms, "starts-" + s.id)} to </> : "Until "}
-                {absolute(s.ends_at_ms, "ends-" + s.id)}
+                {s.starts_at_ms != null ? <>{time(s.starts_at_ms)} to </> : "Until "}
+                {time(s.ends_at_ms)}
               </div>
               {!s.checks.length && !s.groups.length && "All checks"}
               {s.checks.length > 0 && <div>Checks {s.checks.join(", ")}</div>}

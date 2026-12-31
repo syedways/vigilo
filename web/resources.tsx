@@ -1,11 +1,11 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
-import { DataTable, setFilter, viewParams } from "./controls";
+import { clearFilters, DataTable, setFilter, viewParams } from "./controls";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
-import { localizeTimes, relative } from "./time";
+import { localizeTimes, relative, time } from "./time";
 import {
   type Metric,
   type Resource,
@@ -145,7 +145,7 @@ function detailView(
       <p class="detail-id">
         {scopes[row.scope]}
         {row.guest && " · " + row.guest} · {row.source} / {row.id}
-        {row.observed_at_ms !== null && [" · ", relative(row.observed_at_ms, "resource-time")]}
+        {row.observed_at_ms !== null && [" · ", time(row.observed_at_ms)]}
       </p>
       <p>
         <a href={"/checks?check=" + row.id} data-focus="resource-check">
@@ -257,7 +257,7 @@ function comparison(rows: Resource[], link: Link, id: string, size: WindowSize, 
             </td>
             <td data-label="Observed">
               {stamp(row)}
-              {row.observed_at_ms !== null && relative(row.observed_at_ms, "at:" + row.id)}
+              {row.observed_at_ms !== null && relative(row.observed_at_ms)}
             </td>
             <td data-label="Key readings" data-version={row.observed_at_ms}>
               {currentValues(row, sort)}
@@ -297,11 +297,16 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   const sort = select(doc, "Sort resources", sortOptions);
   const scope = select(doc, "Filter by scope", { "": "All scopes", ...scopes });
   const count = <p class="result-count text-label text-muted" role="status" />;
+  const clear = clearFilters(doc, search.id, ["q", "scope"], () => {
+    restoreControls();
+    if (snapshot) render(snapshot, "filter");
+  });
   const toolbar = (
     <div class="toolbar flow">
       {search}
       <label>Scope {scope}</label>
       <label>Sort {sort}</label>
+      {clear}
     </div>
   );
   const detailHost = <div />;
@@ -357,6 +362,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   function renderList(state: Snapshot) {
     const query = search.value.trim().toLowerCase();
     const order = named(sortOptions, sort.value) ? sort.value : "source";
+    clear.toggleAttribute("hidden", !scope.value && !search.value);
     const rows = state.list.resources.filter(
       (row) =>
         (!scope.value || scope.value === row.scope) &&
@@ -369,7 +375,20 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       results.replaceChildren(...comparison(rows, link, state.id, state.size, order).filter((node) => node !== null));
     else
       results.replaceChildren(
-        <p>{state.list.resources.length ? "No matching resources." : "No resources configured."}</p>,
+        <p>
+          {state.list.resources.length ? (
+            "No matching resources."
+          ) : (
+            <span>
+              No resources configured.{" "}
+              <a
+                href="https://vigilo.syed.page/reference/local-checks/#linux-resource-readings"
+                rel="noopener noreferrer">
+                Set up resource checks
+              </a>
+            </span>
+          )}
+        </p>,
       );
   }
 

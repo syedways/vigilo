@@ -50,10 +50,10 @@ describe("Agents dashboard", () => {
     await live.refresh();
     const last = () => ui.get('[data-agent-name="host-20"]');
     expect(last().hidden).toBe(true);
-    const stamp = ui.get('[data-agent-name="host-19"] summary');
-    stamp.focus();
+    const toggle = ui.get('[data-agent-name="host-19"] .row-toggle');
+    toggle.focus();
     await live.refresh();
-    expect(document.activeElement).toBe(stamp);
+    expect(document.activeElement).toBe(toggle);
     const host19 = agents[9]!;
     host19.online = false;
     await live.refresh();
@@ -62,18 +62,18 @@ describe("Agents dashboard", () => {
     const offline = ui.get('button[data-focus="offline"]');
     expect(offline.textContent).toBe("Offline 1");
     expect(offline.querySelector("[data-tone=bad]")?.textContent).toBe("1");
-    expect(document.activeElement).toBe(stamp);
+    expect(document.activeElement).toBe(toggle);
     host19.online = true;
     agents[10] = { name: "host-20", online: false, last_contact_ms: null };
     await live.refresh();
-    expect(stamp.closest("tr")!.hidden).toBe(true);
+    expect(toggle.closest("tr")!.hidden).toBe(true);
     expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
     const first = ui.get('[data-agent-name="host-10"]');
-    ui.get("summary", first).focus();
+    ui.get(".row-toggle", first).focus();
     agents[0] = { name: "host-10", online: false, last_contact_ms: null };
     await live.refresh();
     expect(last().hidden).toBe(false);
-    expect(document.activeElement).toBe(first);
+    expect(document.activeElement).toBe(ui.get(".row-toggle", first));
     offline.focus();
     for (const agent of agents) Object.assign(agent, { online: false, last_contact_ms: null });
     await live.refresh();
@@ -119,6 +119,11 @@ describe("Agents dashboard", () => {
     expect(ui.main.textContent).toContain("No agents match the active filter.");
     ui.get('button[data-focus="all"]').click();
     expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(1);
+    ui.get<HTMLButtonElement>(".toolbar > button").click();
+    expect(window.location.search).toBe("");
+    expect(window.location.hash).toBe("#main-content");
+    expect(ui.main.querySelectorAll("tbody tr")).toHaveLength(12);
+    expect(document.activeElement).toBe(ui.get("#agent-search"));
   });
 
   it("preserves agent filters and focus, rejects invalid refreshes and stops on lost access", async () => {

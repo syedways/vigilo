@@ -129,29 +129,9 @@
   .recent[colspan] {
     grid-column: span 2;
   }
-  /* Let secondary columns shrink before clipping a check name and its ID. */
-  .group .records {
-    --result-columns: repeat(2, max-content) minmax(0, var(--detail-width, 22cqi)) repeat(2, max-content);
-    grid-template-columns: minmax(8rem, 1fr) var(--result-columns);
-  }
-  .with-history .records {
-    --detail-width: 27cqi;
-  }
-  [data-vigilo-history] .records {
-    grid-template-columns: max-content max-content minmax(0, 1fr) repeat(4, max-content);
-  }
 }
 :is([data-label="Group"], [data-label="Detail"], [data-label="Run ID"]) {
   @apply @max-[50rem]:hidden;
-}
-@container (width >= 50rem) {
-  .group .records:has(th[data-label="Group"]) {
-    grid-template-columns: minmax(8rem, 1fr) minmax(4rem, 15cqi) var(--result-columns);
-  }
-}
-.with-history :where(table:has(th[data-label="Source"])) [data-label="Source"],
-[data-label="TLS expiry"] {
-  @apply @max-[58rem]:hidden;
 }
 /* Keep server-rendered tables readable until the live controls are available. */
 table:not(.records) {

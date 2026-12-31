@@ -449,11 +449,12 @@ fn resource_history(
 fn resource_window(query: string) -> Result<storage.ResourceWindow, ApiError> {
   if query == "" { return Ok(storage.ResourceWindow.Day) }
   let params = parse_params(query)?
-  if params.length() != 1 { return Err(ApiError.Invalid) }
+  let invalid = ApiError.Invalid("Use window=1h, window=24h or window=7d")
+  if params.length() != 1 { return Err(invalid) }
   match params.get("window") {
     Some("1h") => Ok(storage.ResourceWindow.Hour),
     Some("24h") => Ok(storage.ResourceWindow.Day),
     Some("7d") => Ok(storage.ResourceWindow.Week),
-    _ => Err(ApiError.Invalid),
+    _ => Err(invalid),
   }
 }

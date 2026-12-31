@@ -3,7 +3,7 @@
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
 import { countLabel, pageTitle } from "./shell";
-import { absolute, localizeTimes, relative } from "./time";
+import { localizeTimes, relative, time } from "./time";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
 import { readSummary } from "./check-api";
@@ -61,7 +61,7 @@ function monitorFields(status: Readiness) {
     if (!actions) return unavailable();
     const { last_attempt_outcome: outcome, last_attempt_at_ms: at } = actions;
     if (outcome === null || at === null) return "None";
-    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", relative(at, "monitor-attempt")];
+    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", relative(at)];
   }
   const probes = overdue_probes.length
     ? [
@@ -83,18 +83,14 @@ function monitorFields(status: Readiness) {
   const fields = (
     <dl>
       {row("Storage", "storage", pill(storageLabel(storage), storageTone(storage)))}
-      {row(
-        "Last sample",
-        "sampled",
-        status.sampled_at_ms === null ? "—" : relative(status.sampled_at_ms, "monitor-sampled"),
-      )}
+      {row("Last sample", "sampled", status.sampled_at_ms === null ? "—" : relative(status.sampled_at_ms))}
       {row("Active probes", "active-probes", String(status.active_probes))}
       {row("Overdue probes", "overdue-probes", probes)}
       {row("Report evaluation", "evaluation", evaluation)}
       {row(
         "Last evaluation",
         "last-evaluation",
-        last_evaluation_at_ms === null ? "—" : relative(last_evaluation_at_ms, "monitor-eval"),
+        last_evaluation_at_ms === null ? "—" : relative(last_evaluation_at_ms),
       )}
       {row(
         "Overdue reports",
@@ -110,7 +106,7 @@ function monitorFields(status: Readiness) {
         actions ? pill(pendingActionsLabel(actions), pending > 0 ? "warn" : undefined) : unavailable(),
       )}
       {row("Last delivery attempt", "last-attempt", lastAttempt())}
-      {row("Captured", "captured", relative(status.captured_at_ms, "monitor-captured"))}
+      {row("Captured", "captured", relative(status.captured_at_ms))}
     </dl>
   );
   if (!actions || (pending === 0 && actions.last_attempt_outcome === null)) return [fields];
@@ -283,8 +279,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   const updateSummary = (more: boolean) => {
     const { checks, agents, incidents } = state;
-    pageTitle(doc, countLabel(checks.length, "check") + " · " + countLabel(agents.length, "agent"));
     const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
+    // A stale check can also have failed or skipped its last run.
+    const attention = checks.length - healthy - pending;
+    const total = countLabel(checks.length, "check");
+    const summary = attention
+      ? attention + " of " + total + (attention === 1 ? " needs" : " need") + " attention"
+      : total;
+    pageTitle(doc, summary + " · " + countLabel(agents.length, "agent"));
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
     const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
@@ -332,8 +334,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             {item.status_code && " HTTP " + item.status_code}
           </strong>
           <div class="card-label">
-            <div>Opened {relative(item.opened_at_ms, "opened-" + item.id)}</div>
+            <div>Opened {relative(item.opened_at_ms)}</div>
           </div>
+          {item.consecutive_successes > 0 && (
+            <small>
+              Still open · {item.consecutive_successes} consecutive{" "}
+              {item.consecutive_successes === 1 ? "success" : "successes"}
+            </small>
+          )}
           <small>
             Check {item.check_id} · Source {item.source}
           </small>
@@ -356,9 +364,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     footerMeta?.remove();
     if (state.server && startMs !== state.server.started_at_ms) {
       startMs = state.server.started_at_ms;
-      const restore = rememberView(started);
-      started.replaceChildren("Started ", absolute(startMs, "server-started"));
-      restore();
+      started.replaceChildren("Started ", time(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
     updateSummary(more);
@@ -389,7 +395,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     suspend: () => groups.recent.suspend(),
     async update(load, signal, beforeCommit, background) {
       const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        readSummary(load),
+        // Diagnostics and user input can hold an already-received inventory before it paints.
+        readSummary(load).then((status) => ({ status, receivedAt: Date.now(), tick: performance.now() })),
         load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
         monitorSection
           ? load("/api/v1/readiness", isReadiness, 403).then((result) => {
@@ -408,7 +415,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
         if (statusRes.status === "rejected") throw statusRes.reason;
         if (firingRes.status === "rejected") throw firingRes.reason;
       }
-      const status = statusRes.value;
+      const { status, receivedAt, tick } = statusRes.value;
       const firing = firingRes.value;
       const validate = () => {
         const sources = overviewSources(status.checks, firing, known.sources, state.incidents);
@@ -423,13 +430,13 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       commitBindings(known, next);
       state.incidents = firing.incidents;
       state.server = status.server;
-      uptimeClock = syncUptimeClock(uptimeClock, status.server, performance.now());
+      uptimeClock = syncUptimeClock(uptimeClock, status.server, tick);
       state.checks = status.checks;
       state.agents = status.agents;
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      if (readinessRes.status === "rejected") return "partial";
+      return { receivedAt, tick, partial: readinessRes.status === "rejected" };
     },
   });
 }

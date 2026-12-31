@@ -8,6 +8,10 @@ Use `vigilo integration check` to validate saved evidence offline. To
 install or run a program, see [Custom scripts](/monitor/scripts/).
 The examples below use paths relative to your working directory.
 
+This protocol describes what a local check returns to Vigilo. To send
+its outcome to a server, see the [agent protocol](/reference/agent-protocol/).
+To read recorded results, use [check history](api.ref:api:getCheckHistory).
+
 Start with one [exit-status check](#check-a-script-by-exit-status).
 You can [declare the same check in TOML or Nix](/monitor/scripts/#compare-toml-and-nix).
 Use [structured results](#return-structured-results) for measurements or

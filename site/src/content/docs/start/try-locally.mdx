@@ -17,6 +17,9 @@ installed.
 nix shell github:syedways/vigilo
 ```
 
+Run `vigilo --version` in that shell to check the installation.
+For a service, [install a permanent copy](/reference/cli/#install-vigilo).
+
 ## Start the demo
 
 <Aside type="caution" title="Use a machine you trust">
@@ -39,6 +42,9 @@ Open **Checks** and select **homepage**. In **History**, look for
 **Up** and HTTP `200`. If the first sample hasn't appeared, refresh the
 page. After 30 seconds, compare the **Time** and **Duration** of the two
 requests.
+
+Expand a row to see its exact timestamp. See [Read the dashboard](/operate/dashboard/)
+for help comparing checks and following incidents.
 
 In a second terminal on the same machine, read the latest sample.
 

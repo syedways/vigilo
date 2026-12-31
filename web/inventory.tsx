@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
+import { clearFilters, setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import { currentSearch } from "./live";
 import { rememberInventory } from "./row-focus";
@@ -29,6 +29,10 @@ export function inventory(
   let groupFilter: string;
   let groupMode: GroupMode;
   let syncGroupSelect: (groups: ReturnType<typeof configuredGroups>) => void;
+  const clear = clearFilters(doc, "check-search", ["q", "status", "group"], () => {
+    restoreFilters();
+    renderCheckGroups();
+  });
   const host = <div data-vigilo-groups="" />;
   const recent = recentResults(host, state, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
   const renderer = groupRenderer(state, recent, checkHref, select);
@@ -43,12 +47,17 @@ export function inventory(
     const groups = configuredGroups(state.checks);
     syncGroupSelect(groups);
     renderedSearch = currentSearch(doc);
-    search = select ? viewParams(doc) : new URLSearchParams();
+    search = viewParams(doc);
+    if (!select) {
+      // Only carry inventory settings into Checks.
+      search = new URLSearchParams([...search].filter(([key]) => ["q", "status", "group", "by", "sort"].includes(key)));
+    }
     if (select) {
       onRender?.(new URLSearchParams(search));
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
     }
+    clear.toggleAttribute("hidden", !query && checkFilter === "all" && groupFilter === "all");
     const toolbarHidden = toolbar.toggleAttribute(
       "hidden",
       !state.checks.length && !query && checkFilter === "all" && !toolbar.contains(doc.activeElement),
@@ -120,6 +129,7 @@ export function inventory(
     const extraControls = [
       sortControl,
       groupSelectEl,
+      clear,
       <ToggleGroup<GroupMode>
         label="Group checks by"
         options={[
