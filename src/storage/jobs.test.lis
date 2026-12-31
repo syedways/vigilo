@@ -55,7 +55,11 @@ fn register_jobs(
 }
 
 fn job_state(db: mut Ref<sql.DB>, job: Job) -> Result<JobState, error> {
-  job_state_reader(db, context.Background())(job.id, job.source)
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let statements = transaction_statements(tx, context.Background(), false)
+  let read = job_state_reader(statements)
+  read(job.id, job.source)
 }
 
 fn check_state(
@@ -123,7 +127,10 @@ fn batch_reader_keeps_reports_separate_across_empty_rows() -> Result<(), error> 
   defer db.Close()
   let success = completed_job(first, "run", START_MS, "success")
   step_jobs(db, [success], START_MS)?
-  let read = job_state_reader(db, context.Background())
+  let mut tx = db.Begin()?
+  defer tx.Rollback()
+  let statements = transaction_statements(tx, context.Background(), true)
+  let read = job_state_reader(statements)
   let saved = read(first.id, first.source)?
   let pending = read(empty.id, empty.source)?
   assert pending.latest.is_none()
@@ -131,8 +138,45 @@ fn batch_reader_keeps_reports_separate_across_empty_rows() -> Result<(), error> 
   assert pending.received_at_ms.is_none()
   assert saved.latest == success.results.get(0)
   assert saved.last_success_at_ms == Some(START_MS)
+  assert read(first.id, "other").is_err()
   let repeated = read(first.id, first.source)?
   assert repeated == saved
+  Ok(())
+}
+
+#[test]
+fn idle_retention_rejects_incomplete_tables_without_saving_a_run() -> Result<(), error> {
+  let job = expected_job("backup", None, None)
+  let failed = completed_job(job, "run", START_MS, "failure")
+  let verify = |table: string, column: string| -> Result<(), error> {
+    let mut db = registered_db([job])?
+    defer db.Close()
+    let _ = db.Exec(f"ALTER TABLE {table} RENAME COLUMN {column} TO missing")?
+    let assert Err(err) = step_jobs(db, [failed], START_MS)
+    assert err.Error().contains(column)
+    let mut runs = 0
+    db.QueryRow("SELECT count(*) FROM reporting_runs").Scan(&runs)?
+    assert runs == 0
+    Ok(())
+  }
+  verify("reporting_runs", "credited")?
+  verify("check_results", "id")
+}
+
+#[test]
+fn job_retention_prunes_only_samples_older_than_the_cutoff_on_arrival() -> Result<(), error> {
+  let job = expected_job("backup", None, None)
+  let mut db = registered_db([job])?
+  defer db.Close()
+  let late = completed_job(job, "late", START_MS - 1, "success")
+  let boundary = completed_job(job, "boundary", START_MS, "success")
+  step_jobs(db, same_check([late, boundary]), START_MS + RETENTION_MS)?
+  let mut count = 0
+  let mut oldest: int64 = 0
+  db
+    .QueryRow("SELECT count(*), min(checked_at_ms) FROM check_results")
+    .Scan(&count, &oldest)?
+  assert count == 1 && oldest == START_MS
   Ok(())
 }
 
