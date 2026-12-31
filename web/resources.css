@@ -18,6 +18,11 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
   gap: 0.75rem;
   margin: 1rem 0;
+  @media (width > 760px) {
+    &:has(> :nth-child(6):last-child) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
 }
 .resource-warning {
   color: var(--color-warn);
@@ -274,8 +279,10 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
   }
-  .resource-series:has(> :nth-child(3):last-child) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  @media (width >= 360px) {
+    .resource-series:has(> :nth-child(3):last-child) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
   .resource-series a {
     padding: 0.55rem;
@@ -356,13 +363,27 @@
     }
   }
   .resource-list .resource-measures:has(> :nth-child(3):last-child) {
-    grid-template-columns: minmax(0, 1.7fr) repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    &:has(> [data-field="available_bytes"]:first-child) {
+      grid-template-columns: minmax(0, 1.7fr) repeat(2, minmax(0, 1fr));
+    }
+    &:has(> [data-field="available_bytes"]:nth-child(2)) {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr) minmax(0, 1fr);
+    }
     @media (width < 360px) {
-      grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr));
+      &:has(> [data-field="available_bytes"]:first-child) {
+        grid-template-columns: minmax(0, 1.35fr) repeat(2, minmax(0, 1fr));
+      }
+      &:has(> [data-field="available_bytes"]:nth-child(2)) {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+      }
       &,
       span,
       small {
         font-size: 0.79rem;
+      }
+      small::before {
+        content: none;
       }
     }
   }

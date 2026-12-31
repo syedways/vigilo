@@ -166,8 +166,8 @@ fn resource_value(m: Measurement) -> string {
   f"{resource_amount(amount)}{suffix}"
 }
 
-// Match the primary readings in the live inventory. Keep the remaining
-// counters and capacity fields available without scripting.
+// Match the primary readings in the live inventory. Keep secondary gauges and
+// capacities ahead of raw cumulative counters without scripting.
 fn reading_rank(metric: string) -> int {
   match metric {
     "cpu_utilization" |
@@ -182,7 +182,15 @@ fn reading_rank(metric: string) -> int {
     "transmitted_bytes_per_second" => 1,
     "memory_available_bytes" | "quota_used_bytes" => 2,
     "memory_pressure" => 3,
-    _ => 4,
+    "load_5m" | "load_15m" => 4,
+    "cpu_busy_ticks" |
+    "cpu_total_ticks" |
+    "cpu_usage_ms" |
+    "read_bytes" |
+    "write_bytes" |
+    "received_bytes" |
+    "transmitted_bytes" => 6,
+    _ => 5,
   }
 }
 

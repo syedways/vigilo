@@ -317,6 +317,16 @@ describe("Resources", () => {
     expect(selected.toString()).toBe("Host · beta");
     expect(meta().contains(selected.anchorNode)).toBe(true);
     selected.removeAllRanges();
+
+    data = list(host, { ...second, stale: true });
+    await handle.refresh();
+    const summary = get('[data-focus="source:server2"]');
+    const target = get('[data-resource="beta"] th small');
+    selected.setBaseAndExtent(summary.firstChild!, 0, target.firstChild!, 4);
+    data = list(host, second);
+    await handle.refresh();
+    expect(get('[data-resource="beta"]').closest("details")?.open).toBe(true);
+    selected.removeAllRanges();
   });
 
   it("keeps a focused trend reachable when its values become constant", async () => {
@@ -475,6 +485,36 @@ describe("Resources", () => {
     expect(ui.banner.hidden).toBe(true);
     expect(extra().open).toBe(true);
     expect(get(".resource-plot h3").textContent).toBe("Busy CPU time");
+  });
+
+  it("shows counter-only history series directly without a closed disclosure", async () => {
+    const drive: Resource = {
+      ...host,
+      id: "drive",
+      name: "Drive",
+      scope: "disk",
+      measurements: [
+        { metric: "read_bytes", unit: "bytes", value: 100 },
+        { metric: "write_bytes", unit: "bytes", value: 200 },
+      ],
+    };
+    const values = Array<number | null>(60).fill(null);
+    values[59] = 100;
+    const diskHistory: ResourceHistory = {
+      ...series(),
+      id: "drive",
+      scope: "disk",
+      series: [
+        { metric: "read_bytes", unit: "bytes", values, minimum: 100, maximum: 100, mean: 100, count: 1 },
+        { metric: "write_bytes", unit: "bytes", values: [...values.slice(0, 59), 200], minimum: 200, maximum: 200, mean: 200, count: 1 },
+      ],
+    };
+    using ui = createDomHarness("resources", base + "?resource=drive&window=1h");
+    ui.start(async path => jsonResponse(path === "/api/v1/resources" ? list(drive) : diskHistory));
+    await nextTurn();
+    expect(document.querySelector("#resource-more-drive")).toBeNull();
+    expect(document.querySelectorAll(".resource-series a")).toHaveLength(2);
+    expect(get('[data-focus="metric:write_bytes"]').closest("details")).toBeNull();
   });
 
   it("draws breaks and single points, retains a selected zero on refresh, and exposes a keyboard table", async () => {

@@ -79,6 +79,10 @@ const it = test.extend<{
       });
       await submit(address, token, [
         disk(5, 0), disk(4, 60), disk(2, 300), disk(1, 0),
+        { source: "storage", check: "data", collector: "filesystem", run_id: "volume-prev",
+          observed_at_ms: latest - 360_000, outcome: "healthy", reason: "measured",
+          evidence: { read_only: false, total_bytes: 2 ** 40, available_bytes: 2 ** 35 + 2 ** 30,
+            total_inodes: 8_000_000, available_inodes: 1_935_000, quota_used_bytes: 2 ** 34 - 2 ** 29, quota_limit_bytes: 2 ** 37 } },
         { source: "storage", check: "data", collector: "filesystem", run_id: "volume",
           observed_at_ms: latest, outcome: "healthy", reason: "measured",
           evidence: { read_only: false, total_bytes: 2 ** 40, available_bytes: 2 ** 35,
@@ -220,7 +224,19 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await slider.evaluate(focused)).toBe(true);
     expect(await top(page.locator(".resource-plot"))).toBeLessThan(await top(page.locator(".resource-series").first()));
     expect(await page.locator("#resource-reading").innerText()).toEndWith(" · 32 GiB");
+    // Three series share one row at 375px and fall back to two columns at 320px.
+    const cards = page.locator(".resource-series").first().locator("a");
+    const rowCount = () => cards.evaluateAll(els => new Set(els.map(el => Math.round(el.getBoundingClientRect().top))).size);
+    expect(await cards.count()).toBe(3);
+    expect(await rowCount()).toBe(1);
+    await page.setViewportSize({ width: 320, height: 720 });
+    expect(await rowCount()).toBe(2);
     await page.goBack();
+    await page.setViewportSize({ width: 375, height: 720 });
+    await page.getByLabel("Sort resources").selectOption("available_inodes");
+    const widths = await row.locator(".resource-measures > div").evaluateAll(els => els.map(el => el.getBoundingClientRect().width));
+    expect(widths[1]).toBeGreaterThan(widths[0]!);
+    expect(widths[1]).toBeGreaterThan(widths[2]!);
     await page.getByRole("button", { name: "Clear filters" }).tap();
     expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
   }, timeout);
