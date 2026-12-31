@@ -1,6 +1,7 @@
 import { createHash, hash, randomUUID } from "node:crypto";
 import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Astro keys local images by the source and transform. Never share its
@@ -65,8 +66,13 @@ function restore({ root, cacheDir }, directory) {
   };
 }
 
+function userCache() {
+  const { XDG_CACHE_HOME } = process.env;
+  const cache = XDG_CACHE_HOME && isAbsolute(XDG_CACHE_HOME) ? XDG_CACHE_HOME : join(homedir(), ".cache");
+  return join(cache, "vigilo/docs-images");
+}
+
 export function sharedImages(directory) {
-  if (!directory) return;
   let save;
   return {
     name: "vigilo:shared-images",
@@ -74,7 +80,7 @@ export function sharedImages(directory) {
       "astro:config:setup"({ config, command, logger }) {
         if (command !== "build") return;
         try {
-          save = restore(config, directory);
+          save = restore(config, directory ?? userCache());
         } catch (error) {
           logger.warn(`Cannot restore cached images: ${error}`);
         }

@@ -119,7 +119,7 @@ export default defineConfig({
         },
       },
     },
-    !process.env.CI && sharedImages(process.env.VIGILO_DOCS_IMAGE_CACHE),
+    !process.env.CI && sharedImages(),
     nimbus(docs, {
       rules: {
         "nimbus/frontmatter-shape": "error",
