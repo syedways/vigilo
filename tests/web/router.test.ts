@@ -8,7 +8,7 @@ import { initResources } from "../../web/resources";
 import { bindInitialHandle, bootPage, installRouter, setMonitorAllowed } from "../../web/router";
 import { initSources } from "../../web/sources";
 import type { FetchPage } from "../../web/connection";
-import { emptyIncidents, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
+import { createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
 
 function mountShell(href = "http://127.0.0.1:8080/") {
   window.happyDOM.setURL(href);
@@ -217,6 +217,28 @@ describe("Shell router", () => {
       initial.destroy();
       document.head.replaceChildren();
       document.body.replaceChildren();
+    }
+  });
+
+  it("clears a newly loaded page when the open tab still has the earlier router", async () => {
+    using ui = createDomHarness("agents", "http://127.0.0.1:8080/agents");
+    // a page imported after an upgrade can only rely on the original teardown method.
+    const key = Symbol.for("vigilo.router");
+    let stopped = false;
+    Reflect.set(window, key, { destroy() { stopped = true; } });
+    try {
+      const allowed = apiFetch();
+      let denied = false;
+      const live = ui.start(async (path, options) => denied ? forbidden() : allowed(path, options));
+      await live.refresh();
+      expect(ui.main.textContent).toContain("archive");
+      denied = true;
+      await live.refresh();
+      expect(ui.main.childNodes).toHaveLength(0);
+      expect(ui.live.dataset.state).toBe("unauthorized");
+      expect(stopped).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, key);
     }
   });
 
