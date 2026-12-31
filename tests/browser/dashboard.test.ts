@@ -376,6 +376,35 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await toggle.getAttribute("aria-expanded")).toBe("false");
   }, timeout);
 
+  it("keeps a partial incident timestamp selection while other clocks advance", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 1366, height: 844 });
+    await page.clock.install({ time: Date.now() });
+    await visit(page, "/incidents");
+    await page.getByRole("button", { name: "Pause" }).click();
+    await page.locator('[data-state="paused"]').waitFor();
+
+    const stamps = page.locator(".incident-row time[data-relative]");
+    const first = stamps.first();
+    const opened = Number(await first.getAttribute("data-relative"));
+    await page.clock.setFixedTime(opened + 59_001);
+    await page.clock.runFor(1_000);
+    expect(await stamps.allTextContents()).toEqual(["59 seconds ago", "59 seconds ago"]);
+    await first.evaluate(element => {
+      const text = element.firstChild!;
+      getSelection()!.setBaseAndExtent(text, 0, text, 2);
+    });
+    const selected = () => page.evaluate(() => getSelection()?.toString());
+    expect(await selected()).toBe("59");
+
+    await page.clock.setFixedTime(opened + 60_001);
+    await page.clock.runFor(1_000);
+    expect(await selected()).toBe("59");
+    expect(await stamps.allTextContents()).toEqual(["59 seconds ago", "1 minute ago"]);
+    await page.evaluate(() => getSelection()?.removeAllRanges());
+    await page.clock.runFor(1_000);
+    expect(await first.textContent()).toBe("1 minute ago");
+  }, timeout);
+
   it("shows pending delivery on a recovered incident before expansion at phone width", async ({ dashboard: { page, recover } }) => {
     await page.setViewportSize({ width: 320, height: 760 });
     await recover();
