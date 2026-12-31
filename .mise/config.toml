@@ -76,7 +76,7 @@ if [ "$#" -gt 1 ]; then
   printf 'usage: mise run dev [path]\n' >&2
   exit 2
 fi
-config=${1-vigilo.dev.toml}
+config=${1-tools/vigilo.dev.toml}
 config_dir=$(realpath -m -- "$(dirname -- "$config")")
 root=$(pwd -P)
 

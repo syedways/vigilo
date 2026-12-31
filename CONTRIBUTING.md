@@ -13,8 +13,9 @@ mise install
 mise run dev
 ```
 
-Open <http://127.0.0.1:8080/>. The default [development configuration](vigilo.dev.toml)
-listens on loopback, disables authentication, and starts with no checks.
+Open <http://127.0.0.1:8080/>. The default
+[development configuration](tools/vigilo.dev.toml) listens on loopback,
+disables authentication, and starts with no checks.
 
 The watcher builds the dashboard on startup. It restarts Vigilo when you
 change dashboard sources, artwork or fonts, the build scripts, Lisette
