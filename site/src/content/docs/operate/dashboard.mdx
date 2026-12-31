@@ -4,8 +4,8 @@ description: Locate failures, compare resource usage and probe history, and tell
 aiGenerated: true
 ---
 
-Open **Overview** and check **Updated** before reading the counts. If this
-is your first visit and you see **No checks configured**, add a check to
+Open **Overview** and check the connection status before reading the counts.
+If you see **No checks configured**, add a check to
 the [server configuration](/start/first-website/). The dashboard reads the
 configuration and results. It cannot change checks or run actions.
 
@@ -168,17 +168,21 @@ pause and resume.
 
 - **Stale** means more than 30 seconds have passed without a fresh update.
 - **Partial** on **Overview** means the inventory and incidents updated,
-  but **Monitor** diagnostics could be older. **Updated** tracks the
-  inventory refresh. Check **Captured** in **Monitor** before relying on
-  its readiness status. If retries slow down, the inventory can turn
-  **Stale** while the diagnostics warning remains visible.
+  but **Monitor** diagnostics could be older. Check **Captured** in
+  **Monitor** before relying on its readiness status. If retries slow
+  down, the inventory can turn **Stale** while the diagnostics warning
+  remains visible.
 - **Disconnected** shows the last known data while Vigilo retries. Choose
   **Refresh** to try again now.
 - **Sign in required** clears the monitoring data and stops updates.
   Reload the page to sign in again.
 
-Browser timestamps use local time. Compare the UTC offsets when sharing
-evidence. Without JavaScript, use **Checks** and **Incidents** to read a
+If the dashboard turns **Stale** or **Disconnected** after a successful
+update, the banner shows the time of that update and how long ago it was.
+On **Overview**, this time refers to the inventory. Timestamps use local
+time. The footer shows your browser's time zone.
+
+Without JavaScript, use **Checks** and **Incidents** to read a
 snapshot in UTC. Reload those pages for fresh data. **Overview** needs
 JavaScript to show the inventory and open incidents. Charts, live filters,
 and automatic updates also need JavaScript.

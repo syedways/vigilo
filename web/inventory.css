@@ -4,8 +4,46 @@
 @source not inline("filter blur visible table");
 
 @layer components {
+  @media (width > 1260px) {
+    #check-group-filter {
+      max-width: 10rem;
+    }
+  }
+  /* Keep grouping and status on one row, even when Clear filters appears. */
+  @media (600px < width <= 1260px) {
+    .toolbar {
+      display: grid;
+      grid-template-columns: 37% 1fr 1fr;
+      &:has(> button:not([hidden])) {
+        grid-template-columns: 37% 1fr 1fr auto;
+      }
+      .filter-group {
+        grid-column: 1;
+        &:last-child {
+          grid-column: 2 / -1;
+        }
+        button {
+          flex: auto;
+        }
+      }
+      &:has(select[hidden]) input {
+        grid-column: span 2;
+      }
+      @variant tablet {
+        #check-search {
+          grid-column: 1 / -1;
+        }
+        select + select {
+          grid-column: span 2;
+        }
+        select:has(+ select[hidden]) {
+          grid-column: span 3;
+        }
+      }
+    }
+  }
   .group + .group {
-    margin-top: var(--gap);
+    margin-top: calc(1.5 * var(--gap));
   }
 
   .group > h2,
@@ -21,7 +59,8 @@
   }
   .group td[data-tone],
   .records tr[data-attention] td[data-label="HTTP status"]:not([data-blank]) {
-    @apply bg-transparent text-bad;
+    background: transparent;
+    color: var(--color-bad);
     font-weight: 700;
   }
   .group [data-label="Duration"] {
@@ -47,13 +86,20 @@
     @apply @[50rem]:max-w-[28cqi] @5xl:w-56;
   }
   .recent {
-    @apply text-[.85rem] text-soft;
+    font-size: 0.85rem;
+    color: var(--color-soft);
   }
   .recent svg {
     @apply h-[22px] w-full stroke-bar;
   }
+  .pass-rate small,
+  .group [data-field="kind"],
+  .check-id,
+  .group summary {
+    color: var(--color-muted);
+  }
   .pass-rate small {
-    @apply text-[.82rem]/[1.2] whitespace-nowrap text-muted;
+    @apply text-[.82rem]/[1.2] whitespace-nowrap;
   }
   .result-tools small {
     @apply tablet:order-1 tablet:basis-full;
@@ -74,7 +120,7 @@
     @apply inline-flex min-w-0 max-w-full items-center gap-[.55rem] align-middle;
   }
   .group [data-field="kind"] {
-    @apply text-small text-muted;
+    @apply text-small;
   }
   .check-reason {
     @apply ml-[.45rem] @[50rem]:inline;
@@ -83,13 +129,16 @@
     @apply float-left hidden h-[22px] w-16 fill-none stroke-bar @[58rem]:block;
   }
   .check-id {
-    @apply max-w-1/2 flex-none overflow-hidden text-ellipsis text-muted;
+    @apply max-w-1/2 flex-none overflow-hidden text-ellipsis;
   }
   .group-health {
     @apply in-[summary]:ml-[.65rem] phone:block;
   }
   .group summary {
-    @apply py-[.8rem];
+    padding-block: 0.8rem;
+    &:hover {
+      color: var(--color-brand);
+    }
   }
   @container (width >= 42rem) {
     /* Let secondary columns shrink before clipping a check name and its ID. */

@@ -14,32 +14,24 @@ interface Route {
 
 const ROUTES: readonly Route[] = (
   [
-    ["/", "overview", "app", "initDashboard", "Overview", "Server overview", "metrics inventory events"],
-    ["/checks", "checks", "checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
-    [
-      "/resources",
-      "resources",
-      "resources",
-      "initResources",
-      "Resources",
-      "CPU, memory and storage usage",
-      "resources",
-    ],
-    ["/incidents", "incidents", "incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
-    ["/sources", "sources", "sources", "initSources", "Sources", "Reported checks and delivery deadlines", "reports"],
-    ["/agents", "agents", "agents", "initAgents", "Agents", "Reporting agents and last contact", "reports"],
+    ["overview", "initDashboard", "Overview", "Server overview", "metrics inventory events"],
+    ["checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
+    ["resources", "initResources", "Resources", "CPU, memory and storage usage", "resources"],
+    ["incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
+    ["sources", "initSources", "Sources", "Reported checks and delivery deadlines", "reports"],
+    ["agents", "initAgents", "Agents", "Reporting agents and last contact", "reports"],
   ] as const
-).map(([path, page, script, init, title, subtitle, styles]) => ({
-  path,
+).map(([page, init, title, subtitle, styles]) => ({
+  path: page === "overview" ? "/" : "/" + page,
   page,
-  script,
+  script: page === "overview" ? "app" : page,
   init,
   title,
   subtitle,
   styles: styles.split(" "),
 }));
 
-const ROUTE_STYLES = new Set(["metrics", "inventory", "events", "charts", "reports", "resources"]);
+const ROUTE_STYLES = new Set(ROUTES.flatMap((route) => route.styles));
 
 export interface LiveHandle {
   destroy(): void;
@@ -77,7 +69,7 @@ interface RouterState {
   modules: Map<string, Promise<Record<string, unknown>>>;
   styles: Map<string, Promise<HTMLLinkElement>>;
   go(url: URL, mode: "push" | "pop", trigger?: Element | null): Promise<void>;
-  destroy(): void;
+  destroy(scope?: "navigation"): void;
 }
 
 const ROUTER_KEY = Symbol.for("vigilo.router");
@@ -115,6 +107,12 @@ export function claimStage(doc: Document): LiveStage | undefined {
 
 export function hasRouter(doc: Document): boolean {
   return Boolean(getRouter(doc));
+}
+
+// an open tab may import an updated page with an earlier router.
+// its destroy method stops all activity, including navigation.
+export function stopNavigation(doc: Document) {
+  getRouter(doc)?.destroy("navigation");
 }
 
 export function setMonitorAllowed(doc: Document, allowed: boolean) {
@@ -314,22 +312,29 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
 
+  const { location } = win;
+  const push = (url: URL) => win.history.pushState(null, "", url.pathname + url.search + url.hash);
   const state: RouterState = {
-    pathname: win.location.pathname,
+    pathname: location.pathname,
     version: assetVersion(doc),
     seq: 0,
     prefetched: new Set(),
     modules: new Map(),
     styles: new Map(),
     async go(url, mode, trigger) {
+      if (signal.aborted) return;
       const route = routeFor(url.pathname);
-      if (!route) return win.location.assign(url.href);
+      if (!route) return location.assign(url.href);
       state.pending?.cancel();
       const navId = ++state.seq;
       const oldMain = doc.querySelector<HTMLElement>("main[data-vigilo-page]");
-      if (!oldMain) return win.location.assign(url.href);
+      if (!oldMain) return location.assign(url.href);
 
-      const fromMain = Boolean(trigger && oldMain.contains(trigger)) || oldMain.contains(doc.activeElement);
+      const origin = trigger && oldMain.contains(trigger) ? trigger : doc.activeElement;
+      const fromMain = oldMain.contains(origin);
+      const focusIfLost = (target: HTMLElement) => {
+        if (fromMain && (!doc.activeElement || doc.activeElement === doc.body)) target.focus({ preventScroll: true });
+      };
       let nextHandle: LiveHandle | undefined;
       let stage: LiveStage | undefined;
       let cancelled = false;
@@ -351,8 +356,8 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       const fallback = () => {
         cleanup();
         releaseOld();
-        if (mode === "pop") win.location.reload();
-        else win.location.assign(url.href);
+        if (mode === "pop") location.reload();
+        else location.assign(url.href);
       };
       const pending = {
         cancel() {
@@ -396,7 +401,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           state.active = undefined;
           state.activeControls = undefined;
           prev?.destroy();
-          if (mode === "push") win.history.pushState(null, "", url.pathname + url.search + url.hash);
+          if (mode === "push") push(url);
           state.pathname = url.pathname;
           if (!options.skipStyles) {
             const wanted = new Set(route.styles);
@@ -411,8 +416,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
         afterRender() {
           if (url.hash) doc.getElementById(url.hash.slice(1))?.scrollIntoView();
           else if (mode === "push") win.scrollTo(0, 0);
-          if (fromMain && (!doc.activeElement || doc.activeElement === doc.body))
-            newMain.focus({ preventScroll: true });
+          focusIfLost(newMain);
         },
         fail() {
           if (committed || stale()) return;
@@ -420,7 +424,11 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           cleanup();
           nextHandle?.destroy();
           releaseOld();
-          if (mode === "pop") return win.location.reload();
+          // A push can supersede Back or Forward after the address has already moved.
+          if (mode === "pop" || location.pathname !== state.pathname) return location.reload();
+          // Inert drops keyboard focus. Try the link first, then the retained main if it can no longer take focus.
+          if (origin instanceof HTMLElement && oldMain.contains(origin)) focusIfLost(origin);
+          focusIfLost(oldMain);
           const message = `Couldn’t load ${route.title}. Try opening it again.`;
           if (state.activeControls) return state.activeControls.resumeAfterNav(message);
           // Preserve the failure until a deferred first render takes ownership.
@@ -446,12 +454,14 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       if (!nextHandle) currentStage.fail();
       else if (state.staging !== currentStage && state.pathname === url.pathname) state.active = nextHandle;
     },
-    destroy() {
+    destroy(scope) {
       state.pending?.cancel();
+      lifecycle.abort();
+      // keep the sign-in message active and prevent a late module from booting again.
+      if (scope === "navigation") return;
       state.active?.destroy();
       state.active = undefined;
       state.activeControls = undefined;
-      lifecycle.abort();
       if (win[ROUTER_KEY] === state) delete win[ROUTER_KEY];
     },
   };
@@ -490,14 +500,15 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           state.pending.cancel();
           state.activeControls?.resumeAfterNav();
         }
-        if (url.search === win.location.search) {
+        // Back or Forward can move the address before the new view commits.
+        if (url.pathname === location.pathname && url.search === location.search) {
           if (url.hash) return;
           event.preventDefault();
           win.scrollTo(0, 0);
           return;
         }
         event.preventDefault();
-        win.history.pushState(null, "", url.pathname + url.search + url.hash);
+        push(url);
         state.activeControls?.popstate();
         if (!url.hash) win.scrollTo(0, 0);
         return;
@@ -511,7 +522,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   win.addEventListener(
     "popstate",
     () => {
-      const url = new URL(win.location.href);
+      const url = new URL(location.href);
       if (url.pathname === state.pathname) {
         state.pending?.cancel();
         state.activeControls?.resumeAfterNav();

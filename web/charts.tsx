@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { absolute, axisTime, localTime, time } from "./time";
+import { axisTime, localTime, time } from "./time";
 import { inspectedRows, rememberView } from "./selection";
 import { DataTable, limitList, rowToggle, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
@@ -707,7 +707,7 @@ export function CheckDetailPanel({
               </span>,
             )}
             {detailRow("Expectation", guest.expected.replaceAll("-", " "))}
-            {detailRow("Last host observation", absolute(guest.observed_at_ms, "guest-observed"))}
+            {detailRow("Last host observation", time(guest.observed_at_ms))}
             {services.map((service) =>
               detailRow(
                 "Service",
@@ -772,7 +772,7 @@ export function CheckDetailPanel({
         </details>
       )}
       <dl class="latest" {...observation}>
-        {latest && detailRow("Latest check", absolute(latest.checked_at_ms, "latest-check"))}
+        {latest && detailRow("Latest check", time(latest.checked_at_ms))}
         {probe && latest && detailRow("Duration", probeDuration(source.kind, latest))}
         {latestReport && detailRow("Run ID", <code>{latestReport.run_id}</code>)}
         {evidence && detailRow("Evidence", evidence)}
@@ -780,7 +780,7 @@ export function CheckDetailPanel({
         {tls &&
           detailRow(
             "TLS expiry",
-            absolute(tls.expiresAtMs, "tls-expiry"),
+            time(tls.expiresAtMs),
             " ",
             <span class="pill" data-tone={tls.tone}>
               {tls.summary}

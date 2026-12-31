@@ -17,6 +17,10 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(tokyo.full(midnight)).toContain("13:00:00 GMT+9");
   expect(ny.full(midnight + 5_400_000)).toContain("01:30:00 GMT-4");
   expect(ny.full(midnight + 9_000_000)).toContain("01:30:00 GMT-5");
+  expect(ny.zone).toBe("America/New_York");
+  expect(tokyo.zone).toBe("Asia/Tokyo");
+  expect(dateFormats("en", "Etc/UTC").zone).toBe("UTC");
+  expect(dateFormats("en", "invalid").zone).toBe("UTC");
   expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
 });
 
@@ -73,6 +77,77 @@ describe("Live Sources", () => {
     expect(isSources({ sources: [advanced, { ...remote, checks: [{ ...check, processed_at_ms: 3000 }] }] })).toBe(false);
   });
 
+  it("retains the server-rendered source through a conflicting first response", async () => {
+    using ui = createDomHarness("sources");
+    const host = ui.get("[data-vigilo-sources]");
+    host.innerHTML = `<section data-source="nas"><table><tbody>
+      <tr data-check-id="backup"><th>backup</th><td>server evidence</td></tr>
+    </tbody></table></section>`;
+    let sources: object[] = [{ ...unused, checks: [quiet] }];
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await nextTurn();
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(host.textContent).toContain("server evidence");
+
+    sources = [nas];
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(host.textContent).toContain("copy exit 23");
+  });
+
+  it("retains check ownership across removals and rejects a whole conflicting refresh", async () => {
+    using ui = createDomHarness("sources");
+    let sources: object[] = [nas];
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await live.refresh();
+    const previous = ui.get('[data-check-id="backup"]');
+    const archive = { ...quiet, id: "archive" };
+
+    // The first row must not bind archive to a source if a later row changes owner.
+    sources = [{ ...unused, checks: [archive, quiet] }];
+    expect(isSources({ sources })).toBe(true);
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(ui.get('[data-check-id="backup"]')).toBe(previous);
+    expect(ui.main.textContent).toContain("copy exit 23");
+
+    sources = [unused];
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(previous.isConnected).toBe(false);
+    sources = [{ ...nas, checks: [{ ...quiet, collector: "file" }] }];
+    expect(isSources({ sources })).toBe(true);
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(ui.main.textContent).toContain("No expected checks.");
+
+    sources = [{ ...nas, checks: [archive, backup] }];
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.get('[data-source="nas"] [data-check-id="archive"]').textContent).toContain("archive");
+    expect(ui.main.textContent).toContain("copy exit 23");
+  });
+
+  it("does not bind a check from a cancelled refresh while a press holds the view", async () => {
+    using ui = createDomHarness("sources");
+    let sources: object[] = [unused];
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await live.refresh();
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    sources = [{ ...unused, checks: [quiet] }];
+    const held = live.refresh();
+    await nextTurn();
+    ui.setVisibility("hidden");
+    await held;
+    expect(ui.main.textContent).toContain("No expected checks.");
+
+    sources = [nas];
+    ui.setVisibility("visible");
+    await nextTurn();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.main.textContent).toContain("copy exit 23");
+  });
+
   it("brings a new failure or deadline breach into the source summary", async () => {
     using ui = createDomHarness("sources");
     const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
@@ -98,35 +173,29 @@ describe("Live Sources", () => {
     expect(row().querySelector("th")?.textContent).toContain("Missing report");
     expect(row().querySelector("th")?.textContent).toContain("Success overdue");
     expect(row().querySelectorAll("td:nth-last-child(-n+2) time")).toHaveLength(2);
-    const stamp = ui.get<HTMLDetailsElement>("td:last-child details", row());
-    stamp.open = true;
-    const summary = ui.get("summary", stamp);
-    summary.focus();
+    expect(ui.get("td:last-child time", row()).title).toBe(localTime(3000));
+    const link = ui.get("a", row());
+    link.focus();
     await live.refresh();
-    expect(document.activeElement).toBe(summary);
-    expect(row().querySelector("td:last-child details[open]")).toBe(stamp);
-    expect(stamp.querySelector("small")?.textContent).toBe(localTime(3000));
+    expect(document.activeElement).toBe(link);
     const selection = document.getSelection()!;
     selection.selectAllChildren(ui.get("section h2"));
     await live.refresh();
     expect(selection.toString()).toBe("nas");
     selection.removeAllRanges();
-    const delivery = ui.get("section > div .stamp summary");
-    delivery.focus();
-    await live.refresh();
-    expect(document.activeElement).toBe(delivery);
-    summary.focus();
+    expect(ui.get("section > div time").title).toBe(localTime(1500));
+    link.focus();
     last = quiet;
     await live.refresh();
     expect(row().hidden).toBe(true);
     expect(document.activeElement).toBe(ui.main.querySelector(".show-more"));
     last = backup;
     await live.refresh();
-    ui.get("summary", row()).focus();
+    ui.get(".row-toggle", row()).focus();
     last = { ...backup, latest: null, last_success_at_ms: null };
     await live.refresh();
-    expect(document.activeElement).toBe(row().querySelector("a"));
-    delivery.focus();
+    expect(document.activeElement).toBe(row().querySelector(".row-toggle"));
+    ui.get("a", row()).focus();
     ui.triggerPopState("/sources?q=absent#main-content");
     expect(document.activeElement?.id).toBe("source-search");
     expect(ui.get<HTMLInputElement>("#source-search").value).toBe("absent");

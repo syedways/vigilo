@@ -8,7 +8,7 @@
   [data-vigilo-incidents] h3 {
     margin-bottom: 1rem;
   }
-  [data-vigilo-incidents] > .table-scroll {
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll {
     @apply rounded-panel bg-panel;
     border: var(--border);
   }
@@ -69,6 +69,14 @@
       }
     }
   }
+  @media (max-width: 365px) {
+    .open-incidents .incident-row:has(> [aria-expanded="false"]) {
+      @apply grid-cols-1 gap-1;
+      & > strong {
+        max-width: none;
+      }
+    }
+  }
   .action-count:not(:empty)::before {
     content: " · ";
   }
@@ -81,18 +89,21 @@
   }
   .open-incidents strong,
   .response {
-    @apply w-fit rounded-md;
-    padding: 0.28rem 0.55rem;
     font: 0.86rem/1.4 var(--font-mono);
   }
+  .open-incidents strong {
+    color: var(--color-bad);
+  }
   .response {
-    @apply mr-[.45rem] inline-block;
+    @apply mr-[.45rem] inline-block rounded-md;
+    padding: 0.28rem 0.55rem;
   }
   .timeline {
     border-top: var(--rule);
   }
   .timeline time {
     color: var(--color-muted);
+    @apply phone:mt-1 phone:block;
   }
   .timeline .response {
     margin-left: 0.4rem;
@@ -112,14 +123,11 @@
   :is(.event:not(.incident-row) > div + div, [id^="history-"]) {
     margin-top: 0.55rem;
   }
-  .timeline .stamp {
-    @apply phone:mt-1 phone:block;
-  }
-  [data-vigilo-incidents] > .table-scroll table {
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll table {
     min-width: 66rem;
   }
-  [data-vigilo-incidents] > .table-scroll th,
-  [data-vigilo-incidents] > .table-scroll td:nth-child(3) {
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll th,
+  :is([data-vigilo-incidents], .incident-history) > .table-scroll td:nth-child(3) {
     overflow-wrap: normal;
   }
 }

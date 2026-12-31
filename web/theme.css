@@ -10,7 +10,7 @@
 @custom-variant low (@media (max-height: 640px));
 
 @theme inline {
-  --radius-panel: .9375rem;
+  --radius-panel: .75rem;
   --text-small: .84rem;
   --text-label: .875rem;
 }
@@ -18,26 +18,26 @@
   --font-sans: Inter, system-ui, sans-serif;
   --font-heading: "DM Sans", Inter, system-ui, sans-serif;
   --font-mono: "DM Mono", ui-monospace, monospace;
-  --color-ink: light-dark(#0b2c24, #edf6ed);
-  --color-muted: light-dark(#3d584f, #c0d3ca);
-  --color-soft: light-dark(#596d63, #a2bbb3);
-  --color-brand: light-dark(#0d6349, #83d8b6);
-  --color-paper: light-dark(#fffef9, #071d19);
+  --color-ink: light-dark(#142a26, #e7f1ee);
+  --color-muted: light-dark(#415c52, #c0d3ca);
+  --color-soft: light-dark(#52655e, #a9bfb6);
+  --color-brand: light-dark(#00684e, #79e0ba);
+  --color-paper: light-dark(#f5f6f1, #0e1918);
   --color-sky: light-dark(#fefaf2, #041d19);
-  --color-panel: light-dark(#fff, #102c26);
-  --color-subtle: light-dark(#f3f7f3, #16372f);
-  --color-line: light-dark(#dae2d9, #305049);
-  --color-hair: light-dark(#e6ebe5, #25443c);
-  --color-bar: light-dark(#29976b, #52c695);
-  --color-ok: light-dark(#116d4a, #90dfb8);
-  --color-ok-bg: light-dark(#e8f6ee, #153f32);
+  --color-panel: light-dark(#fff, #142321);
+  --color-subtle: light-dark(#e9eee8, #1c312e);
+  --color-line: light-dark(#d5ddd4, #354b45);
+  --color-hair: light-dark(#dfe5de, #2a3e38);
+  --color-bar: light-dark(#1b8b6d, #57c9a7);
+  --color-ok: light-dark(#09644c, #93dfbb);
+  --color-ok-bg: light-dark(#d8eee6, #163c31);
   --color-fail: light-dark(#d65942, #fa8669);
-  --color-bad: light-dark(#ac402d, #ffb39c);
-  --color-bad-bg: light-dark(#fdf0eb, #512e26);
-  --color-amber: light-dark(#c98524, #f9c062);
+  --color-bad: light-dark(#ac402d, #ffab93);
+  --color-bad-bg: light-dark(#fdf0eb, #3c2723);
+  --color-amber: light-dark(#b4741c, #f9c062);
   --color-warn: light-dark(#815008, #ffda92);
-  --color-warn-bg: light-dark(#fff1d3, #49391e);
+  --color-warn-bg: light-dark(#fff1d3, #392e1b);
   --color-neutral: light-dark(#465c56, #c3d6d0);
-  --color-neutral-bg: light-dark(#edf1ef, #243f3a);
+  --color-neutral-bg: light-dark(#e9eee8, #203831);
   --color-focus: light-dark(#ad670f, #ffc15b);
 }
