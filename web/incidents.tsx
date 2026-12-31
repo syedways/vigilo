@@ -6,7 +6,7 @@ import { pageTitle } from "./shell";
 import { absolute, localizeTimes, relative, time } from "./time";
 import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
 import { Fragment, h } from "./dom";
-import { startAfterPress, startLive } from "./live";
+import { bootPage, currentHref, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { formatUptime, formatDurationMs, probeDetail, reasonLabel } from "./model";
 import { type Incident, parentKey, incidentTitle } from "./incident";
@@ -193,7 +193,7 @@ function validateOwners(host: Element, { data: { detail }, visible }: Awaited<Re
 }
 
 export function initIncidents(doc: Document = document, fetchFn: FetchPage = fetch) {
-  const main = doc.querySelector<HTMLElement>("main[data-vigilo-page='incidents']");
+  const main = stageMain(doc, "incidents");
   const host = main?.querySelector<HTMLElement>("[data-vigilo-incidents]");
   const form = main?.querySelector<HTMLFormElement>("form");
   const checkInput = form?.querySelector<HTMLInputElement>("[name=check]");
@@ -202,11 +202,26 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   if (!win || !main || !host || !form || !checkInput || !stateInput) return;
 
   localizeTimes(main);
-  let params = new URL(win.location.href).searchParams;
+  let params = new URL(currentHref(doc)).searchParams;
   let pinned = Number(host.getAttribute("data-vigilo-incidents"));
   let signature = "";
   let focusAfterNavigation = "";
+  let activeAtNavigation: Element | null = null;
+  let lastData: Snapshot | undefined;
+  let lastListKey = "";
+  let lastDetailPaged = false;
+  let navigating = false;
+  let loadingTimer: ReturnType<typeof setTimeout> | undefined;
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
+
+  function clearLoadingTimer() {
+    clearTimeout(loadingTimer);
+    loadingTimer = undefined;
+  }
+
+  function listKey(p: URLSearchParams) {
+    return query({ check: p.get("check"), state: p.get("state"), cursor: p.get("cursor") });
+  }
 
   let blocked = false;
   function blockAttempts(value: boolean) {
@@ -358,12 +373,42 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     params = next;
     checkInput.value = params.get("check") ?? "";
     stateInput.value = params.get("state") ?? "";
-    pinned = 0;
+    const hasIncident = params.has("incident");
+    const requestedIncident = Number(params.get("incident")) || 0;
+    const defaultIncident = lastData?.lists.flatMap((page) => page.incidents)[0]?.id ?? 0;
+    const detailPaged = Boolean(
+      params.get("transition_cursor") || params.get("notif_cursor") || params.get("automation_cursor"),
+    );
+    const sameDetail =
+      Boolean(lastData) &&
+      !lastDetailPaged &&
+      !detailPaged &&
+      listKey(params) === lastListKey &&
+      (hasIncident
+        ? requestedIncident > 0 && lastData?.detail?.item.id === requestedIncident
+        : (lastData?.detail?.item.id ?? 0) === defaultIncident);
+    clearLoadingTimer();
     signature = "";
-    pageTitle(doc, "Incident history and actions");
-    host.replaceChildren(loading);
-    closeAttempts();
     focusAfterNavigation = focus;
+    activeAtNavigation = host.contains(doc.activeElement) ? doc.activeElement : null;
+    if (sameDetail && lastData) {
+      navigating = false;
+      pinned = lastData.detail?.item.id ?? 0;
+      render(lastData);
+    } else {
+      pinned = 0;
+      navigating = true;
+      closeAttempts();
+      host.querySelector(".check-detail")?.remove();
+      loadingTimer = setTimeout(() => {
+        loadingTimer = undefined;
+        if (navigating && !retry.isConnected) {
+          lastData = undefined;
+          lastDetailPaged = false;
+          host.replaceChildren(loading);
+        }
+      }, 150);
+    }
     void live?.refresh();
   };
 
@@ -559,7 +604,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     const visible = inspectedRows(host);
     if (focusAfterNavigation) visible.add("incident:" + pinned);
-    if (active && active !== doc.body) focusAfterNavigation = "";
+    if (active && active !== doc.body && active !== activeAtNavigation) focusAfterNavigation = "";
+    activeAtNavigation = null;
     host.replaceChildren(
       <>
         {dry_run && (
@@ -703,9 +749,22 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     popstate: () => navigate(),
     tick(state, now, refreshing) {
       if (state === "live") updateDuration(now);
-      if (loading.isConnected && !refreshing) loading.replaceWith(retry);
+      if (!refreshing && (loading.isConnected || navigating)) {
+        clearLoadingTimer();
+        lastData = undefined;
+        lastDetailPaged = false;
+        if (loading.isConnected) loading.replaceWith(retry);
+        else if (!retry.isConnected) {
+          pageTitle(doc, "Incident history and actions");
+          host.replaceChildren(retry);
+        }
+      }
     },
     unauthorized() {
+      clearLoadingTimer();
+      navigating = false;
+      lastData = undefined;
+      lastDetailPaged = false;
       closeAttempts();
       signature = "";
       main.replaceChildren();
@@ -717,17 +776,33 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         const result = await snapshot(load, params, pinned);
         await beforeCommit(signal);
         if (signal.aborted) return;
-        validateOwners(host, result);
+        if (!navigating) validateOwners(host, result);
         data = result.data;
       } catch (error) {
-        if (!signal.aborted) blockAttempts(true);
+        if (!signal.aborted) {
+          blockAttempts(true);
+          if (navigating) {
+            clearLoadingTimer();
+            lastData = undefined;
+            lastDetailPaged = false;
+            pageTitle(doc, "Incident history and actions");
+            host.replaceChildren(retry);
+          }
+        }
         throw error;
       }
+      clearLoadingTimer();
+      navigating = false;
       blockAttempts(false);
       const next = JSON.stringify([params.toString(), data]);
       // A manual refresh while paused has no live tick, even when the payload is unchanged.
       if (signature === next && !focusAfterNavigation) return updateDuration(Date.now());
       pinned = data.detail?.item.id ?? 0;
+      lastData = data;
+      lastListKey = listKey(params);
+      lastDetailPaged = Boolean(
+        params.get("transition_cursor") || params.get("notif_cursor") || params.get("automation_cursor"),
+      );
       closeAttempts(data.detail?.notifications);
       render(data);
       signature = next;
@@ -742,6 +817,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   return {
     refresh: live.refresh,
     destroy() {
+      clearLoadingTimer();
+      navigating = false;
+      lastData = undefined;
       closeAttempts();
       live.destroy();
       form.removeEventListener("submit", submit);
@@ -749,4 +827,4 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   };
 }
 
-startAfterPress(initIncidents);
+bootPage("incidents", initIncidents);

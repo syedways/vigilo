@@ -20,3 +20,27 @@ fn rejects_unsupported_asset_methods_and_missing_files() -> Result<(), error> {
   }
   Ok(())
 }
+
+#[test]
+fn serves_immutable_cache_control_only_for_current_asset_version() -> Result<(), error> {
+  let handler = new_handler(Auth.Disabled)?
+  for (asset, cache) in [
+    ("app.js", "private, no-cache"),
+    (
+      f"app.js?v={handler.assets.version}",
+      "private, max-age=31536000, immutable",
+    ),
+    ("app.js?v=stale", "private, no-cache"),
+  ] {
+    let mut req = httptest.NewRequest(
+      "GET",
+      f"http://127.0.0.1/assets/{asset}",
+      None,
+    )
+    let mut res = httptest.NewRecorder()
+    handler.ServeHTTP(res, req)
+    assert res.Code == http.StatusOK
+    assert res.Header().Get("Cache-Control") == cache
+  }
+  Ok(())
+}

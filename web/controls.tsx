@@ -1,10 +1,11 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
+import { currentSearch } from "./live";
 export { rowToggle } from "./disclosure";
 
 export function viewParams(doc: Document) {
-  return new URLSearchParams(doc.defaultView?.location.search);
+  return new URLSearchParams(currentSearch(doc));
 }
 
 export function setFilter(doc: Document, key: string, value: string) {

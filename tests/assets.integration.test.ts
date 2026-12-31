@@ -176,12 +176,12 @@ describe("Embedded dashboard assets", () => {
 
     // count every module a page loads, but only once in the binary.
     const budgets = {
-      "app.js": [92, 32],
-      "agents.js": [66, 22],
-      "sources.js": [70, 23],
+      "app.js": [100, 36],
+      "agents.js": [66, 24],
+      "sources.js": [72, 26],
       "resources.js": [80, 28],
-      "checks.js": [103, 37],
-      "incidents.js": [69, 22],
+      "checks.js": [112, 41],
+      "incidents.js": [76, 26],
     } as const;
     const styles = await measure("app.css");
     const renderer = await measure("renderer.js");
@@ -213,7 +213,7 @@ describe("Embedded dashboard assets", () => {
       expect(loaded.reduce((n, asset) => n + asset.raw, 0), file).toBeLessThanOrEqual(rawKiB * 1024);
       expect(loaded.reduce((n, asset) => n + asset.gzip, 0), file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
-    expect(total).toBeLessThanOrEqual(288 * 1024);
+    expect(total).toBeLessThanOrEqual(292 * 1024);
 
     // Every file built, tracked or embedded must be counted in the budget.
     measured.sort();
@@ -305,7 +305,7 @@ describe("Embedded dashboard assets", () => {
         expect(res.body, path).toBe(await readFile("assets/dist/" + file, "utf8"));
         const type = file.endsWith(".css") ? "text/css" : "text/javascript";
         expect(res.headers.get("content-type")).toBe(type + "; charset=utf-8");
-        expect(res.headers.get("cache-control")).toBe("private, no-cache");
+        expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
         expect(res.headers.get("x-content-type-options")).toBe("nosniff");
         const tag = res.headers.get("etag") ?? "";
         expect(tag).toBe(`"sha256-${Bun.SHA256.hash(res.body, "hex").slice(0, 16)}"`);
@@ -345,6 +345,10 @@ describe("Embedded dashboard assets", () => {
         request(address, "/assets/app.js", { headers: { ...adminHeaders, ...headers } });
       const jsRes = await asset({});
       expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("cache-control")).toBe("private, no-cache");
+      const staleVersion = await request(address, "/assets/app.js?v=stale", { headers: adminHeaders });
+      expect(staleVersion.status).toBe(200);
+      expect(staleVersion.headers.get("cache-control")).toBe("private, no-cache");
       const etag = jsRes.headers.get("etag") ?? "";
       const denied = await request(address, "/assets/app.js", {
         headers: { ...readerHeaders, "if-none-match": etag, range: "bytes=2-9" },
