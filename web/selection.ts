@@ -36,6 +36,7 @@ export function rememberSelection(root: Element) {
     const tag = parent.tagName;
     const text = parent.textContent;
     const date = parent.getAttribute("datetime");
+    const overdue = parent.hasAttribute("data-overdue");
     const role = (el: Element) => el.closest<HTMLElement>("[data-field]")?.dataset.field ?? el.closest("td")?.cellIndex;
     const field = role(parent);
     const named = parent.hasAttribute("data-field");
@@ -58,7 +59,8 @@ export function rememberSelection(root: Element) {
           (date ? el.getAttribute("datetime") === date : el.textContent === text),
       );
       const match = unique(matches);
-      if (!match) return;
+      // A deadline can expire without changing the run or its timestamp.
+      if (!match || match.hasAttribute("data-overdue") !== overdue) return;
       // The live table may hide a server field or shorten a timestamp.
       if (!match.checkVisibility() || (date && match.textContent !== text && match.title === text))
         expandRow(item.querySelector(".row-toggle"));

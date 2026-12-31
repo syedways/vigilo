@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import { relativeLabel, reportTime } from "../../web/tables";
 import { isSources } from "../../web/source";
 import { dateFormats, localTime, relativeTime, shortTime } from "../../web/time";
@@ -177,6 +177,23 @@ describe("Live Sources", () => {
     }
     ui.triggerPopState("/sources?q=nas&status=missing");
     expect(ui.main.querySelector('[data-source="nas"]')).toBeNull();
+  });
+
+  it("releases a selected countdown when the same deadline becomes overdue", async () => {
+    onTestFinished(() => setSystemTime());
+    setSystemTime(2000);
+    using ui = createDomHarness("sources");
+    const job = { ...backup, report_due_at_ms: 92_000, success_due_at_ms: null, missing: false, stale: false };
+    const live = ui.start(async () => jsonResponse({ sources: [{ ...nas, checks: [job] }] }));
+    await live.refresh();
+    const due = () => ui.get('td[data-label="Report due"] time');
+    const selection = ui.selectText(due(), 0, 5);
+    expect(selection.toString()).toBe("in 1m");
+    setSystemTime(182_000);
+    job.missing = true;
+    await live.refresh();
+    expect(due().textContent).toBe("1m overdue");
+    expect(selection.toString()).toBe("");
   });
 
   it("brings a new failure or deadline breach into the source summary", async () => {

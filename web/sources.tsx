@@ -81,7 +81,7 @@ function createRow(id: string) {
         <td colspan={columns.length}>
           <div class="report-facts">
             <dl>
-              <dt class="mobile-kind">Type</dt>
+              <dt class="mobile-detail">Type</dt>
               {kind}
               <dt>Latest run</dt>
               {run}

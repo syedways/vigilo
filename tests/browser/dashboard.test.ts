@@ -7,6 +7,10 @@ import { checkServer, openServerDatabase, postResults, request, temporaryDirecto
 const timeout = 30_000;
 const media = '[data-check-id="media-volume"]';
 const focused = (element: Element) => element === document.activeElement;
+const inViewport = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  return box.top >= 0 && box.bottom <= window.innerHeight;
+};
 
 const it = test.extend<{
   browser: Browser;
@@ -514,7 +518,7 @@ describe("Embedded dashboard in Chromium", () => {
         expect(await page.title()).toBe("Agent check-ins (Vigilo)");
         await expectLine(machine.locator(".pill"), "Online");
         await machine.getByRole("button", { name: "Details for nas" }).tap();
-        await expectLine(machine.locator(".mobile-window + dd"), "2m30s");
+        await expectLine(machine.locator(".mobile-detail + dd"), "2m30s");
         const clear = page.getByRole("button", { name: "Clear filters" });
         expect(await clear.isVisible()).toBe(false);
         await page.setViewportSize({ width: 375, height: 844 });
@@ -572,13 +576,34 @@ describe("Embedded dashboard in Chromium", () => {
         await row.getByText("Success", { exact: true }).waitFor();
         expect(await page.locator("main summary h2").last().innerText()).toBe("nas");
         expect(await link.evaluate(focused)).toBe(true);
-        expect(await link.evaluate(element => {
-          const box = element.getBoundingClientRect();
-          return box.top >= 0 && box.bottom <= window.innerHeight;
-        })).toBe(true);
+        expect(await link.evaluate(inViewport)).toBe(true);
         await page.goBack();
         await machine.waitFor();
         expect(new URL(page.url()).search).toBe("?q=nas");
+      });
+      await withPage(browser, address, async page => {
+        // The first live snapshot replaces the server-rendered link entirely.
+        const nas = page.locator('[data-source="nas"]');
+        const link = nas.getByRole("link", { name: "backup" });
+        await duringRead(page, "**/api/v1/sources", () => page.goto("/sources"), async () => {
+          await nas.locator("summary").tap();
+          await link.focus();
+          await link.evaluate(element => element.scrollIntoView({ block: "center" }));
+          await submit(address, source, [{ ...job, run_id: "again", observed_at_ms: Date.now(), outcome: "failure" }]);
+        });
+        await nas.locator(".pill").filter({ hasText: "Failure" }).waitFor();
+        expect(await link.evaluate(focused)).toBe(true);
+        expect(await link.evaluate(inViewport)).toBe(true);
+
+        const unseen = page.locator('[data-source="app-0"]');
+        await unseen.locator("summary").tap();
+        await page.setViewportSize({ width: 320, height: 844 });
+        const session = await page.context().newCDPSession(page);
+        await session.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
+        const clipped = await unseen.locator("th a, td").evaluateAll(items => items
+          .filter(item => item.clientWidth && item.scrollWidth > item.clientWidth + 1)
+          .map(item => item.textContent));
+        expect(clipped).toEqual([]);
       });
     }, { timeout });
   }, timeout);

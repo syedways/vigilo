@@ -55,7 +55,7 @@ function agentRow(name: string) {
           <dl>
             <dt>Last contact</dt>
             {when}
-            <dt class="mobile-window">Offline after</dt>
+            <dt class="mobile-detail">Offline after</dt>
             {limit}
           </dl>
         </td>
