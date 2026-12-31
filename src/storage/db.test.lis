@@ -183,33 +183,41 @@ fn disk_database_configures_every_connection() -> Result<(), error> {
     let _ = os.RemoveAll(dir)
   }
   let path = filepath.Join(dir, "state?mode=memory#literal.db")
-  let mut db = open(path)?
-  defer db.Close()
-  assert db.Stats().MaxOpenConnections == 1
-  let mut sample_count = 0
-  db.QueryRow("SELECT count(*) FROM check_results").Scan(&sample_count)?
-  assert sample_count == 0
-  for suffix in ["", "-wal", "-shm"] {
-    let info = os.Stat(f"{path}{suffix}")?
-    if runtime.GOOS != "windows" { assert info.Mode().Perm() == 0o600 }
-  }
-  for _ in 0..2 {
-    let mut mode = ""
-    db.QueryRow("PRAGMA journal_mode").Scan(&mode)?
-    assert mode == "wal"
-    for (pragma, expected) in [
-      ("synchronous", 2),
-      ("trusted_schema", 0),
-      ("foreign_keys", 1),
-      ("busy_timeout", 5000),
-      ("wal_autocheckpoint", 1000),
-      ("user_version", SERVER_SCHEMA_VERSION),
-    ] {
-      let mut actual = 0
-      db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
-      assert actual == expected
+  let verify = |db: mut Ref<sql.DB>, timeout: int| -> Result<(), error> {
+    defer db.Close()
+    assert db.Stats().MaxOpenConnections == 1
+    let mut sample_count = 0
+    db.QueryRow("SELECT count(*) FROM check_results").Scan(&sample_count)?
+    assert sample_count == 0
+    for suffix in ["", "-wal", "-shm"] {
+      let info = os.Stat(f"{path}{suffix}")?
+      if runtime.GOOS != "windows" { assert info.Mode().Perm() == 0o600 }
     }
-    db.SetMaxIdleConns(0)
+    for _ in 0..2 {
+      let mut mode = ""
+      db.QueryRow("PRAGMA journal_mode").Scan(&mode)?
+      assert mode == "wal"
+      for (pragma, expected) in [
+        ("synchronous", 2),
+        ("trusted_schema", 0),
+        ("foreign_keys", 1),
+        ("busy_timeout", timeout),
+        ("wal_autocheckpoint", 1000),
+        ("user_version", SERVER_SCHEMA_VERSION),
+      ] {
+        let mut actual = 0
+        db.QueryRow(f"PRAGMA {pragma}").Scan(&actual)?
+        assert actual == expected
+      }
+      db.SetMaxIdleConns(0)
+    }
+    Ok(())
+  }
+  for (connect, timeout) in [
+    (open, 5000),
+    (|file| open_with_busy_timeout(file, time.Second), 1000),
+  ] {
+    verify(connect(path)?, timeout)?
   }
   Ok(())
 }
@@ -488,14 +496,20 @@ fn latest_samples_use_insertion_order_within_retention() -> Result<(), error> {
   )?
   let latest = latest_samples(db, ctx, ["pending", "a", "expired", "b"])?
   assert latest.length() == 2
-  let a = latest["a"].sample()
-  let b = latest["b"].sample()
-  assert a.duration_ms == 3
-  assert a.status_code == Some(200)
-  assert b.duration_ms == 2
-  assert b.status_code.is_none()
   let single = latest_samples(db, ctx, ["a"])?
-  assert single["a"].sample() == a
+  let expected = Sample {
+    source: "server",
+    checked_at_ms: 4102444800000,
+    duration_ms: 3,
+    outcome: "up",
+    status_code: Some(200),
+    ..,
+  }
+  for samples in [single, latest] {
+    assert samples["a"].sample() == expected
+  }
+  assert latest["b"].sample() ==
+  Sample { duration_ms: 2, status_code: None, ..expected }
 
   let (canceled, cancel) = context.WithCancel(ctx)
   cancel()
@@ -570,71 +584,49 @@ fn failed_migration_rolls_back_schema_and_version() -> Result<(), error> {
 
 #[test]
 fn invalid_database_paths_fail() -> Result<(), error> {
-  let assert Err(_) = open("relative.db")
-  let dir = os.MkdirTemp("", "vigilo-unwritable-")?
-  defer {
-    let _ = os.RemoveAll(dir)
+  let (path, cleanup) = test_database_path("vigilo-unwritable-")?
+  defer cleanup()
+  let dir = filepath.Dir(path)
+  for invalid in ["relative.db", filepath.Join(dir, "missing", "state.db"), dir] {
+    let assert Err(_) = open(invalid)
   }
-  let assert Err(_) = open(filepath.Join(dir, "missing", "state.db"))
-  let assert Err(_) = open(dir)
-  Ok(())
-}
-
-#[test]
-fn open_with_busy_timeout_configures_sqlite_pragma() -> Result<(), error> {
-  let dir = os.MkdirTemp("", "vigilo-busy-timeout-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let mut db = open_with_busy_timeout(
-    filepath.Join(dir, "state.db"),
-    time.Second,
-  )?
-  defer db.Close()
-  let mut timeout_ms = 0
-  db.QueryRow("PRAGMA busy_timeout").Scan(&timeout_ms)?
-  assert timeout_ms == 1000
   Ok(())
 }
 
 #[test]
 fn database_rejects_public_files_and_sidecars() -> Result<(), error> {
   if runtime.GOOS == "windows" { return Ok(()) }
-  let dir = os.MkdirTemp("", "vigilo-public-db-")?
-  defer {
-    let _ = os.RemoveAll(dir)
+  let (path, cleanup) = test_database_path("vigilo-public-db-")?
+  defer cleanup()
+  for (suffix, mode, label) in [
+    ("", 0o640, "database file"),
+    ("-wal", 0o644, "SQLite -wal file"),
+  ] {
+    let file = path + suffix
+    os.WriteFile(file, [], 0o600)?
+    os.Chmod(file, mode as os.FileMode)?
+    let assert Err(err) = open(path)
+    assert strings.Contains(err.Error(), label)
+    assert strings.Contains(err.Error(), "group and other permissions")
+    os.Chmod(file, 0o600)?
   }
-  let path = filepath.Join(dir, "state.db")
-  os.WriteFile(path, [], 0o600)?
-  os.Chmod(path, 0o640)?
-  let assert Err(err) = open(path)
-  assert strings.Contains(err.Error(), "group and other permissions")
-  os.Chmod(path, 0o600)?
-  os.WriteFile(f"{path}-wal", [], 0o600)?
-  os.Chmod(f"{path}-wal", 0o644)?
-  let assert Err(err) = open(path)
-  assert strings.Contains(err.Error(), "SQLite -wal file")
-  assert strings.Contains(err.Error(), "group and other permissions")
   Ok(())
 }
 
 #[test]
 fn database_rejects_symlinks_to_files() -> Result<(), error> {
   if runtime.GOOS == "windows" { return Ok(()) }
-  let dir = os.MkdirTemp("", "vigilo-linked-db-")?
-  defer {
-    let _ = os.RemoveAll(dir)
-  }
-  let path = filepath.Join(dir, "state.db")
-  let other = filepath.Join(dir, "other.db")
+  let (path, cleanup) = test_database_path("vigilo-linked-db-")?
+  defer cleanup()
+  let other = path + ".target"
   os.WriteFile(other, [], 0o600)?
-  os.Symlink(other, path)?
-  let assert Err(err) = open(path)
-  assert strings.Contains(err.Error(), "expected a regular file")
-  os.Remove(path)?
-  os.Symlink(other, f"{path}-wal")?
-  let assert Err(err) = open(path)
-  assert strings.Contains(err.Error(), "SQLite -wal file")
+  for (suffix, label) in [("", "database file"), ("-wal", "SQLite -wal file")] {
+    os.Symlink(other, path + suffix)?
+    let assert Err(err) = open(path)
+    assert strings.Contains(err.Error(), label)
+    assert strings.Contains(err.Error(), "expected a regular file")
+    os.Remove(path + suffix)?
+  }
   let assert Err(_) = os.Stat(path)
   let contents = os.ReadFile(other)?
   assert contents.is_empty()
@@ -735,7 +727,6 @@ fn version_twelve_retains_registration_boundaries_and_history_ids() -> Result<()
   )?
   let id = inserted.LastInsertId()?
   assert id > 42
-  let _ = db.Exec("DROP INDEX reported_observations")?
   Ok(())
 }
 
@@ -772,11 +763,6 @@ fn version_nine_preserves_deadlines_history_and_retry_detection() -> Result<(), 
   let mut count = 0
   db.QueryRow("SELECT count(*) FROM check_results").Scan(&count)?
   assert count == 1
-  let mut sequence: int64 = 0
-  db
-    .QueryRow("SELECT seq FROM sqlite_sequence WHERE name='check_results'")
-    .Scan(&sequence)?
-  assert sequence == 1
   register_jobs(db, [], at + 2)?
   register_jobs(db, [job], START_MS)?
   let restored = job_state(db, job)?

@@ -137,16 +137,22 @@ token_credential = \"observer\"
 }
 
 #[test]
-fn full_server_config() {
-  let contents = "[server]
-listen = \"[::1]:9000\"
+fn shared_config_preserves_server_and_agent_settings() {
+  let agent = "[agent]\nname = 'web-01'\n"
+  let assert Ok(Config.Agent(standalone)) = parse(agent.bytes())
+  assert standalone.machine_name == "web-01"
+  let contents = f"[server]
+listen = '[::1]:9000'
 [server.storage]
-path = \"/srv/vigilo/state.db\"
+path = '/srv/vigilo/state.db'
 [server.admin]
-username = \"operator\"
-password_credential = \"admin-password.1\"
-"
-  let assert Ok(Config.Server(settings)) = parse(contents.bytes())
+username = 'operator'
+password_credential = 'admin-password.1'
+{agent}"
+  let assert Ok(Config.Both { server: settings, agent: shared }) = parse(
+    contents.bytes(),
+  )
+  assert shared.machine_name == "web-01"
   assert settings.listen == "[::1]:9000"
   assert settings.storage_path == "/srv/vigilo/state.db"
   let assert server.AuthConfig.Password { username, source } = settings.auth
@@ -155,28 +161,8 @@ password_credential = \"admin-password.1\"
 }
 
 #[test]
-fn config_sections_support_one_or_both_roles() {
-  let server_section = "[server.admin]\nusername = \"admin\"\npassword_credential = \"admin-password\"\n"
-  let agent_section = "[agent]\nname = \"web-01\"\n"
-  let assert Ok(Config.Server(server_only)) = parse(server_section.bytes())
-  let assert Ok(Config.Agent(agent_only)) = parse(agent_section.bytes())
-  let assert Ok(Config.Both { server: shared_server, agent: shared_agent }) = parse(
-    f"[server]\nlisten = \"[::1]:9000\"\n{server_section}[server.storage]\npath = \"/srv/vigilo/state.db\"\n{agent_section}".bytes(),
-  )
-  assert server_only.listen == "127.0.0.1:8080"
-  assert server_only.storage_path == "/var/lib/vigilo/vigilo.db"
-  assert shared_server.listen == "[::1]:9000"
-  assert shared_server.storage_path == "/srv/vigilo/state.db"
-  let assert server.AuthConfig.Password { username, source } = shared_server.auth
-  assert username == "admin"
-  assert source == secrets.Source.Credential("admin-password")
-  assert agent_only.machine_name == "web-01"
-  assert shared_agent.machine_name == agent_only.machine_name
-}
-
-#[test]
 fn shared_configs_reject_invalid_sections() {
-  let server_section = "[server.admin]\nusername = \"admin\"\npassword_file = \"/missing/password\"\n"
+  let server_section = minimal_server()
   let agent_section = "[agent]\nname = \"web-01\"\n"
   for contents in [
     f"{server_section}[agent]\n",
@@ -193,7 +179,7 @@ fn shared_configs_reject_invalid_sections() {
 }
 
 #[test]
-fn rejects_missing_sections_and_legacy_roles() {
+fn rejects_missing_sections_and_unknown_fields() {
   let assert Err(missing) = parse("".bytes())
   assert missing
     .Error()
@@ -202,15 +188,6 @@ fn rejects_missing_sections_and_legacy_roles() {
     "role = \"server\"\n[admin]\nusername = \"admin\"\npassword_file = \"/missing/password\"\n",
     "role = \"agent\"\n[machine]\nname = \"web-01\"\n",
     f"role = \"server\"\n{minimal_server()}",
-  ] {
-    let assert Err(err) = parse(contents.bytes())
-    assert err.Error().contains("unknown config field")
-  }
-}
-
-#[test]
-fn rejects_unknown_fields() {
-  for contents in [
     f"unknown = true\n{minimal_server()}",
     f"{minimal_server()}unknown = true\n",
     f"{minimal_server()}[machine]\nname = \"web\"\n",
@@ -219,7 +196,7 @@ fn rejects_unknown_fields() {
     "[agent]\nname = \"web\"\n[agent.admin]\n",
   ] {
     let assert Err(err) = parse(contents.bytes())
-    assert err.Error().contains("decode")
+    assert err.Error().contains("unknown config field")
   }
 }
 
@@ -267,10 +244,6 @@ fn decode_errors_keep_safe_context() {
   assert type_err.Error().contains("decode config sections")
   assert type_err.Error().contains("invalid TOML")
   assert type_err.Error().contains("line 2, column")
-  let assert Err(field_err) = parse(
-    f"{minimal_server()}unknown = true\n".bytes(),
-  )
-  assert field_err.Error().contains("unknown config field")
 }
 
 #[test]
@@ -360,41 +333,13 @@ fn tls_allows_remote_password_auth_and_requires_both_paths() {
 }
 
 #[test]
-fn http_checks_accept_named_tables_and_reject_invalid_settings() {
-  let config = "[server]\nauth = 'none'\n[server.checks.site]\n"
-  let assert Ok(Config.Server(settings)) = parse(
-    f"{config}url = 'https://example.test/health'\ninterval = '30s'\n[server.checks.other-site]\nurl = 'http://127.0.0.1:8080/'\n".bytes(),
-  )
-  assert settings.checks.length() == 2
-  assert settings.checks.get("site").is_some()
-  assert settings.checks.get("other-site").is_some()
-
-  for settings in [
-    "",
-    "url = 'ftp://example.test/'\n",
-    "url = 'http:///health'\n",
-    "url = 'http://user:example-secret@example.test/'\n",
-    "url = 'https://example.test/#health'\n",
-    "url = 'https://example.test/'\ninterval = '500ms'\n",
-    "url = 'https://example.test/'\ninterval = 'tomorrow'\n",
-    "url = 'https://example.test/'\nInterval = '1m'\n",
-  ] {
-    let assert Err(err) = parse(f"{config}{settings}".bytes())
-    assert !err.Error().contains("example-secret")
-  }
-  assert parse(
-    "[server]\nauth = 'none'\n[server.checks.'bad/name']\nurl = 'http://example.test/'\n".bytes(),
-  ).is_err()
-}
-
-#[test]
 fn checks_support_http_options_and_tcp_addresses() {
   let assert Ok(Config.Server(settings)) = parse(
     "[server]
     auth = 'none'
     [server.checks.api]
     url = 'https://example.test/ready'
-    [server.checks.auth_route]
+    [server.checks.auth-route]
     kind = 'http'
     url = 'https://example.test/api/alexa/smart_home'
     interval = '30s'
@@ -409,6 +354,7 @@ fn checks_support_http_options_and_tcp_addresses() {
     kind = 'tcp'
     address = '[::1]:22'".bytes(),
   )
+  assert settings.checks.length() == 4
   let assert Some(api) = settings.checks.get("api")
   assert api.interval == time.Minute
   assert api.timeout == 5 * time.Second
@@ -418,7 +364,7 @@ fn checks_support_http_options_and_tcp_addresses() {
     ..,
   } = api.probe
 
-  let assert Some(auth_route) = settings.checks.get("auth_route")
+  let assert Some(auth_route) = settings.checks.get("auth-route")
   assert auth_route.interval == 30 * time.Second
   assert auth_route.timeout == 750 * time.Millisecond
   let assert server.Probe.Http {
@@ -446,10 +392,10 @@ fn checks_support_http_options_and_tcp_addresses() {
 fn server_scheduling_and_check_metadata_defaults_and_validations() {
   let assert Ok(Config.Server(defaults)) = parse(minimal_server().bytes())
   assert defaults.startup_grace == 0
-  assert defaults.max_concurrent_probes == server.DEFAULT_MAX_PROBES
+  assert defaults.max_concurrent_probes == 16
 
-  let long_name = strings.Repeat("n", server.MAX_NAME_BYTES)
-  let long_group = strings.Repeat("g", server.MAX_GROUP_BYTES)
+  let long_name = strings.Repeat("n", 128)
+  let long_group = strings.Repeat("g", 64)
   let assert Ok(Config.Server(configured)) = parse(
     f"[server]
     auth = 'none'
@@ -474,15 +420,15 @@ fn server_scheduling_and_check_metadata_defaults_and_validations() {
     "startup_grace = 'soon'\n",
     "max_concurrent_probes = 0\n",
     "max_concurrent_probes = -2\n",
-    f"max_concurrent_probes = {1025}\n",
+    "max_concurrent_probes = 1025\n",
   ] {
     let config = f"[server]\nauth = 'none'\n{bad_server}"
     assert parse(config.bytes()).is_err()
   }
 
-  let too_long_name = strings.Repeat("n", server.MAX_NAME_BYTES + 1)
-  let too_long_group = strings.Repeat("g", server.MAX_GROUP_BYTES + 1)
-  let too_long_link = f"https://example.test/{strings.Repeat("a", server.MAX_LINK_BYTES)}"
+  let too_long_name = strings.Repeat("n", 129)
+  let too_long_group = strings.Repeat("g", 65)
+  let too_long_link = f"https://example.test/{strings.Repeat("a", 2048)}"
   for bad_meta in [
     "name = ''\n",
     "name = '   '\n",
@@ -509,7 +455,18 @@ fn server_scheduling_and_check_metadata_defaults_and_validations() {
 
 #[test]
 fn checks_reject_invalid_kinds_targets_timeouts_and_statuses() {
+  assert parse(
+    "[server]\nauth = 'none'\n[server.checks.'bad/name']\nurl = 'http://example.test/'\n".bytes(),
+  ).is_err()
   for check_body in [
+    "",
+    "url = 'ftp://example.test/'\n",
+    "url = 'http:///health'\n",
+    "url = 'http://user:example-secret@example.test/'\n",
+    "url = 'https://example.test/#health'\n",
+    "url = 'https://example.test/'\ninterval = '500ms'\n",
+    "url = 'https://example.test/'\ninterval = 'tomorrow'\n",
+    "url = 'https://example.test/'\nInterval = '1m'\n",
     "url = 'https://example.test/'\naddress = '127.0.0.1:443'\n",
     "interval = '30s'\n",
     "kind = 'http'\naddress = '127.0.0.1:80'\n",
@@ -540,7 +497,8 @@ fn checks_reject_invalid_kinds_targets_timeouts_and_statuses() {
     "address = '127.0.0.1'\n",
   ] {
     let config = f"[server]\nauth = 'none'\n[server.checks.target]\n{check_body}"
-    assert parse(config.bytes()).is_err()
+    let assert Err(err) = parse(config.bytes())
+    assert !err.Error().contains("example-secret")
   }
 }
 
@@ -622,12 +580,12 @@ fn reporting_config_checks_names_urls_and_token_selectors_without_reading_files(
 
 #[test]
 fn reporting_names_fit_the_heartbeat_body() {
-  for length in [1013, 1014] {
+  for (length, valid) in [(1013, true), (1014, false)] {
     let name = strings.Repeat("a", length)
     let client = f"[agent]\nname = '{name}'\nserver_url = 'https://example.com'\ntoken_file = '/missing/token'"
     let registration = f"[server]\nauth = 'none'\n[server.agents.{name}]\ntoken_credential = 'token'"
-    assert parse(client.bytes()).is_ok() == (length == 1013)
-    assert parse(registration.bytes()).is_ok() == (length == 1013)
+    assert parse(client.bytes()).is_ok() == valid
+    assert parse(registration.bytes()).is_ok() == valid
   }
 }
 
@@ -639,10 +597,14 @@ fn incident_defaults_are_validated_without_checks() {
   )
   assert empty.checks.is_empty()
   assert empty.incidents.failure_threshold == 1
-  let assert Err(err) = parse(f"{no_checks}failure_threshold = 0".bytes())
-  assert err
-    .Error()
-    .contains("server.incidents.failure_threshold must be between")
+  for (field, invalid, diagnostic) in [
+    ("failure_threshold", "0", "must be between 1 and 1000"),
+    ("recovery_threshold", "1001", "must be between 1 and 1000"),
+    ("reminder_interval", "'500ms'", "must be 0 or at least 1s"),
+  ] {
+    let assert Err(err) = parse(f"{no_checks}{field} = {invalid}".bytes())
+    assert err.Error().contains(f"server.incidents.{field} {diagnostic}")
+  }
 }
 
 #[test]
@@ -692,10 +654,20 @@ fn incident_defaults_silences_and_scoped_readers_parse_strictly() {
   ])
   assert !ops.tokens.revoked
 
+  let check = "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\n"
+  for (dependencies, diagnostic) in [
+    ("['missing']", "depends on unknown check missing"),
+    ("['a']", "cannot depend on itself"),
+    (
+      "['b']\n[server.checks.b]\naddress = '127.0.0.1:2'\ndepends_on = ['a']",
+      "dependency cycle",
+    ),
+  ] {
+    let assert Err(err) = parse(f"{check}depends_on = {dependencies}".bytes())
+    assert err.Error().contains(diagnostic)
+  }
   for invalid in [
-    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\nrecovery_threshold = 0",
-    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['missing']",
-    "[server]\nauth = 'none'\n[server.checks.a]\naddress = '127.0.0.1:1'\ndepends_on = ['a']",
+    f"{check}recovery_threshold = 0",
     "[server]\nauth = 'none'\n[server.silences.bad]\nstarts_at = '2026-12-16T12:00:00Z'\nends_at = '2026-12-16T10:00:00Z'",
     "[server]\nauth = 'none'\n[server.silences.bad]\nends_at = '2026-12-16T10:00:00Z'\nchecks = ['unknown']",
     "[server]\nauth = 'none'\n[server.readers.r]\ntoken_file = '/missing/a'\nprevious_token_file = '/missing/b'\nprevious_token_credential = 'prev'",

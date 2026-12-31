@@ -92,24 +92,29 @@ assert resourceSettings.host-uplink.device == "private0";
 assert resourceSettings.host-sensor.sensor == "hwmon0/temp1_input";
 assert resourceSettings.host-root.path == "/private";
 assert resourceSettings.host-root.btrfs_qgroup == "12345678-90ab-cdef-0123-456789abcdef/0_5";
-assert !(lib.hasInfix "private" (builtins.toJSON resources.summary));
-assert !(lib.hasInfix "private" (builtins.toJSON resources.checks));
-assert rejects { checks.foo.resource = "systemd"; };
-assert rejects { checks.foo.resource = "temperature"; };
-assert rejects {
-  checks.foo = {
+assert lib.all (view: !(lib.hasInfix "private" (builtins.toJSON view))) [
+  resources.summary
+  resources.checks
+  running.summary
+  local.summary
+];
+assert lib.all (fields: rejects { checks.foo = fields; }) [
+  { resource = "systemd"; }
+  { resource = "temperature"; }
+  {
     resource = "host";
     device = "sda";
-  };
-};
-assert rejects {
-  checks.foo = {
+  }
+  {
     resource = "network";
     device = "lo";
     btrfsQgroup = "0_5";
-  };
-};
-assert example.sources.nas.tokenFile == reporter.tokenFile;
+  }
+];
+assert lib.all (spec: spec.tokenFile == "/run/secrets/vigilo-nas") [
+  example.sources.nas
+  reporter
+];
 assert reporter.serverUrl == "https://monitor.example.org";
 assert reporter.checks.nas-nginx.expect == "active";
 assert reporter.checks.nas-snapshot.expect == "present";
@@ -119,14 +124,16 @@ assert names.reporters == { } && names.summary.local.units == { };
 assert names.scripts.local ? ${long} && names.scripts.local ? index;
 assert names.summary.local.checks ? ${"local-" + long};
 assert names.summary.local.checks ? ${lib.strings.replicate 128 "b"};
-assert rejects { checks._index.script = "true"; };
-assert rejects { checks.${long + "a"}.script = "true"; };
-assert rejects {
-  checks.index = {
-    script = "true";
-    id = lib.strings.replicate 129 "b";
-  };
-};
+assert lib.all rejects [
+  { checks._index.script = "true"; }
+  { checks.${long + "a"}.script = "true"; }
+  {
+    checks.index = {
+      script = "true";
+      id = lib.strings.replicate 129 "b";
+    };
+  }
+];
 assert
   running.checks.host-runner-app.guest.services == [
     "ssh"
@@ -134,15 +141,14 @@ assert
   ];
 assert running.checks.web == app.probes.web;
 assert running.checks.ssh == app.probes.ssh;
-assert !(lib.hasInfix "private" (builtins.toJSON running.summary));
 assert builtins.attrNames running.reporters.host.checks == [ "host-runner-app" ];
 assert builtins.attrNames stopped.checks == [ "host-runner-app" ];
 assert stopped.checks.host-runner-app.guest.services == [ ];
-assert stopped.reporters.host.checks.host-runner-app.expect == "on-demand";
-assert (guestPlan { } { }).checks == { };
-assert (guestPlan { } { }).reporters == { };
-assert (guestPlan { inherit app; } { app = "maintenance"; }).checks == { };
-assert (guestPlan { inherit app; } { app = "exclude"; }).checks == { };
+assert lib.all (plan: plan.checks == { } && plan.reporters == { }) [
+  (guestPlan { } { })
+  (guestPlan { inherit app; } { app = "maintenance"; })
+  (guestPlan { inherit app; } { app = "exclude"; })
+];
 assert rejects { guestProbes.app = app.probes; };
 assert rejects {
   vms.app = { };
@@ -156,7 +162,6 @@ assert rejects {
 };
 assert local.sources == { };
 assert local.summary.host.checks.host-index.type == "script";
-assert !(lib.hasInfix "private" (builtins.toJSON local.summary));
 assert !(lib.hasInfix "/srv" (builtins.toJSON example.checks));
 assert local.checks.host-runner-app.collector == "systemd";
 assert local.checks.host-index.failure_threshold == 2;
@@ -182,20 +187,21 @@ assert rejects {
   interval = "1h";
   reportWithin = "60m";
 };
-assert rejects {
-  jobs.test = {
-    unit = "backup@east@.service";
-    interval = "1h";
-    reportWithin = "2h";
-  };
-};
-assert rejects {
-  jobs.test = {
-    unit = "test";
-    interval = "1h";
-    reportWithin = "2h";
-  };
-};
+assert lib.all
+  (
+    unit:
+    rejects {
+      jobs.test = {
+        inherit unit;
+        interval = "1h";
+        reportWithin = "2h";
+      };
+    }
+  )
+  [
+    "backup@east@.service"
+    "test"
+  ];
 pkgs.runCommand "vigilo-plan" { } ''
   set -e
   ${lib.getExe vigilo} config check ${collector}

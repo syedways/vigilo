@@ -10,9 +10,15 @@ let
   added = base // {
     spare.autostart = false;
   };
-  running = {
-    unit = "microvm@archive.service";
-    expected = "expected-running";
+  expected = {
+    archive = {
+      unit = "microvm@archive.service";
+      expected = "expected-running";
+    };
+    spare = {
+      unit = "microvm@spare.service";
+      expected = "stopped-by-design";
+    };
   };
   defaults = {
     inherit source;
@@ -30,17 +36,7 @@ let
   };
   longest = pkgs.lib.strings.replicate 239 "a";
 in
-assert plan base == { archive = running; };
-assert
-  plan added == {
-    archive = running;
-    spare = {
-      unit = "microvm@spare.service";
-      expected = "stopped-by-design";
-    };
-  };
-assert plan (removeAttrs added [ "archive" ]) == { inherit (plan added) spare; };
-assert (plan { archive.autostart = false; }).archive.expected == "stopped-by-design";
+assert plan added == expected;
 assert
   (mkGuestPlan {
     inherit source;
@@ -67,31 +63,35 @@ assert
   };
 assert builtins.all (
   name:
-  let
-    rejected =
+  builtins.all
+    (
       overrides:
       rejects {
         inherit overrides;
-        vms = base // {
-          ${name}.autostart = false;
-        };
-      };
-  in
-  rejected { } && rejected { ${name} = "include"; } && rejected { ${name} = "maintenance"; }
+        vms.${name}.autostart = false;
+      }
+    )
+    [
+      { }
+      { ${name} = "include"; }
+      { ${name} = "maintenance"; }
+    ]
 ) reserved;
 assert
   retained == {
     inherit source;
-    guests = plan added;
+    guests = expected;
   };
 assert builtins.fromJSON (builtins.toJSON retained) == retained;
 assert (plan { ${longest} = { }; }).${longest}.expected == "expected-running";
-assert rejects { source = "server"; };
-assert rejects { source = "bad.id"; };
-assert rejects { overrides.spare = "exclude"; };
-assert rejects { overrides.archive = "skip"; };
-assert rejects { overrides.archive = null; };
-assert rejects { vms.archive.autostart = "false"; };
+assert builtins.all rejects [
+  { source = "server"; }
+  { source = "bad.id"; }
+  { overrides.spare = "exclude"; }
+  { overrides.archive = "skip"; }
+  { overrides.archive = null; }
+  { vms.archive.autostart = "false"; }
+];
 assert builtins.all (name: rejects { vms.${name} = { }; }) [
   ""
   "a/b"

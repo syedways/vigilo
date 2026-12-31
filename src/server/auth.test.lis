@@ -188,38 +188,32 @@ fn reload_requires_the_running_endpoint_storage_and_agent_names() {
     agents,
     ..,
   }
-  let mut candidate = initial
-  candidate.listen = "127.0.0.1:8080"
-  assert validate_reload(initial, candidate).is_err()
-  candidate = initial
-  candidate.storage_path = "/new.db"
-  assert validate_reload(initial, candidate).is_err()
-  candidate = initial
-  candidate.tls = None
-  assert validate_reload(initial, candidate).is_err()
-  candidate = initial
-  candidate.auth = AuthConfig.Disabled
-  assert validate_reload(initial, candidate).is_err()
-  candidate = initial
   let mut renamed = Map.new<string, AgentRegistration>()
   renamed["db"] = AgentRegistration { token: source, .. }
-  candidate.agents = renamed
-  assert validate_reload(initial, candidate).is_err()
+  let heartbeat = Heartbeat {
+    destination: agent.Destination { token: source, .. },
+    ..,
+  }
+  for candidate in [
+    Config { listen: "127.0.0.1:8080", ..initial },
+    Config { storage_path: "/new.db", ..initial },
+    Config { tls: None, ..initial },
+    Config { auth: AuthConfig.Disabled, ..initial },
+    Config { agents: renamed, ..initial },
+    Config {
+      actions: ActionSettings { dry_run: true, ..initial.actions },
+      ..initial,
+    },
+    Config { heartbeat: Some(heartbeat), ..initial },
+  ] {
+    assert validate_reload(initial, candidate).is_err()
+  }
   let mut rotated = Map.new<string, AgentRegistration>()
   rotated["web"] = AgentRegistration {
     token: secret.Source.File("/run/new"),
     ..,
   }
-  candidate.agents = rotated
-  assert validate_reload(initial, candidate).is_ok()
-  candidate = initial
-  candidate.actions.dry_run = true
-  assert validate_reload(initial, candidate).is_err()
-  candidate = initial
-  candidate.heartbeat = Some(
-    Heartbeat { destination: agent.Destination { token: source, .. }, .. },
-  )
-  assert validate_reload(initial, candidate).is_err()
+  assert validate_reload(initial, Config { agents: rotated, ..initial }).is_ok()
 }
 
 #[test]

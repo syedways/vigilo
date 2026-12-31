@@ -156,7 +156,7 @@ type AgentStatus = (typeof AGENT_STATUS_ORDER)[number];
 export type AgentFilter = "all" | AgentStatus;
 export type Tone = "ok" | "warn" | "bad";
 
-export const UNGROUPED_KEY = "__ungrouped__";
+const UNGROUPED_KEY = "__ungrouped__";
 
 export function checkGroup(check: CheckInfo): StatusGroup {
   if (check.stale) return "attention";
@@ -876,7 +876,7 @@ export function checkLabels(checks: readonly CheckInfo[]) {
   return ({ name, id }: CheckInfo) => (name !== id && (counts.get(visible(name)) ?? 0) > 1 ? withId(name, id) : name);
 }
 
-export function filterChecks(
+function filterChecks(
   checks: readonly CheckInfo[],
   query: string,
   statusFilter: CheckFilter,

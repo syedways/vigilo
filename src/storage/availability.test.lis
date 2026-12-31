@@ -30,12 +30,13 @@ fn availability_uses_elapsed_time_instead_of_sample_counts() -> Result<(), error
   for window in summary.windows {
     assert window.up_ms == 8 * hour
     assert window.down_ms == hour
-    assert window.unknown_ms == (window.days as int64) * DAY_MS - 9 * hour
+    assert window.unknown_ms == (window.days as int64) * 24 * hour - 9 * hour
     assert window.uptime_percent == Some(800.0 / 9.0)
   }
-  for empty in read_availability(db, ctx, "other", now)?.windows {
+  let assert [first, second, third] = read_availability(db, ctx, "other", now)?.windows
+  for (empty, hours) in [(first, 24 as int64), (second, 168), (third, 720)] {
     assert empty.uptime_percent.is_none()
-    assert empty.unknown_ms == empty.duration()
+    assert empty.unknown_ms == hours * hour
   }
   Ok(())
 }
