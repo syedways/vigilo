@@ -22,6 +22,22 @@ fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
     storage.enqueue(db, "first")?
     storage.enqueue(db, "second")
   }
+  let queue_state = |path: string, started: int64| -> Result<(int, int), error> {
+    let mut db = storage.existing_queue(path, "nas")?
+    defer db.Close()
+    let mut queued = 0
+    let mut retrying = 0
+    db
+      .QueryRow(
+        "SELECT COUNT(*), COUNT(*) FILTER (
+          WHERE payload = 'second' AND failures = 1 AND retry_at > ?
+          AND lease_until = 0 AND rejected = 0
+        ) FROM batches",
+        started,
+      )
+      .Scan(&queued, &retrying)?
+    Ok((queued, retrying))
+  }
   let file = filepath.Join(dir, "token")
   let token = strings.Repeat("a", 64)
   os.WriteFile(file, token.bytes(), 0o600)?
@@ -77,13 +93,18 @@ fn queue_reuses_one_connection_and_closes_it_on_return() -> Result<(), error> {
     seed(path)?
     replies.send(http.StatusNoContent)
     replies.send(last)
+    let started = time.Now().UnixMilli()
     let result = daemon.run("vigilo", args(path))
+    let (queued, retrying) = queue_state(path, started)?
     if last == http.StatusNoContent {
       let assert Ok(None) = result
+      assert queued == 0
     } else {
       let assert Err(err) = result
       assert err.Error().contains(f"HTTP {last}")
       assert !err.Error().contains("private-fixture")
+      assert queued == 1
+      assert retrying == 1
     }
     let limit = time.After(2 * time.Second)
     for expected in [
