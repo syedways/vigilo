@@ -5,7 +5,7 @@ import { clearFilters, DataTable, setFilter, viewParams } from "./controls";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
-import { localizeTimes, relative } from "./time";
+import { localizeTimes, relative, time } from "./time";
 import {
   type Metric,
   type Resource,
@@ -145,7 +145,7 @@ function detailView(
       <p class="detail-id">
         {scopes[row.scope]}
         {row.guest && " · " + row.guest} · {row.source} / {row.id}
-        {row.observed_at_ms !== null && [" · ", relative(row.observed_at_ms)]}
+        {row.observed_at_ms !== null && [" · ", time(row.observed_at_ms)]}
       </p>
       <p>
         <a href={"/checks?check=" + row.id} data-focus="resource-check">

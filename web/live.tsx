@@ -325,6 +325,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     listen("click", followRow);
     listen("auxclick", followRow);
     if (!unauthorized && stage) {
+      announceHost!.replaceChildren();
       conn = "live";
       lastOkMs = Date.now();
       started = performance.now();

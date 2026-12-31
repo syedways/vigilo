@@ -219,6 +219,8 @@ describe("Shell router", () => {
       expect(window.location.pathname).toBe("/");
       expect(get("[data-vigilo-banner]").hidden).toBe(false);
       expect(get("[data-vigilo-banner]").textContent).toContain("Couldn’t load Resources");
+      const announce = get("[data-vigilo-announce]");
+      expect(announce.textContent).toContain("Couldn’t load Resources");
 
       // Rapid tab switch supersedes the slower first click.
       failResources = false;
@@ -231,6 +233,8 @@ describe("Shell router", () => {
       expect(window.location.pathname).toBe("/agents");
       expect(get("main").dataset.vigiloPage).toBe("agents");
       expect(get("h1").textContent).toBe("Agents");
+      expect(get("[data-vigilo-banner]").hidden).toBe(true);
+      expect(announce.textContent).toBe("");
     } finally {
       router.destroy();
       initial.destroy();
