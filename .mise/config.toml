@@ -58,13 +58,10 @@ outputs = []
 run = "lis run . --go-flags -trimpath --"
 
 [tasks."web:deps"]
-description = "Install the pinned dashboard renderer"
-sources = ["web/bun.lock", "web/package.json"]
-outputs = ["web/node_modules/preact/package.json"]
-run = "bun install --cwd web --frozen-lockfile --ignore-scripts"
+description = "Install the pinned tools for building the dashboard"
+run = "mise install --dry-run-code bun tailwindcss || mise install bun tailwindcss"
 
 [tasks.dev]
-depends = ["web:deps"]
 description = "Watch and run vigilo with an optional config path"
 dir = "{{config_root}}"
 raw = true
@@ -105,14 +102,12 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
 '''
 
 [tasks."dev:demo"]
-depends = ["web:deps"]
 description = "Run a populated local demo server with synthetic checks and agents"
 raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
 
 [tasks."web:check"]
-depends = ["web:deps"]
 description = "Check dashboard formatting, types and lint rules"
 dir = "{{config_root}}/web"
 run = ["bun fmt --check", "bun lint --max-warnings 0 ."]
@@ -122,18 +117,17 @@ description = "Install the pinned test dependencies"
 run = "bun install --cwd tests --frozen-lockfile --ignore-scripts"
 
 [tasks."test:check"]
-depends = ["web:deps", "test:deps"]
+depends = ["test:deps"]
 description = "Check types and lint the tests and TypeScript tools"
 dir = "{{config_root}}/tests"
 run = "bun lint --tsconfig tsconfig.json --max-warnings 0 . ../tools/*.ts"
 
 [tasks."web:test"]
-depends = ["web:deps", "test:deps"]
+depends = ["test:deps"]
 description = "Run dashboard unit tests without building Vigilo (set VIGILO_WEB_TEST_WORKERS to limit parallelism)"
 run = 'bun test --parallel="${VIGILO_WEB_TEST_WORKERS:-4}" ./tests/web/*.test.ts'
 
 [tasks."web:build"]
-depends = ["web:deps"]
 description = "Build embedded dashboard JS and CSS assets"
 sources = [
   "web/**/*.css",
@@ -142,8 +136,6 @@ sources = [
   ".mise/mise.lock",
   "src/server/ui.lis",
   "tools/build-web.ts",
-  "web/bun.lock",
-  "web/package.json",
 ]
 outputs = [
   "assets/dist/agents.js",
@@ -193,7 +185,7 @@ run = "go -C target run -trimpath ../tools/openapi.go"
 
 [tasks."test:integration"]
 description = "Build Vigilo and run the server and agent integration tests"
-depends = ["build", "web:deps", "test:deps"]
+depends = ["build", "test:deps"]
 run = [
   "go -C target run -trimpath ../tools/openapi.go -check",
   "bun test --parallel=4 ./tests/*.integration.test.ts",

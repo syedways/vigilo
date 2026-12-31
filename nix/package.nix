@@ -25,11 +25,6 @@ let
       hash = bunArchive.checksum;
     };
   };
-  preactVersion = (builtins.fromJSON (builtins.readFile ../web/package.json)).dependencies.preact;
-  preact = fetchurl {
-    url = "https://registry.npmjs.org/preact/-/preact-${preactVersion}.tgz";
-    hash = "sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg==";
-  };
   webSource = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -53,8 +48,6 @@ let
       runHook preBuild
       test "$(bun --version)" = "${tools.bun}"
       test "${tailwindcss_4.version}" = "${tools.tailwindcss}"
-      mkdir -p web/node_modules/preact
-      tar -xzf ${preact} --strip-components=1 -C web/node_modules/preact
       bun run tools/build-web.ts
       runHook postBuild
     '';

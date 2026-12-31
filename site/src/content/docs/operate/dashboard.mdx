@@ -196,7 +196,8 @@ pause and resume.
   down, the inventory can turn **Stale** while the diagnostics warning
   remains visible.
 - **Disconnected** shows the last known data while Vigilo retries. Choose
-  **Refresh** to try again now.
+  **Refresh** to try again now. If a tab stays disconnected after a server
+  upgrade, reload the page in your browser to load the new dashboard.
 - **Sign in required** clears the monitoring data and stops updates.
   Reload the page to sign in again.
 
@@ -205,7 +206,7 @@ update, the banner shows the time of that update and how long ago it was.
 On **Overview**, this time refers to the inventory. Timestamps use local
 time. The footer shows your browser's time zone.
 
-Without JavaScript, use **Checks** and **Incidents** to read a
-snapshot in UTC. Reload those pages for fresh data. **Overview** needs
+Without JavaScript, **Checks**, **Incidents** and both **Reporting** views
+show a snapshot in UTC. Reload those pages for fresh data. **Overview** needs
 JavaScript to show the inventory and open incidents. Charts, live filters,
 and automatic updates also need JavaScript.
