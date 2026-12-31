@@ -702,6 +702,61 @@ fn version_eight_requires_a_reason_before_upgrading_history(
 }
 
 #[test]
+fn version_twelve_preserves_resource_run_identity() -> Result<(), error> {
+  let (path, cleanup) = test_database_path("vigilo-resource-replay-")?
+  defer cleanup()
+  let mut old = open(path)?
+  defer old.Close()
+  // pin the compact JSON and SHA-256 of the filesystem sample from
+  // 6a2fc4c:src/agent/resource.test.lis independently of today's encoder.
+  let payload = "{\"source\":\"monitor\",\"check\":\"usage\",\"run_id\":\"first\",\"observed_at_ms\":100,\"collector\":\"filesystem\",\"outcome\":\"healthy\",\"reason\":\"measured\",\"evidence\":{\"total_bytes\":10,\"available_bytes\":0,\"read_only\":false}}"
+  let _ = old.Exec(
+    "ALTER TABLE check_registrations DROP COLUMN retention_at_ms;
+     PRAGMA user_version=12;
+     INSERT INTO check_registrations(check_name,source,collector,registered_at_ms,
+       processed_at_ms,received_at_ms,last_success_at_ms,latest)
+       VALUES('usage','monitor','filesystem',90,100,100,100,?);
+     INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
+       VALUES('usage','first',X'97cb5b6e5d051aa02b18c8e335cd6e26811c3c005ec14b15614a1471d1dd097b',100,1,100);
+     INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,result,current_registration)
+       SELECT check_name,source,100,0,'up',latest,1 FROM check_registrations",
+    payload,
+  )?
+  old.Close()?
+
+  let mut db = open(path)?
+  defer db.Close()
+  let job = Job {
+    source: "monitor",
+    collector: "filesystem",
+    ..expected_job("usage", None, None),
+  }
+  let retry = |body: string, now: int64| -> Result<(), error> {
+    let results = agent.decode_results(body.bytes())?
+    step_jobs(db, [Job { results, ..job }], now)
+  }
+  retry(payload, 101)?
+  let changed = strings.Replace(
+    payload,
+    "\"available_bytes\":0",
+    "\"available_bytes\":1",
+    1,
+  )
+  let assert Err(err) = retry(changed, 102)
+  assert assert_type<RunConflict>(err).is_some()
+  let state = job_state(db, job)?
+  let assert Some(100) = state.received_at_ms
+  let mut count = 0
+  let mut stored = ""
+  db
+    .QueryRow("SELECT count(*), min(result) FROM check_results")
+    .Scan(&count, &stored)?
+  assert count == 1
+  assert stored == payload
+  Ok(())
+}
+
+#[test]
 fn version_twelve_retains_registration_boundaries_and_history_ids() -> Result<(), error> {
   let (connection, cleanup) = test_database()?
   let mut db = connection
