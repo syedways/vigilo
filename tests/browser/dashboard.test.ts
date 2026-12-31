@@ -317,7 +317,8 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await row.getByRole("button").getAttribute("aria-expanded")).toBe("false");
     await row.getByRole("link").press("Enter");
     await page.locator(".incident-facts").getByRole("link", { name: "Notifications" }).press("Enter");
-    expect(await page.locator("#notifications").evaluate(focused)).toBe(true);
+    // The refreshed history can replace the heading and restore focus between locator calls.
+    await page.locator("#notifications:focus").waitFor();
     await page.getByText("Next attempt", { exact: false }).waitFor();
   }, timeout);
 
