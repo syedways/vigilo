@@ -34,7 +34,11 @@ function restore({ root, cacheDir }, directory) {
   for (const path of globSync(["src/assets/*.webp", "public/demo/*.webp"], { cwd: site })) {
     const stem = basename(path, ".webp");
     const folder = join(shared, hash("sha256", readFileSync(join(site, path))));
-    sources.set(stem, folder);
+    // Astro's output name omits the directory. Keep ambiguous stems local.
+    sources.set(stem, sources.has(stem) ? null : folder);
+  }
+  for (const [stem, folder] of sources) {
+    if (!folder) continue;
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const name = entry.name.match(/^[a-f0-9]{64}-(.+)$/)?.[1];

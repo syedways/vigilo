@@ -12,7 +12,7 @@ function workspace(t) {
   const directory = mkdtempSync(join(tmpdir(), "vigilo-images-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const shared = join(directory, "shared");
-  function checkout({ lock = "locked", phone = "original", warn = assert.fail } = {}) {
+  function checkout({ lock = "locked", phone = "original", duplicate = false, warn = assert.fail } = {}) {
     const site = mkdtempSync(join(directory, "site-"));
     const root = pathToFileURL(site + "/");
     const config = { root, cacheDir: new URL("cache/", root) };
@@ -25,6 +25,7 @@ function workspace(t) {
     mkdirSync(join(site, "public/demo"), { recursive: true });
     writeFileSync(join(site, "src/assets/day.webp"), "landscape");
     writeFileSync(join(site, "public/demo/phone.webp"), phone);
+    if (duplicate) writeFileSync(join(site, "public/demo/day.webp"), "screenshot");
     const { hooks } = sharedImages(shared);
     const logger = { warn };
     return {
@@ -78,6 +79,21 @@ test("a new screenshot skips obsolete variants and retains unchanged artwork", (
   const original = checkout();
   original.start();
   assert.deepEqual(readdirSync(original.assets).sort(), [image, "phone.previous_large.avif", "phone.previous_small.webp"]);
+});
+
+test("duplicate source names stay local in both directions", (t) => {
+  const { checkout, shared } = workspace(t);
+  const first = checkout();
+  first.start();
+  first.render(image, "optimized");
+  first.finish();
+
+  const ambiguous = checkout({ duplicate: true });
+  ambiguous.start();
+  assert.deepEqual(readdirSync(ambiguous.assets), []);
+  ambiguous.render("day.other_transform.webp", "other");
+  ambiguous.finish();
+  assert.deepEqual(globSync("**/*.webp", { cwd: shared }), []);
 });
 
 test("a damaged shared image misses and a fresh transform repairs it", (t) => {
