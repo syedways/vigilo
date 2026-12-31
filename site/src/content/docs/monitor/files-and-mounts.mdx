@@ -76,6 +76,7 @@ systemd.services.vigilo-collect-nas.serviceConfig.SupplementaryGroups = [
 ];
 ```
 
-Rebuild the source and start `vigilo-collect-nas.service`. In **Sources**,
-compare the new results for `nas-storage` and `nas-snapshot`. A read-only
-bind mount or additional service sandbox can change what the collector sees.
+Rebuild the source and start `vigilo-collect-nas.service`. In **Reporting**,
+open **Source reports** and compare `nas-storage` with `nas-snapshot`. A
+read-only bind mount or additional service sandbox can change what the
+collector sees.

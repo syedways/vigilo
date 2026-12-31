@@ -2,20 +2,9 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { h, Fragment, render, type ComponentChildren } from "preact";
-import { localTime, relativeTime } from "./time";
+import { localTime, relativeTime } from "./renderer";
 
 export { render };
-
-import { agentIcon, sourceIcon } from "./icons";
-export { agentIcon, sourceIcon };
-
-export function Icon({ path }: { path: string }) {
-  return (
-    <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-      <path d={path} />
-    </svg>
-  );
-}
 
 export function Stamp({ ms }: { ms: number | null }) {
   if (ms === null) return "—";
@@ -28,31 +17,28 @@ export function Stamp({ ms }: { ms: number | null }) {
 
 export function Table<T>({
   columns,
-  labelledBy,
   rows,
   id,
   expanded,
   attention,
   row,
   refresh,
-  focus,
 }: {
   columns: string[];
-  labelledBy?: string;
   rows: T[];
   id: string;
   expanded: Set<string>;
   attention: (item: T) => boolean;
   row: (item: T, hidden: boolean) => ComponentChildren;
   refresh: () => void;
-  focus?: string;
 }) {
   const open = expanded.has(id);
   const extra = rows.slice(10).filter(attention).length;
+  const more = "Show " + (rows.length - 10) + " more";
   return (
     <>
-      <div class="table-scroll" data-focus={focus} tabIndex={focus ? 0 : undefined}>
-        <table class="records" aria-labelledby={labelledBy}>
+      <div class="table-scroll">
+        <table class="records">
           <thead>
             <tr>
               {columns.map((column) => (
@@ -80,11 +66,7 @@ export function Table<T>({
             } else expanded.add(id);
             refresh();
           }}>
-          {open
-            ? "Show less"
-            : extra
-              ? `Show more (${extra} ${extra === 1 ? "needs" : "need"} attention)`
-              : "Show more"}
+          {open ? "Show less" : extra ? `${more} (${extra} ${extra === 1 ? "needs" : "need"} attention)` : more}
         </button>
       )}
     </>

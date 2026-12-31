@@ -2,6 +2,7 @@ import "go:context"
 import "go:fmt"
 import "go:net/http"
 import "go:os"
+import "go:slices"
 import "go:strings"
 import "go:time"
 
@@ -31,6 +32,7 @@ struct ExpectedCheck {
   collector: Option<string>,
   id: string,
   latest: Option<agent.Report>,
+  received_at_ms: Option<int64>,
   processed_at_ms: int64,
   last_success_at_ms: Option<int64>,
   report_due_at_ms: Option<int64>,
@@ -184,6 +186,7 @@ impl Sources {
           id: name,
           collector: kind,
           latest: state.latest,
+          received_at_ms: state.received_at_ms,
           processed_at_ms: state.processed_at_ms,
           last_success_at_ms: state.last_success_at_ms,
           report_due_at_ms: freshness.report_due_at_ms,
@@ -282,18 +285,43 @@ fn job_duration(report: agent.Report) -> Option<string> {
 
 const SOURCES_CONTENT = "{{define \"content\"}}
 <div data-vigilo-sources>
+{{$small := le (len .Sources) 4}}
+{{if not $small}}<div class='source-head' aria-hidden='true'><span>Source</span><span>Checks</span><span>Needs attention</span><span>Last delivery across checks</span></div>{{end}}
 {{range .Sources}}
 <section data-source='{{.Id}}'>
-<h2 data-owner='source:{{.Id}}'>{{.Id}}</h2>
 {{if .Checks}}
-<p>Last delivery {{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</p>
+<details{{if $small}} open{{end}}>
+<summary data-focus='group:{{.Id}}'>
+  <h2 id='reports-for-{{.Id}}' data-owner='source:{{.Id}}'>{{.Id}}</h2>
+  <span class='source-count'>{{len .Checks}}<span class='source-context'> check{{if ne (len .Checks) 1}}s{{end}}</span></span>
+  <span class='warnings'>
+    {{- if .Failures}}<span data-tone='bad'>{{.Failures}} failure{{if ne .Failures 1}}s{{end}}</span>{{end}}
+    {{- if .Missing}}<span data-tone='warn'>{{.Missing}} missing report{{if ne .Missing 1}}s{{end}}</span>{{end}}
+    {{- if .Stale}}<span data-tone='warn'>{{.Stale}} success{{if ne .Stale 1}}es{{end}} overdue</span>{{end -}}
+  </span>
+  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last delivery across checks · </span>{{if .Received}}{{template \"stamp\" .Received}}{{else}}Never seen{{end}}</span>
+</summary>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
-<table>
-<thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
+<table aria-labelledby='reports-for-{{.Id}}'>
+<thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Received</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
-<tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed}}'{{end}}><th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a><span> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</span>{{if .Missing}}<div data-tone='warn'>Missing report</div>{{end}}{{if .Stale}}<div data-tone='warn'>Success overdue</div>{{end}}</th><td>{{.Outcome}}</td><td>{{.Run}}</td><td>{{.Evidence}}</td><td>{{template \"stamp\" .Observed}}</td><td>{{template \"stamp\" .Success}}</td><td>{{template \"stamp\" .ReportDue}}</td><td>{{template \"stamp\" .SuccessDue}}</td></tr>
+<tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed}}'{{end}}>
+  <th scope='row'><a href='/checks?check={{.Id}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
+    {{- if or .Missing .Stale}}<div class='warnings'>
+      {{- if .Missing}}<span data-tone='warn'>Missing report</span>{{end}}
+      {{- if .Stale}}<span data-tone='warn'>Success overdue</span>{{end -}}
+    </div>{{end -}}
+  </th>
+  <td>{{.Outcome}}</td><td>{{.Run}}</td><td>{{.Evidence}}</td>
+  <td>{{if .Observed}}{{template \"stamp\" .Observed}}{{else}}None{{end}}</td>
+  <td>{{if .Received}}{{template \"stamp\" .Received}}{{else}}None{{end}}</td>
+  <td>{{if .Success}}{{template \"stamp\" .Success}}{{else}}None{{end}}</td>
+  <td>{{if .ReportDue}}{{template \"stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
+  <td>{{if .SuccessDue}}{{template \"stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
+</tr>
 {{end}}</tbody></table></div>
-{{else}}<p>No expected checks.</p>{{end}}
+</details>
+{{else}}<h2 data-owner='source:{{.Id}}'>{{.Id}}</h2><p>No expected checks.</p>{{end}}
 </section>
 {{else}}<p>No sources configured.</p>{{end}}
 </div>
@@ -308,6 +336,9 @@ pub struct SourceRow {
   pub id: string,
   pub received: string,
   pub checks: Slice<JobRow>,
+  pub failures: int,
+  pub missing: int,
+  pub stale: int,
 }
 
 pub struct JobRow {
@@ -317,6 +348,7 @@ pub struct JobRow {
   pub outcome: string,
   pub evidence: string,
   pub observed: string,
+  pub received: string,
   pub success: string,
   pub report_due: string,
   pub success_due: string,
@@ -329,6 +361,7 @@ fn job_row(check: ExpectedCheck) -> JobRow {
     id: check.id,
     collector: check.collector.unwrap_or(""),
     outcome: "No current result",
+    received: check.received_at_ms.map_or("", format_utc_timestamp),
     success: check.last_success_at_ms.map_or("", format_utc_timestamp),
     report_due: check.report_due_at_ms.map_or("", format_utc_timestamp),
     success_due: check.success_due_at_ms.map_or("", format_utc_timestamp),
@@ -367,6 +400,41 @@ fn job_row(check: ExpectedCheck) -> JobRow {
   row
 }
 
+fn failed_job(row: JobRow) -> bool {
+  row.outcome == "failure" || row.outcome == "unhealthy" ||
+  row.outcome == "unavailable"
+}
+
+fn report_priority(failing: bool, overdue: bool) -> int {
+  if failing { return 0 }
+  if overdue { return 1 }
+  2
+}
+
+fn source_row(source: SourceInfo) -> SourceRow {
+  let mut checks = source.checks.map(job_row)
+  let rank = |check: JobRow| {
+    report_priority(failed_job(check), check.missing || check.stale)
+  }
+  slices.SortStableFunc(checks, |a, b| rank(a) - rank(b))
+  let mut row = SourceRow {
+    id: source.id,
+    received: source.last_report_at_ms.map_or("", format_utc_timestamp),
+    checks,
+    ..,
+  }
+  for check in row.checks {
+    if failed_job(check) { row.failures += 1 }
+    if check.missing { row.missing += 1 }
+    if check.stale { row.stale += 1 }
+  }
+  row
+}
+
+fn source_rank(source: SourceRow) -> int {
+  report_priority(source.failures > 0, source.missing > 0 || source.stale > 0)
+}
+
 fn serve_sources(
   handler: Handler,
   response: http.ResponseWriter,
@@ -376,14 +444,11 @@ fn serve_sources(
     http.Error(response, "reports unavailable", http.StatusServiceUnavailable)
     return
   }
-  let sources = list.sources.map(|source| SourceRow {
-    id: source.id,
-    received: source.last_report_at_ms.map_or("", format_utc_timestamp),
-    checks: source.checks.map(job_row),
-  })
+  let mut sources = list.sources.map(source_row)
+  slices.SortStableFunc(sources, |a, b| source_rank(a) - source_rank(b))
   render_page(
     handler.sources_page,
     response,
-    SourcesPage { title: "Sources", sources },
+    SourcesPage { title: "Source reports", sources },
   )
 }

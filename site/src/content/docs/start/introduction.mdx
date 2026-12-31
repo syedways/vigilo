@@ -21,12 +21,14 @@ sending traffic off your machine. To keep the history for a site you run,
 | Question | Check | Where to look |
 | --- | --- | --- |
 | Can the server reach my site or open a port? | [HTTP or TCP probe](/monitor/http-tcp/) | **Checks** |
-| Has a machine checked in recently? | [Agent heartbeat](/monitor/machines/) | **Agents** |
-| Is a service running? | [systemd unit](/monitor/systemd/) | **Sources** |
-| Is a snapshot fresh or a disk mounted? | [File or mount](/monitor/files-and-mounts/) | **Sources** |
-| Did the backup finish on time? | [Scheduled job](/monitor/jobs/) | **Sources** |
-| Does a custom test pass? | [Script](/monitor/scripts/) | **Sources** |
+| Has a machine checked in recently? | [Agent heartbeat](/monitor/machines/) | **Agent check-ins** |
+| Is a service running? | [systemd unit](/monitor/systemd/) | **Source reports** |
+| Is a snapshot fresh or a disk mounted? | [File or mount](/monitor/files-and-mounts/) | **Source reports** |
+| Did the backup finish on time? | [Scheduled job](/monitor/jobs/) | **Source reports** |
+| Does a custom test pass? | [Script](/monitor/scripts/) | **Source reports** |
 | Is a guest running and serving requests? | [MicroVM runner and service probes](/monitor/microvms/) | **Checks** |
+
+Open **Reporting** for **Agent check-ins** and **Source reports**.
 
 If you need to know about failures while the dashboard is closed,
 [send a test notification](/notify/first-notification/). To use the same

@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { DataTable, limitList, rowToggle } from "./controls";
+import { arrange, DataTable, limitList, rowToggle } from "./controls";
 import { inspectedRows, rememberSelection } from "./selection";
 import { checkIcons } from "./icons";
 import { RESULT_WINDOWS } from "./history";
@@ -70,20 +70,6 @@ function resultSummary(visible: number, total: number) {
 }
 
 const headingId = (id: string) => "checks-" + encodeURIComponent(id);
-
-// reattaching even the same link between pointerdown and pointerup cancels
-// native clicks. leave surviving siblings connected when other rows move.
-function arrange(parent: Element, children: Element[]) {
-  const previous = Array.from(parent.children);
-  const keep = new Set(children);
-  for (const child of previous) if (!keep.has(child)) child.remove();
-  let next = parent.firstElementChild;
-  for (const [index, child] of children.entries()) {
-    // earlier insertions can temporarily shift a row that keeps its index.
-    if (child === next || child === previous[index]) next = child.nextElementSibling;
-    else parent.insertBefore(child, next);
-  }
-}
 
 export function groupRenderer(
   state: Inventory,

@@ -84,8 +84,15 @@ ASCII order, even before first contact. An unconfigured list is empty.
 To poll only agent heartbeats, [list agents](api.ref:api:listAgents).
 Vigilo reads the last contact times, then evaluates every `online` flag at
 the same instant, returned as `captured_at_ms`.
-For one machine, [get the agent](api.ref:api:getAgent) and compare
-`last_contact_ms` with the last report from its source.
+For one machine, [get the agent](api.ref:api:getAgent). Compare
+`last_contact_ms` with the agent's `offline_after_ms` window. Use the
+server's `online` flag at the boundary because Vigilo compares times
+before truncating them to milliseconds. The window is independent of
+any alert policy's `silent_after_ms`.
+
+A heartbeat updates machine contact. A [source](api.ref:api:getSource)
+reports results under a separate registration. Either can exist alone,
+and matching names do not establish a relationship.
 
 ## Elapsed availability
 
@@ -136,9 +143,12 @@ If `incidents` is empty, omit `state` to include recovered incidents.
    Compare its thresholds and dependencies with the consecutive counts
    and suppression details in [incident state](api.ref:api:getCheckIncident).
 2. For a reported check such as `backup`, [inspect its source](api.ref:api:getSource).
-   Use `observed_at_ms` to see when the check ran. **Last delivery**
-   (`last_report_at_ms`) covers the whole source, so a recent delivery
-   could belong to a different check. Compare the deadlines with the configured
+   Use `latest.observed_at_ms` to see when the check ran and `received_at_ms`
+   to see when the server last received a new run for that check. A delayed
+   report can advance the receipt time without replacing the current result.
+   Retrying the same run leaves the receipt time unchanged.
+   The source's `last_report_at_ms` is the latest receipt across all its
+   configured checks. Compare the deadlines with the configured
    `report_within_ms` and `success_within_ms` windows. If the server clock
    moves backwards, deadline evaluation uses the later of the current
    time and the last committed `processed_at_ms` for this registration.
@@ -413,9 +423,9 @@ timestamps, missing evidence or a gap at least as long as the reporting
 deadline makes the rate unavailable.
 
 For current readings, check `observed_at_ms` and `stale`. The resource
-list selects the same latest observation as **Sources**, where a failure
+list selects the same latest observation as **Source reports**, where a failure
 wins a tie. If the server clock moves backward and that observation is
-later than `captured_at_ms`, **Sources** still shows it. The resource list
+later than `captured_at_ms`, **Source reports** still shows it. The resource list
 returns a null timestamp and no measurements until the clock catches up.
 
 Once the server records a missed reporting deadline, moving the clock

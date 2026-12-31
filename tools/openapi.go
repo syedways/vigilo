@@ -437,7 +437,7 @@ func describeMeasurements(identity object) {
 }
 
 func document() object {
-	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "processed_at_ms": 1700000000000, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
+	source := object{"id": "storage", "last_report_at_ms": nil, "checks": []object{{"id": "backup", "collector": nil, "latest": nil, "received_at_ms": nil, "processed_at_ms": 1700000000000, "last_success_at_ms": nil, "report_due_at_ms": 1700028800000, "success_due_at_ms": nil, "missing": false, "stale": false}}}
 	availability := object{"captured_at_ms": 1700000100000, "windows": []object{
 		{"days": 1, "up_ms": 0, "down_ms": 0, "unknown_ms": 86400000, "uptime_percent": nil},
 		{"days": 7, "up_ms": 0, "down_ms": 0, "unknown_ms": 604800000, "uptime_percent": nil},
@@ -445,7 +445,7 @@ func document() object {
 	}}
 	actionCounts := storage.IncidentActionSummary{Sent: 1}
 	actionSummary := object{"incident_id": 1, "counts": actionCounts}
-	agentExample := object{"name": "web", "last_contact_ms": nil, "online": false}
+	agentExample := object{"name": "web", "last_contact_ms": nil, "offline_after_ms": server.DefaultOfflineAfter.Milliseconds(), "online": false}
 	check := object{"id": "api", "name": "api", "kind": "http", "group": nil, "link": nil, "stale": false, "latest": nil}
 	sample := object{"id": 42, "source": agent.ServerSource, "checked_at_ms": 1700000090000, "duration_ms": 7, "outcome": "up", "result": nil, "reason": nil, "status_code": 200, "tls_expires_at_ms": nil, "detail": nil}
 	serverInfo := object{"started_at_ms": 1700000000122, "uptime_ms": 90001, "startup_grace_ms": 0, "in_startup_grace": false}
@@ -542,10 +542,10 @@ func document() object {
 			"Review the latest results and deadlines for each expected check. Agent heartbeats update the agent's online status. They don't count as source reports or extend check deadlines.",
 			"Last delivery, expected checks, and reporting deadlines.", server.SourceInfo{}, source},
 		server.ReadAgents: {"listAgents", "Agents", "List agents",
-			"See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't reported yet. If no agents are registered, the list is empty.",
+			"See which agents are online and when each one last checked in. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't sent a heartbeat yet. If no agents are registered, the list is empty.",
 			"Registered agents and their last contact times.", server.AgentList{}, object{"captured_at_ms": 1700000090123, "agents": []object{agentExample}}},
 		server.ReadAgent: {"getAgent", "Agents", "Get an agent",
-			fmt.Sprintf("See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
+			fmt.Sprintf("See when an agent last checked in and whether Vigilo considers it online. An agent stays online through its configured offline threshold (%g seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never sent a heartbeat, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.", server.DefaultOfflineAfter.Seconds()),
 			"Last contact and online status.", server.AgentInfo{}, agentExample},
 	}
 	errorBody := schema(reflect.TypeFor[server.ErrorBody]())
@@ -875,8 +875,9 @@ func document() object {
 	constrain("SilenceInfo", "active", object{"description": "Whether the silence is currently in effect."})
 	constrain("SilenceInfo", "expired", object{"description": "Whether the silence end time has passed."})
 	constrain("SilenceList", "silences", object{"description": "All configured maintenance silences in ascending ID order."})
-	constrain("AgentInfo", "last_contact_ms", object{"description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report."})
-	constrain("AgentInfo", "online", object{"description": fmt.Sprintf("Vigilo marks the agent online if it last reported within its configured offline threshold (default %g seconds), inclusive. It uses the full timestamp before rounding to milliseconds.", server.DefaultOfflineAfter.Seconds())})
+	constrain("AgentInfo", "last_contact_ms", object{"description": "Time of the last recorded heartbeat in Unix milliseconds, or `null` before the first heartbeat."})
+	constrain("AgentInfo", "offline_after_ms", object{"description": "Time a heartbeat keeps this agent online, in whole milliseconds. An alert policy can set a separate silence threshold.", "minimum": 1000})
+	constrain("AgentInfo", "online", object{"description": fmt.Sprintf("Vigilo marks the agent online if it last checked in within its configured offline threshold (default %g seconds), inclusive. It uses the full timestamp before rounding to milliseconds.", server.DefaultOfflineAfter.Seconds())})
 	constrain("CheckList", "checks", object{"description": "All configured checks in ascending ID order, including pending checks."})
 	constrain("AgentList", "captured_at_ms", object{"description": "Unix timestamp in milliseconds when Vigilo evaluated all agents' online status after reading their last contact times."})
 	constrain("AgentList", "agents", object{"description": "All registered agents in ascending name order, including those never seen."})
@@ -923,11 +924,12 @@ func document() object {
 	constrain("SourceList", "sources", object{"description": "All registered sources in ascending ID order."})
 	constrain("SourceInfo", "id", identity)
 	constrain("SourceInfo", "id", object{"description": "Registered source ID."})
-	constrain("SourceInfo", "last_report_at_ms", object{"description": "Last delivery time in Unix milliseconds, or `null` before the first delivery. Vigilo records when the server receives a new run for a configured check."})
+	constrain("SourceInfo", "last_report_at_ms", object{"description": "Latest receipt time across the checks currently assigned to this source, in Unix milliseconds. This is `null` if none has received a report."})
 	constrain("SourceInfo", "checks", object{"description": "Expected checks in ascending ID order."})
 	constrain("ExpectedCheck", "id", identity)
 	constrain("ExpectedCheck", "id", object{"description": "Configured check ID."})
 	constrain("ExpectedCheck", "latest", object{"description": "Latest accepted result by observation time. Older deliveries and observations superseded by a deadline remain in history."})
+	constrain("ExpectedCheck", "received_at_ms", object{"description": "Latest time the server received a new run for this check, in Unix milliseconds, or `null` before the first delivery. An older observation can arrive later than the current result. Duplicate retries do not advance this time."})
 	constrain("ExpectedCheck", "processed_at_ms", object{"description": "Earliest time the server can use to evaluate deadlines, in Unix milliseconds. Re-enabling a local check restarts this clock and preserves the history cutoff."})
 	constrain("ExpectedCheck", "last_success_at_ms", object{"description": "Latest accepted success in Unix milliseconds, or `null` if none."})
 	constrain("ExpectedCheck", "report_due_at_ms", object{"description": "Deadline for a new report in Unix milliseconds, or `null` if disabled."})

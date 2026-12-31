@@ -98,7 +98,7 @@ describe("Monitoring responses", () => {
       [[], true], [["-", "0", "_", "a", "aa", "z"], true], [["a", "a"], false], [["z", "a"], false],
     ] as const) {
       const checks = ids.map(id => ({ id, name: "DB", kind: "tcp", group: null, link: null, stale: false, latest: null }));
-      const agents = ids.map(name => ({ name, online: false, last_contact_ms: null }));
+      const agents = ids.map(name => ({ name, online: false, offline_after_ms: 90_000, last_contact_ms: null }));
       expect(isStatus({ ...status, checks })).toBe(valid);
       expect(isStatus({ ...status, agents })).toBe(valid);
     }
@@ -126,8 +126,9 @@ describe("Monitoring responses", () => {
     for (const [last_contact_ms, online, valid] of [
       [2001, true, false], [2001, false, true], [2000, true, true], [2000, false, true],
       [1999, true, true], [1999, false, false], [1001, false, false], [1000, false, true], [1000, true, true],
+      [999, true, true], [998, true, false], [998, false, true],
     ] as const) {
-      const list = { captured_at_ms: 2000, agents: [{ name: "host", last_contact_ms, online }] };
+      const list = { captured_at_ms: 2000, agents: [{ name: "host", last_contact_ms, online, offline_after_ms: 1000 }] };
       expect(isAgentList(list)).toBe(valid);
       expect(isStatus({ ...list, server, checks: [] })).toBe(valid);
     }
@@ -342,15 +343,18 @@ describe("Monitoring responses", () => {
   });
 
   it("rejects invalid identifiers, missing fields, cursors and inconsistent agent data", () => {
-    const unseen = { name: "host", online: false, last_contact_ms: null };
+    const unseen = { name: "host", online: false, offline_after_ms: 90_000, last_contact_ms: null };
     expect(isStatus({ ...snapshot, agents: [{ ...unseen, name: "a".repeat(1013) }] })).toBe(true);
     expect(isStatus({ ...snapshot, agents: [{ ...unseen, name: "a".repeat(1014) }] })).toBe(false);
     expect(isStatus({ ...snapshot, agents: [{ ...unseen, online: true }] })).toBe(false);
+    for (const offline_after_ms of [undefined, 999, 1000.5, maxDuration + 1]) {
+      expect(isStatus({ ...snapshot, agents: [{ ...unseen, offline_after_ms }] })).toBe(false);
+    }
     for (const id of ["", "Bad", "../api", "\ud800"]) {
       const check = { ...tcp, id };
       expect(isStatus({ ...snapshot, checks: [check] })).toBe(false);
       expect(isDetail(check)).toBe(false);
-      expect(isStatus({ ...snapshot, agents: [{ name: id, last_contact_ms: null, online: false }] })).toBe(false);
+      expect(isStatus({ ...snapshot, agents: [{ name: id, offline_after_ms: 90_000, last_contact_ms: null, online: false }] })).toBe(false);
     }
     for (const next_cursor of ["", "\ud800"]) {
       expect(historyFor("db")({ samples: [{ ...sample, id: 1 }], next_cursor, retained_since_ms: 0 })).toBe(false);
@@ -364,7 +368,7 @@ describe("Monitoring responses", () => {
       expect(isDetail(incomplete), key).toBe(false);
       expect(isStatus({ ...snapshot, checks: [incomplete] }), key).toBe(false);
     }
-    expect(isStatus({ ...snapshot, agents: [{ name: "nuc", last_contact_ms: null, online: "true" }] })).toBe(false);
+    expect(isStatus({ ...snapshot, agents: [{ name: "nuc", offline_after_ms: 90_000, last_contact_ms: null, online: "true" }] })).toBe(false);
   });
 });
 

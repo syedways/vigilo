@@ -9,12 +9,16 @@ import "storage"
 
 const DOCS_URL = "https://vigilo.syed.page"
 
-const PAGE = "<!doctype html>
+const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
+{{- $agents := eq .Title \"Agent check-ins\" -}}
+{{- $reporting := or $sources $agents -}}
+{{- $heading := .Title -}}{{if $reporting}}{{$heading = \"Reporting\"}}{{end -}}
+<!doctype html>
 <html lang='en'>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
 <title>{{.Title}} (Vigilo)</title>
-<meta name='description' content='Vigilo {{.Title}}. {{if eq .Title \"Overview\"}}Monitor server health, open incidents, checks and reporting agents.{{else if eq .Title \"Checks\"}}Inspect network probes, reported checks, response times and recent results.{{else if eq .Title \"Incidents\"}}Follow failures, recoveries and incident actions.{{else if eq .Title \"Sources\"}}Review reported checks, delivery deadlines and diagnostic evidence.{{else if eq .Title \"Resources\"}}Inspect CPU, memory and storage usage over time.{{else}}See when reporting agents were last in contact.{{end}}'>
+<meta name='description' content='Vigilo {{.Title}}. {{if eq .Title \"Overview\"}}Monitor server health, open incidents, checks and agent check-ins.{{else if eq .Title \"Checks\"}}Inspect network probes, reported checks, response times and recent results.{{else if eq .Title \"Incidents\"}}Follow failures, recoveries and incident actions.{{else if $sources}}Review reported checks, delivery deadlines and diagnostic evidence.{{else if eq .Title \"Resources\"}}Inspect CPU, memory and storage usage over time.{{else}}See when each agent last checked in and when it goes offline.{{end}}'>
 <link rel='icon' type='image/svg+xml' href='/assets/fav.svg'>
 <script>
   try {
@@ -35,7 +39,7 @@ const PAGE = "<!doctype html>
 {{if eq .Title \"Checks\"}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
 {{if or (eq .Title \"Overview\") (eq .Title \"Incidents\")}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
 {{if or (eq .Title \"Overview\") (eq .Title \"Checks\")}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
-{{if or (eq .Title \"Agents\") (eq .Title \"Sources\")}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
+{{if $reporting}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Resources\"}}<link rel='stylesheet' href='/assets/resources.css?v=__ASSET_VERSION__'>{{end}}
 <script type='module' src='/assets/__SCRIPT__.js?v=__ASSET_VERSION__'></script>
@@ -49,8 +53,7 @@ const PAGE = "<!doctype html>
         <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
         <a href='/resources'{{if eq .Title \"Resources\"}} aria-current='page'{{end}}>Resources</a>
         <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
-        <a href='/sources'{{if eq .Title \"Sources\"}} aria-current='page'{{end}}>Sources</a>
-        <a href='/agents'{{if eq .Title \"Agents\"}} aria-current='page'{{end}}>Agents</a>
+        <a href='/sources' data-reporting{{if $reporting}} aria-current='true'{{end}}>Reporting</a>
       </nav>
       <div class='live-bar flow' data-vigilo-live></div>
       <button type='button' class='theme' aria-label='Dark theme' hidden>
@@ -61,10 +64,14 @@ const PAGE = "<!doctype html>
       </button>
     </div>
   </div>
-  <div class='page-title wrap' data-page='{{.Title}}'>
+  <div class='page-title wrap' data-page='{{$heading}}'>
     <div class='crumb' hidden><a>{{.Title}}</a> / Details</div>
-    <h1>{{.Title}}</h1>
-    <p>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if eq .Title \"Sources\"}}Reported checks and delivery deadlines{{else if eq .Title \"Resources\"}}CPU, memory and storage usage{{else}}Reporting agents and last contact{{end}}</p>
+    <h1>{{$heading}}</h1>
+    <p>{{if eq .Title \"Overview\"}}Server overview{{else if eq .Title \"Checks\"}}Network probes and reported checks{{else if eq .Title \"Incidents\"}}Incident history and actions{{else if $sources}}Delivery and success deadlines{{else if eq .Title \"Resources\"}}CPU, memory and storage usage{{else}}Last contact with each agent{{end}}</p>
+    <nav aria-label='Reporting' class='flow'{{if not $reporting}} hidden{{end}}>
+      <a href='/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
+      <a href='/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>
+    </nav>
   </div>
 </header>
 <div class='sr-only' aria-live='polite' data-vigilo-announce></div>

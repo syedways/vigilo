@@ -60,11 +60,11 @@ export function rememberSelection(root: Element) {
       const match = unique(matches);
       if (!match) return;
       // The live table may hide a server field or shorten a timestamp.
-      if (
-        !match.checkVisibility() ||
-        (date && !match.dataset.relative && match.textContent !== text && match.title === text)
-      )
+      if (!match.checkVisibility() || (date && match.textContent !== text && match.title === text))
         expandRow(item.querySelector(".row-toggle"));
+      // A refresh may have changed just the age of the same selected instant.
+      // The live clock will catch up after the user clears the range.
+      if (date && match.dataset.relative && match.textContent !== text) match.firstChild!.nodeValue = text;
       return match.textContent === text ? match : undefined;
     }
     if (resolve() !== parent) return () => undefined;

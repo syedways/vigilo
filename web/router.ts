@@ -18,8 +18,8 @@ const ROUTES: readonly Route[] = (
     ["checks", "initChecks", "Checks", "Network probes and reported checks", "inventory charts"],
     ["resources", "initResources", "Resources", "CPU, memory and storage usage", "resources"],
     ["incidents", "initIncidents", "Incidents", "Incident history and actions", "events"],
-    ["sources", "initSources", "Sources", "Reported checks and delivery deadlines", "reports"],
-    ["agents", "initAgents", "Agents", "Reporting agents and last contact", "reports"],
+    ["sources", "initSources", "Source reports", "Delivery and success deadlines", "reports"],
+    ["agents", "initAgents", "Agent check-ins", "Last contact with each agent", "reports"],
   ] as const
 ).map(([page, init, title, subtitle, styles]) => ({
   path: page === "overview" ? "/" : "/" + page,
@@ -229,20 +229,22 @@ function createMain(doc: Document, page: PageId, url: URL, monitorAllowed?: bool
 }
 
 function updateChrome(doc: Document, route: Route) {
-  const base = doc.defaultView?.location.href ?? "http://localhost/";
+  const reporting = route.page === "sources" || route.page === "agents";
   for (const link of doc.querySelectorAll<HTMLAnchorElement>("header nav a[href]")) {
-    if (new URL(link.href, base).pathname === route.path) link.setAttribute("aria-current", "page");
+    if (link.hasAttribute("data-reporting") && reporting) link.setAttribute("aria-current", "true");
+    else if (link.pathname === route.path) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (band) {
-    band.dataset.page = route.title;
+    band.dataset.page = reporting ? "Reporting" : route.title;
+    band.querySelector("nav")?.toggleAttribute("hidden", !reporting);
     band.removeAttribute("data-long");
     const h1 = band.querySelector("h1");
     const sub = band.querySelector("p");
     const crumb = band.querySelector<HTMLElement>(".crumb");
     const crumbLink = crumb?.querySelector("a");
-    if (h1) h1.textContent = route.title;
+    if (h1) h1.textContent = band.dataset.page;
     if (sub) sub.textContent = route.subtitle;
     if (crumb) crumb.hidden = true;
     if (crumbLink) {

@@ -386,7 +386,7 @@ describe("Embedded dashboard assets", () => {
 
       const status = await api("/status?view=summary", isStatus);
       expect(status.checks.map(check => check.id)).toEqual(["downcheck"]);
-      expect(status.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
+      expect(status.agents).toEqual([{ name: "nuc", offline_after_ms: 90_000, last_contact_ms: null, online: false }]);
       expect((await api("/agents", isAgentList)).agents).toEqual(status.agents);
       const detail = await api("/checks/downcheck", isDetail);
       expect(detail).toMatchObject({ id: "downcheck", kind: "http", interval_ms: 3_600_000 });

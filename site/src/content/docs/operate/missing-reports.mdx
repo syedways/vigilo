@@ -12,8 +12,9 @@ throughout. Avoid starting the backup again until you know what happened.
 
 ## Check the deadlines
 
-In **Sources**, choose **All** and search for `nas`. On the `backup`
-row, compare **Report due** and **Success due** with the current time.
+In **Reporting**, open **Source reports**. Choose **All checks** and search
+for `nas`. Expand `backup` and compare **Report due** and **Success due**
+with the current time.
 
 | What you see | What to check |
 | --- | --- |
@@ -22,9 +23,10 @@ row, compare **Report due** and **Success due** with the current time.
 | Both warnings | Restore reporting, then verify a fresh successful run. |
 | **No current result** | Check the source ID, check ID and first scheduled run. Deadlines start at registration. |
 
-**Last delivery** covers the whole source. Another check on `nas` can
-keep that time current while the backup is missing. Note **Latest run**
-and **Observed** on the backup row before opening the logs.
+A recent **Last delivery across checks** can come from another check on
+`nas`. Look at **Received** on the backup row. If it's recent but
+**Observed** is old, a queued run may have just arrived. Note **Latest run**
+and **Observed** before opening the logs.
 
 If several sources stopped advancing together, run the following on
 the Vigilo server, using its actual origin.
@@ -152,7 +154,7 @@ sudo systemd-run --wait --collect --pipe --uid="$owner" \
 ## Confirm recovery
 
 Repeat the status command. Confirm the backlog clears and **Latest run**
-matches the delivered result in **Sources**.
+matches the delivered result in **Source reports**.
 
 If delivery crossed a deadline, history can show both a `missing_report`
 and the original result, even after a server restart. These two entries

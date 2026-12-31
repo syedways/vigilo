@@ -309,7 +309,14 @@ nav a[aria-current] {
   @apply grid min-h-18.5 grid-cols-[auto_auto_1fr_2.6rem] items-center gap-x-[clamp(.8rem,1.8vw,1.5rem)] narrow:grid-cols-[auto_1fr_2.6rem] narrow:grid-rows-[minmax(3.8rem,auto)_auto] short:min-h-[3.85rem] low:min-h-[3.4rem];
 }
 .topbar nav {
-  @apply flex flex-wrap self-stretch gap-[clamp(.8rem,1.75vw,1.625rem)] narrow:col-span-full narrow:row-start-2 narrow:justify-between phone:gap-[.3rem] max-[451px]:grid max-[451px]:grid-cols-3 max-[451px]:gap-0;
+  @apply flex flex-wrap self-stretch gap-[clamp(.8rem,1.75vw,1.625rem)] narrow:col-span-full narrow:row-start-2 narrow:justify-between phone:gap-[.3rem];
+  @media (width < 451px) {
+    justify-content: center;
+    gap: 0;
+    a {
+      flex-basis: 33.33%;
+    }
+  }
 }
 .live-bar {
   @apply justify-end gap-2 text-label compact:col-span-full compact:row-start-3 compact:min-h-[3.8rem] phone:my-2 phone:grid phone:min-h-12 phone:grid-cols-[minmax(0,1fr)_auto_auto];

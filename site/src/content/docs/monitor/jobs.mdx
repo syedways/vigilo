@@ -133,7 +133,8 @@ a minute.
 
 <Render file="source-sign-in" />
 
-In **Sources**, choose **All** and look for `backup` under `nas`.
+In **Reporting**, open **Source reports**. Choose **All checks** and
+expand `backup` under `nas`.
 Registration starts both deadlines. Expect **No current result** until
 the first completion. Wait for the next scheduled run. The steps below
 don't start another backup.
@@ -272,13 +273,13 @@ fi
 exit "$drill_status"
 ```
 
-Open **Sources** and find `restore` under `nas`. **Evidence** shows the latest
+In **Source reports**, expand `restore` under `nas`. **Evidence** shows the latest
 accepted result and its duration if measured. **Last success** shows the
 completion time of the most recent restore that counted toward the success
 deadline. A later failure or skip cannot advance that time.
 
 **Checks** keeps seven days of sample history. A run can disappear from
-history before either deadline in this example. **Sources** retains the
+history before either deadline in this example. **Source reports** retains the
 latest result and last success time beyond those seven days. Keep private
 drill logs for older runs and their validation evidence.
 

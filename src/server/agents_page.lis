@@ -1,14 +1,15 @@
 import "go:html/template"
 import "go:net/http"
+import "go:slices"
 import "go:time"
 
 const AGENTS_CONTENT = "{{define \"content\"}}
 {{if .Agents}}
 <div class='table-scroll' tabindex='0'>
 <table>
-  <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th></tr></thead>
+  <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th><th scope='col'>Offline after</th></tr></thead>
   <tbody>{{range .Agents}}
-    <tr data-owner='agent:{{.Name}}'{{if .Contact}} data-version='{{.Contact}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{template \"stamp\" .Contact}}</td></tr>
+    <tr data-owner='agent:{{.Name}}'{{if .Contact}} data-version='{{.Contact}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td>{{template \"stamp\" .Contact}}</td><td>{{.OfflineAfter}}</td></tr>
   {{end}}</tbody>
 </table>
 </div>
@@ -24,6 +25,7 @@ pub struct AgentRow {
   pub name: string,
   pub status: string,
   pub contact: string,
+  pub offline_after: string,
 }
 
 fn agent_row(info: AgentInfo) -> AgentRow {
@@ -36,6 +38,7 @@ fn agent_row(info: AgentInfo) -> AgentRow {
     name: info.name,
     status,
     contact: info.last_contact_ms.map_or("", format_utc_timestamp),
+    offline_after: ((info.offline_after_ms as time.Duration) * time.Millisecond).String(),
   }
 }
 
@@ -53,6 +56,16 @@ fn serve_agents(
     )
     return
   }
-  let rows = map_agents(agents, contacts, time.Now(), agent_row)
-  render_page(page, response, AgentsPage { title: "Agents", agents: rows })
+  let mut rows = map_agents(agents, contacts, time.Now(), agent_row)
+  let rank = |row: AgentRow| match row.status {
+    "Offline" => 0,
+    "Never seen" => 1,
+    _ => 2,
+  }
+  slices.SortStableFunc(rows, |a, b| rank(a) - rank(b))
+  render_page(
+    page,
+    response,
+    AgentsPage { title: "Agent check-ins", agents: rows },
+  )
 }

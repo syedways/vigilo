@@ -121,7 +121,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       (eff === "stale" || eff === "disconnected") && lastOkMs !== undefined
         ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
         : baseBanner;
-    for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
+    for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]:not([data-exact])")) {
       // Replacing even part of a selected text node collapses the browser's range.
       if (range?.intersectsNode(node)) continue;
       const label = relativeTime(Number(node.dataset.relative), nowMs);

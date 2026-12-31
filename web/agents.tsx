@@ -1,12 +1,19 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { h } from "preact";
-import { countLabel, pageTitle } from "./shell";
-import { agentIcon, Icon, Table, Stamp, render as draw } from "./tables";
-import { rememberInventory } from "./row-focus";
-import { localizeTimes } from "./time";
-import { rowToggle, listFilters, mountPage } from "./controls";
-import { bootPage, stageMain, startLive } from "./live";
+import { Table, Stamp, render as draw } from "./tables";
+import {
+  countLabel,
+  pageTitle,
+  rowToggle,
+  listFilters,
+  mountPage,
+  rememberReports,
+  bootPage,
+  stageMain,
+  startLive,
+  localizeTimes,
+} from "./renderer";
 import type { FetchPage } from "./connection";
 import {
   type AgentFilter,
@@ -16,6 +23,7 @@ import {
   agentCounts,
   agentStatus,
   filterAgents,
+  formatUptime,
   isAgentList,
 } from "./model";
 
@@ -33,7 +41,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     doc.createElement("strong"),
   ]);
   const renderAgents = () => {
-    const { restore } = rememberInventory(agentsHost, "#agent-search");
+    const restore = rememberReports(agentsHost, "#agent-search");
     const filtered = filterAgents(agents, state.query, state.filter);
     const counts = agentCounts(agents);
     for (const [key, , count] of options) {
@@ -51,9 +59,8 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           data-version={agent.last_contact_ms && new Date(agent.last_contact_ms).toISOString()}
           hidden={hidden}
           tabIndex={-1}>
-          <th scope="row" data-label="Agent" class="identity">
-            <span class="overflow-hidden text-ellipsis">{agent.name}</span>
-            <Icon path={agentIcon} />
+          <th scope="row" data-label="Agent">
+            {agent.name}
             <button {...rowToggle(agent.name, agent.name)} />
           </th>
           <td data-label="Status">
@@ -64,14 +71,15 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
           <td data-label="Last contact">
             <Stamp ms={agent.last_contact_ms} />
           </td>
+          <td data-label="Offline after">{formatUptime(agent.offline_after_ms, true)}</td>
         </tr>
       );
     };
-    filtered.sort((a, b) => Number(a.online) - Number(b.online));
+    filtered.sort((a, b) => AGENT_STATUS[agentStatus(a)].rank - AGENT_STATUS[agentStatus(b)].rank);
     draw(
       filtered.length ? (
         <Table
-          columns={["Agent", "Status", "Last contact"]}
+          columns={["Agent", "Status", "Last contact", "Offline after"]}
           rows={filtered}
           id="agents"
           expanded={expanded}
@@ -116,7 +124,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       const list = await load("/api/v1/agents", isAgentList);
       await beforeCommit(signal);
       signal.throwIfAborted();
-      const previous = !mounted && rememberInventory(main, "#agent-search");
+      const previous = !mounted && rememberReports(main, "#agent-search");
       if (!mounted) {
         mountPage(main, toolbar, agentsHost);
         mounted = true;
@@ -124,7 +132,7 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       agents = list.agents;
       pageTitle(doc, countLabel(agents.length, "agent") + " configured");
       renderAgents();
-      if (previous) previous.restore();
+      if (previous) previous();
     },
     unauthorized() {
       agents = [];

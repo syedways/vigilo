@@ -64,8 +64,9 @@ token_file = "/run/secrets/vigilo-nas"
 ```
 
 Validate the merged file with `vigilo config check` followed by its path.
-Restart the server and check **Sources** for `nas`. Reporting deadlines
-start at registration, so prepare the source before restarting the server.
+Restart the server. In **Reporting**, open **Source reports** and look for
+`nas`. Reporting deadlines start at registration, so prepare the source
+before restarting the server.
 
 ## Install systemd units
 
@@ -160,7 +161,8 @@ sudo journalctl -u vigilo-collect-nas.service -u vigilo-deliver-nas.service
 
 Successful collection queues all observations, including failed checks,
 and triggers delivery. A separate timer retries eligible batches every
-minute by default. Open **Sources** and compare observation and receipt times.
+minute by default. In **Source reports**, expand a check and compare
+**Observed** with **Received**.
 
 ### Add Linux resource checks
 

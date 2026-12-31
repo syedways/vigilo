@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
-import { checkServer, openServerDatabase, postResults, temporaryDirectory, tokenFile, writeConfig } from "../fixtures";
+import { checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, writeConfig } from "../fixtures";
 
 const timeout = 30_000;
 const media = '[data-check-id="media-volume"]';
@@ -330,11 +330,11 @@ describe("Embedded dashboard in Chromium", () => {
     await visit(page, "/checks?by=group");
     for (const width of [320, 375, 390, 450, 451, 920, 1024, 1440]) {
       await page.setViewportSize({ width, height: 844 });
-      const rows = await page.locator("nav a").evaluateAll(links => {
+      const rows = await page.locator(".topbar nav a").evaluateAll(links => {
         const top = links.map(link => link.getBoundingClientRect().top);
         return top.map(y => top.filter(t => t === y).length);
       });
-      expect(rows).toEqual(Array(6).fill(width <= 450 ? 3 : 6));
+      expect(rows).toEqual(width <= 450 ? [3, 3, 3, 2, 2] : [5, 5, 5, 5, 5]);
       for (const [id, type] of [["api", "HTTP"], ["ssh", "TCP"]] as const) {
         const row = page.locator(`[data-check-id="${id}"]`);
         await expectLine(row.locator(".check-id"), id);
@@ -356,6 +356,89 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await backup.locator('[data-tone="warn"]').isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
+  }, timeout);
+
+  it("keeps a machine check-in separate from a late backup with both deadlines past", async ({ browser }) => {
+    await using dir = await temporaryDirectory();
+    const agent = randomBytes(32).toString("hex");
+    const source = randomBytes(32).toString("hex");
+    const others = await Promise.all(Array.from({ length: 20 }, async (_, i) => {
+      const id = "app-" + i;
+      return { id, grant: await tokenFile(dir.path, id, randomBytes(32).toString("hex")) };
+    }));
+    const config = await writeConfig(dir.path, {
+      auth: "none", storage: { path: join(dir.path, "state.db") },
+      agents: { nas: { ...await tokenFile(dir.path, "agent", agent), offline_after: "150s" } },
+      sources: {
+        ...Object.fromEntries(others.map(({ id, grant }) => [id, grant])),
+        nas: await tokenFile(dir.path, "source", source),
+      },
+      checks: {
+        ...Object.fromEntries(others.map(({ id }) => [id, {
+          kind: "reported", source: id, interval: "1h", report_within: "2h",
+        }])),
+        backup: { kind: "reported", source: "nas", interval: "1h", report_within: "2h", success_within: "24h" },
+      },
+    });
+    await checkServer(config, async address => {
+      const now = Date.now();
+      const hour = 3600_000;
+      const job = { source: "nas", check: "backup" };
+      await submit(address, source, [
+        { ...job, run_id: "previous", observed_at_ms: now - 29 * hour, outcome: "success" },
+        { ...job, run_id: "latest", observed_at_ms: now - 3 * hour, outcome: "failure" },
+      ]);
+      const heartbeat = await request(address, "/api/v1/report/heartbeat", {
+        method: "POST", body: JSON.stringify({ name: "nas" }), headers: { authorization: "Bearer " + agent },
+      });
+      expect(heartbeat.status, heartbeat.body).toBe(204);
+      await withPage(browser, address, async page => {
+        const machine = page.locator('[data-owner="agent:nas"]');
+        await selectBeforeLoad(page, "/agents?q=nas", "**/api/v1/agents", machine.locator("th"), "as");
+        expect(await page.title()).toBe("Agent check-ins (Vigilo)");
+        await expectLine(machine.locator(".pill"), "Online");
+        await expectLine(machine.locator('[data-label="Offline after"]'), "2m30s");
+        const reporting = page.getByRole("navigation", { name: "Reporting" });
+        await reporting.getByRole("link", { name: "Source reports" }).tap();
+        const summary = page.locator("main summary").first();
+        expect(await summary.locator("h2").innerText()).toBe("nas");
+        expect(await summary.locator(".warnings > span").allTextContents()).toEqual([
+          "1 failure", "1 missing report", "1 success overdue",
+        ]);
+        const row = page.locator('[data-source="nas"] [data-check-id="backup"]');
+        expect(await row.isVisible()).toBe(false);
+        await summary.tap();
+        await expectLine(row.locator(".pill"), "failure");
+        expect(await page.title()).toBe("Source reports (Vigilo)");
+        await expectLine(row.getByText("Missing report"), "Missing report");
+        await expectLine(row.getByText("Success overdue"), "Success overdue");
+        const received = row.locator('[data-label="Received"] time');
+        expect(await received.isVisible()).toBe(true);
+        expect(await received.evaluate((stamp: HTMLTimeElement) => Date.parse(stamp.dateTime))).toBeGreaterThanOrEqual(now);
+        await row.getByRole("button", { name: "Details for backup" }).tap();
+        for (const [label, hours] of [["Observed", 3], ["Last success", 29], ["Report due", 1], ["Success due", 5]] as const) {
+          const time = row.locator('[data-label="' + label + '"] time');
+          expect(await time.getAttribute("datetime")).toBe(new Date(now - hours * hour).toISOString());
+          expect(await time.innerText()).toContain("GMT");
+        }
+        // Recovery moves nas behind twenty other sources. Keep the open row in view.
+        const link = row.getByRole("link", { name: "backup" });
+        await link.focus();
+        await link.evaluate(element => element.scrollIntoView({ block: "center" }));
+        await submit(address, source, [{ ...job, run_id: "recovered", observed_at_ms: Date.now(), outcome: "success" }]);
+        await page.getByRole("button", { name: "Refresh" }).dispatchEvent("click");
+        await row.getByText("success", { exact: true }).waitFor();
+        expect(await page.locator("main summary h2").last().innerText()).toBe("nas");
+        expect(await link.evaluate(focused)).toBe(true);
+        expect(await link.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          return box.top >= 0 && box.bottom <= window.innerHeight;
+        })).toBe(true);
+        await page.goBack();
+        await machine.waitFor();
+        expect(new URL(page.url()).search).toBe("?q=nas");
+      });
+    }, { timeout });
   }, timeout);
 
   it("distinguishes failed samples and keeps durations aligned if a history request fails", async ({ dashboard: { page } }) => {
@@ -495,7 +578,7 @@ describe("Embedded dashboard in Chromium", () => {
     expect(new URL(page.url()).searchParams.get("q")).toBe("media");
   }, timeout);
 
-  it("supports keyboard navigation through an incident, back to its list and on to Agents", async ({ dashboard: { page } }) => {
+  it("supports keyboard navigation through an incident, back to its list and on to agent check-ins", async ({ dashboard: { page } }) => {
     await visit(page, "/");
     for (const [name, state] of [["Pause", "paused"], ["Resume", "live"]] as const) {
       await page.getByRole("button", { name }).click();
@@ -514,7 +597,9 @@ describe("Embedded dashboard in Chromium", () => {
     await page.goBack();
     await incident.waitFor();
     expect(new URL(page.url()).searchParams.has("incident")).toBe(false);
-    await nav.getByRole("link", { name: "Agents" }).click();
+    await nav.getByRole("link", { name: "Reporting" }).press("Enter");
+    const reporting = page.getByRole("navigation", { name: "Reporting" });
+    await reporting.getByRole("link", { name: "Agent check-ins" }).press("Enter");
     const row = page.locator('[data-agent-name="archive"]');
     await expectLine(row.locator(".pill"), "Never seen");
     await row.getByRole("button").tap();
@@ -661,7 +746,7 @@ describe("Embedded dashboard in Chromium", () => {
     await page.locator("#incident-detail").waitFor();
     expect(await page.locator(".skeleton").count()).toBe(0);
 
-    await nav.getByRole("link", { name: "Sources", exact: true }).click();
+    await nav.getByRole("link", { name: "Reporting", exact: true }).click();
     await page.locator('main[data-vigilo-page="sources"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "reports"]);
 

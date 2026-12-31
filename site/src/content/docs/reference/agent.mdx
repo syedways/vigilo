@@ -55,10 +55,11 @@ On NixOS, set `name`, `server_url` and
 through systemd. On the server, set `tokenFile` and `offlineAfter` under
 `services.vigilo.server.agents.web-01`.
 
-Open **Agents** to see contact times in your browser’s time zone.
+In **Reporting**, open **Agent check-ins** to see **Offline after** for
+each agent. Expand a row for the exact contact time in your browser's time zone.
 
 | Status | Meaning |
 | --- | --- |
 | **Never seen** | The server hasn't received a check-in yet. |
 | **Online** | The server received a check-in within the configured window, including the boundary. |
-| **Offline** | The last check-in is older than the window (default 90 seconds). |
+| **Offline** | The last check-in is older than the window (default 90 seconds) or ahead of the server clock. |

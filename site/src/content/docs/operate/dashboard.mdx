@@ -15,11 +15,13 @@ configuration and results. It cannot change checks or run actions.
 | How long has a website been slow? | In **Checks**, select the website. Compare **Probe durations**, **Failure breakdown** and **History**. |
 | Which disk is nearly full? | In **Resources**, choose **Filesystem** and sort by **Least free space**. |
 | Did the outage trigger an alert? | Open the record in [Incidents](/operate/investigate/) and inspect the attempts. |
-| Did a job finish on time? | In **Sources**, compare **Observed**, **Last success** and the [two deadlines](/operate/missing-reports/). |
-| Is a machine still checking in? | In **Agents**, compare **Last contact** with the configured offline threshold. **Never seen** means the server has no contact on record. |
+| Is a machine still checking in? | In **Reporting**, choose **Agent check-ins**. Compare **Last contact** with **Offline after**. **Never seen** means the server has no heartbeat on record. |
+| Did the server receive a report? | In **Reporting**, choose **Source reports**. Find the check and read **Received**. |
+| Did a job succeed on time? | In **Source reports**, expand the job. Compare **Outcome**, **Observed** and **Last success** with the [two deadlines](/operate/missing-reports/). |
 
-An agent can be online while a job on that host has stopped reporting.
-A source can also report results without running an agent.
+An agent can be online while a backup on that host is overdue. A source can
+also report results without an agent. Even if both are named `nas`, their
+[registrations are independent](/concepts/server-and-agents/).
 
 ## Triage an outage
 
@@ -79,21 +81,39 @@ Choose **Clear filters** to remove the search and filters together.
 In the check list this keeps your sorting and grouping. In **Resources**
 it keeps the sort order and the selected resource.
 
-On **Agents**, select a status to filter the list. The counts beside
-each status include all agents, even when you search by name.
+## Inspect check-ins and reports
 
-In **Sources**, search by source or check ID. Matching ignores case.
-A check can appear under several filters.
+Open **Reporting** and choose **Agent check-ins** to filter machines by
+status. Offline machines come first, then machines that have never checked
+in, then online machines. The counts cover all agents, even when you search
+by name. **Agents online** on **Overview** takes you straight to this list.
+
+Choose **Source reports** to search by source or check ID. Matching ignores
+case. Sources with failures come first, followed by those with overdue
+checks. Open a source to see its checks in the same order. When four or
+fewer sources match, their checks open automatically.
+
+The filter counts cover every source, even during a search. **All checks**
+includes checks still waiting for their first report. Counts can overlap.
+A backup that failed yesterday and hasn't run since can appear under all
+three filters.
 
 - **Failures** includes a failed job, an unhealthy local target or a
-  collector that couldn’t get a result (`unavailable`).
-- **Missing reports** shows checks past **Report due**. Compare the
-  source’s **Last delivery** with the check’s **Observed** time to
-  spot late arrivals.
-- **Overdue successes** shows checks past **Success due**.
+  collector that couldn't get a result (`unavailable`).
+- **Missing reports** shows checks that reached **Report due**.
+- **Success overdue** shows checks that reached **Success due**.
 
-Select a check ID for its history. Choose **Clear filters** to see every
-source, including those without expected checks.
+**Last delivery across checks** can advance when any check on the source
+reports. **Received** is the last time the server accepted a new run for
+this check. A delayed run can arrive after a newer observation. Expand
+the row to compare exact times and read **Latest run** and **Evidence**.
+**None** means there's no recorded time. **Not set** means the check
+has no deadline of that kind.
+
+Select a check ID for its history. Long lists show ten agents or ten
+checks per source at first. Search and filters include the rest. Choose
+**Clear filters** to see every source, including those without expected
+checks.
 
 ## Read a check’s history
 

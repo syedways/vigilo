@@ -186,7 +186,9 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(sources[1]).toEqual(await read("/sources/storage"));
     expect(sources[1].checks.map((check: { latest: unknown }) => check.latest)).toEqual([overdue, upload]);
     const beforeFailure = await request(address, "/sources");
-    expect(beforeFailure.body).toContain("snapshot</a><span> Job</span><div data-tone='warn'>Missing report</div></th><td>success</td>");
+    const snapshot = beforeFailure.body.match(/<tr data-check-id='snapshot'.*?<\/tr>/s)?.[0];
+    expect(snapshot).toContain("Missing report");
+    expect(snapshot).toContain("<td>success</td>");
     const tied = { ...overdue, run_id: "disputed", outcome: "failure" };
     expect(await post(tied)).toBe(204);
     expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
@@ -200,6 +202,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(await post(late, remote)).toBe(204);
     const received = await read("/sources/remote");
     expect(received.last_report_at_ms).toBeGreaterThan(0);
+    expect(received.checks[0].received_at_ms).toBe(received.last_report_at_ms);
     expect(received.checks[0].latest).toBeNull();
     expect(isSources(await read("/sources"))).toBe(true);
     const sourcesPage = await request(address, "/sources");

@@ -402,7 +402,7 @@ it("reads monitoring data through the published contract across inserts and rest
     ] as const) {
       expect((await read(history + "?" + query, 400)).error.message).toContain(hint);
     }
-    const unseen = { name: "web", last_contact_ms: null, online: false };
+    const unseen = { name: "web", offline_after_ms: 90_000, last_contact_ms: null, online: false };
     expect(await read("/agents/web")).toEqual(unseen);
     expect((await read("/agents")).agents).toEqual([unseen]);
     expect((await request(address, "/agents", admin)).body).toContain("Never seen");
@@ -485,7 +485,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(liveSnapshot.captured_at_ms).toBeGreaterThanOrEqual(pendingSnapshot.captured_at_ms);
     expect(liveSnapshot.server.uptime_ms).toBeGreaterThanOrEqual(0);
     expect(liveSnapshot.checks[0].latest.duration_ms).toBe(52);
-    expect(liveSnapshot.agents).toEqual([{ name: "web", last_contact_ms: now - 91000, online: false }]);
+    expect(liveSnapshot.agents).toEqual([{ name: "web", offline_after_ms: 90_000, last_contact_ms: now - 91000, online: false }]);
 
     const { exitCode, stdout, stderr } = await runClient(
       [process.execPath, "site/src/examples/read-monitoring.mjs", address, clientToken.token_file], deadline,

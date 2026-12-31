@@ -315,7 +315,7 @@ describe("Checks dashboard", () => {
 
   it.each(["agent", "tcp"])("keeps %s samples bound to their original target across refreshes", async initial => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=contact");
-    const agents = ["host", "other"].map(name => ({ name, last_contact_ms: null, online: false }));
+    const agents = ["host", "other"].map(name => ({ name, offline_after_ms: 90_000, last_contact_ms: null, online: false }));
     const latest = { ...timeout(7), duration_ms: 0 };
     let kind = initial;
     let agent = "host";
@@ -368,7 +368,7 @@ describe("Checks dashboard", () => {
     let captured_at_ms = 10100;
     const live = ui.start(async path => {
       if (path === statusPath) return jsonResponse({
-        server, captured_at_ms, checks: [check], agents: [{ name: "host", last_contact_ms: last, online: last !== null }],
+        server, captured_at_ms, checks: [check], agents: [{ name: "host", offline_after_ms: 90_000, last_contact_ms: last, online: last !== null }],
       });
       if (path.endsWith("/contact")) return jsonResponse({
         ...check, ...probeSettings, availability: null, timeout_ms: 0, alert_policy: { name: "heartbeat", agent: "host", silent_after_ms: 2000 },

@@ -424,7 +424,7 @@ describe("Overview", () => {
     using ui = createDomHarness("overview");
     onTestFinished(() => setSystemTime());
     setSystemTime(now);
-    const agents = [{ name: "host", last_contact_ms: 1, online: true }];
+    const agents = [{ name: "host", offline_after_ms: 90_000, last_contact_ms: 1, online: true }];
     const live = ui.start(overview(() => ({ checks: [], agents, captured_at_ms: 10 })));
     ui.triggerPopState("/?q=backup");
     expect(ui.main.querySelector("#check-search")).toBeNull();
@@ -871,7 +871,7 @@ describe("Overview", () => {
     });
     const agents: AgentInfo[] = Array.from({ length: 6 }, (_, idx) => ({
       name: `host-${idx + 1}`,
-      last_contact_ms: idx === 5 ? null : now - idx * 30_000,
+      offline_after_ms: 90_000, last_contact_ms: idx === 5 ? null : now - idx * 30_000,
       online: idx < 3,
     }));
     const snapshot = {

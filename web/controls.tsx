@@ -52,6 +52,20 @@ export function statusFilter<T extends string>(params: URLSearchParams, options:
   return options.find((key) => key === params.get("status")) ?? "all";
 }
 
+// reattaching even the same link between pointerdown and pointerup cancels
+// native clicks. leave surviving siblings connected when other rows move.
+export function arrange(parent: Element, children: Element[]) {
+  const previous = Array.from(parent.children);
+  const keep = new Set(children);
+  for (const child of previous) if (!keep.has(child)) child.remove();
+  let next = parent.firstElementChild;
+  for (const [index, child] of children.entries()) {
+    // earlier insertions can temporarily shift a row that keeps its index.
+    if (child === next || child === previous[index]) next = child.nextElementSibling;
+    else parent.insertBefore(child, next);
+  }
+}
+
 // Keep the full snapshot available for filtering and keyboard focus on refresh.
 export function limitList(
   list: Element,

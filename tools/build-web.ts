@@ -28,8 +28,7 @@ await mkdir(targetDir, { recursive: true });
 // the development watcher checks the emitted bytes against the files on disk.
 export const builtAssets = new Map<string, string>();
 
-// the DOM views share their live runtime. Preact views use a smaller
-// tree-shaken subset of those helpers and share the renderer instead.
+// The two reporting views share live controls. Only the agent list needs Preact.
 const runtime: Bun.BunPlugin = {
   name: "shared-runtime",
   setup(build) {
@@ -40,7 +39,7 @@ const runtime: Bun.BunPlugin = {
 const renderer: Bun.BunPlugin = {
   name: "shared-renderer",
   setup(build) {
-    build.onResolve({ filter: /^preact(\/jsx-runtime)?$/ }, () => ({ path: "./renderer.js", external: true }));
+    build.onResolve({ filter: /^\.\/(dom|live|renderer)$/ }, () => ({ path: "./renderer.js", external: true }));
   },
 };
 

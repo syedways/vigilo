@@ -1,12 +1,14 @@
-import { shortTime } from "./time";
+import { relativeTime, shortTime } from "./time";
 
 // Keep the full date and UTC offset available on touch and keyboard, without
 // introducing an extra focus stop for each sample in a long history.
 export function expandRow(button: Element | null | undefined, expanded = true) {
   if (!button) return;
   button.setAttribute("aria-expanded", String(expanded));
-  for (const stamp of button.closest("tr")?.querySelectorAll<HTMLTimeElement>("time:not([data-relative])") ?? []) {
-    const text = expanded ? stamp.title : shortTime(Date.parse(stamp.dateTime));
+  for (const stamp of button.closest("tr")?.querySelectorAll<HTMLTimeElement>("time") ?? []) {
+    const ms = stamp.dataset.relative;
+    if (ms) stamp.toggleAttribute("data-exact", expanded);
+    const text = expanded ? stamp.title : ms ? relativeTime(Number(ms)) : shortTime(Date.parse(stamp.dateTime));
     if (stamp.textContent !== text) stamp.textContent = text;
   }
 }

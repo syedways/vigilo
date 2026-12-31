@@ -1,5 +1,4 @@
-export const sourceIcon = "M3 3h18v7H3zM3 14h18v7H3zM6.5 6.5h.35M6.5 17.5h.35";
-export const agentIcon =
+const agentIcon =
   "M9.5 12a2.5 2.5 0 1 1 5 0 2.5 2.5 0 1 1-5 0M6.8 7a7 7 0 0 0 0 10M17.2 7a7 7 0 0 1 0 10M4 4a11 11 0 0 0 0 16M20 4a11 11 0 0 1 0 16";
 
 export const checkIcons = {
