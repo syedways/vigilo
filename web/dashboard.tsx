@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rowToggle, sourceName } from "./controls";
+import { pill, rowToggle, sourceName } from "./controls";
 import { rememberView } from "./selection";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
@@ -31,19 +31,8 @@ import {
   prepareBindings,
   formatUptime,
   reasonLabel,
-  type Tone,
 } from "./model";
 import { type FetchPage, type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
-
-function pill(text: string, tone?: Tone) {
-  return tone ? (
-    <span class="pill" data-tone={tone}>
-      {text}
-    </span>
-  ) : (
-    text
-  );
-}
 
 function row(label: string, field: string, value: Child) {
   return (

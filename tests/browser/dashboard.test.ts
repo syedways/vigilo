@@ -1113,6 +1113,20 @@ describe("Embedded dashboard in Chromium", () => {
       };
     });
     const nav = page.getByRole("navigation");
+    // A hard load and navigation in an open tab must identify the same destination.
+    async function compareHeader(path: string) {
+      const response = await page.request.get(path);
+      expect(response.ok()).toBe(true);
+      const [initial, live] = await page.evaluate(html => {
+        const header = (doc: Document) => ({
+          heading: doc.querySelector("h1")?.textContent,
+          links: Array.from(doc.querySelectorAll("header nav:not([hidden]) a"), link =>
+            [link.textContent, link.getAttribute("href"), link.getAttribute("aria-current")]),
+        });
+        return [header(new DOMParser().parseFromString(html, "text/html")), header(document)];
+      }, await response.text());
+      expect(live, path).toEqual(initial);
+    }
     const activeStyles = () =>
       page.evaluate(() =>
         Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))
@@ -1125,6 +1139,7 @@ describe("Embedded dashboard in Chromium", () => {
     await nav.getByRole("link", { name: "Checks" }).click();
     await page.locator('main[data-vigilo-page="checks"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "charts", "inventory"]);
+    await compareHeader("/checks");
     expect(await page.locator('[data-vigilo-live]').getAttribute("data-state")).toBe("live");
 
     const incidents = nav.getByRole("link", { name: "Incidents" });
@@ -1133,6 +1148,7 @@ describe("Embedded dashboard in Chromium", () => {
     });
     await page.locator('main[data-vigilo-page="incidents"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "events"]);
+    await compareHeader("/incidents");
     expect(await page.locator("#incident-detail").count()).toBe(0);
     await page.locator(".incident-row a").first().click();
     await page.locator("#incident-detail").waitFor();
@@ -1141,6 +1157,7 @@ describe("Embedded dashboard in Chromium", () => {
     await nav.getByRole("link", { name: "Reporting", exact: true }).click();
     await page.locator('main[data-vigilo-page="sources"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "reports"]);
+    await compareHeader("/reporting/sources");
 
     await page.locator(media).getByRole("link", { name: "media-volume" }).click();
     await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
@@ -1153,7 +1170,8 @@ describe("Embedded dashboard in Chromium", () => {
 
     await nav.getByRole("link", { name: "Overview" }).click();
     await page.locator('main[data-vigilo-page="overview"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "events", "inventory", "metrics"]);
+    expect(await activeStyles()).toEqual(["app", "inventory", "metrics"]);
+    await compareHeader("/");
     await afterPaint(page);
     expect(await stopWatching.evaluate(stop => stop())).toBe(false);
   }, timeout);

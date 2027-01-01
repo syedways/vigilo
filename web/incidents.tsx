@@ -6,7 +6,7 @@ import { pageTitle } from "./shell";
 import { listReturn } from "./list-return";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
-import { DataTable, limitList, rowToggle, sourceLink, sourceName } from "./controls";
+import { DataTable, limitList, pill, rowToggle, sourceLink, sourceName } from "./controls";
 import { Fragment, h } from "./dom";
 import { bootPage, currentHref, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
@@ -28,11 +28,7 @@ import {
 } from "./incident-api";
 
 function statePill(state: Incident["state"]) {
-  return (
-    <span class="pill" data-tone={state === "firing" ? "bad" : "ok"}>
-      {label(state)}
-    </span>
-  );
+  return pill(label(state), state === "firing" ? "bad" : "ok");
 }
 
 function attemptLabel(n: Notification) {

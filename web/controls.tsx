@@ -2,7 +2,18 @@
 /** @jsx h */
 import { type Child, h } from "./dom";
 import { currentSearch } from "./live";
+import type { Tone } from "./model";
 export { rowToggle } from "./disclosure";
+
+export function pill(text: string, tone?: Tone) {
+  return tone ? (
+    <span class="pill" data-tone={tone}>
+      {text}
+    </span>
+  ) : (
+    text
+  );
+}
 
 export function setText(node: Element, text: string) {
   if (node.textContent !== text) node.textContent = text;

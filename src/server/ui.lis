@@ -46,7 +46,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 <link rel='preload' href='/assets/DMSans_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
 {{if eq .Title \"Checks\"}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
-{{if or (eq .Title \"Overview\") (eq .Title \"Incidents\")}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Incidents\"}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
 {{if or (eq .Title \"Overview\") (eq .Title \"Checks\")}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
 {{if $reporting}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}

@@ -3,7 +3,7 @@
 /** @jsxFrag Fragment */
 import { axisTime, localTime, relativeTime, time } from "./time";
 import { inspectedRows, rememberView } from "./selection";
-import { DataTable, limitList, rowToggle, sourceLink, ToggleGroup } from "./controls";
+import { DataTable, limitList, pill, rowToggle, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import type { Gauge } from "./report";
 import { gaugeMetric } from "./resource-api";
@@ -55,17 +55,13 @@ function historyTable(check: CheckInfo, samples: readonly HistorySample[], filte
   if (!samples.length) return <p>{emptyHistory}</p>;
   if (filter === "failures") samples = samples.filter((s) => s.outcome === "down");
   if (!samples.length) return <p>No failed samples in the loaded history.</p>;
-  const tones = { up: "ok", down: "bad", skipped: "warn" };
+  const tones = { up: "ok", down: "bad", skipped: "warn" } as const;
   const fields: Record<string, (sample: HistorySample, owner: string) => Child> = {
     Time({ checked_at_ms }, owner) {
       const stamp = time(checked_at_ms);
       return [stamp, <button {...rowToggle(owner, stamp.title)} />];
     },
-    Result: (s) => (
-      <span class="pill" data-tone={tones[s.outcome]}>
-        {outcomeLabel(s)}
-      </span>
-    ),
+    Result: (s) => pill(outcomeLabel(s), tones[s.outcome]),
     Reason: ({ reason }) => reasonLabel(reason) || "—",
   };
   if (check.kind === "reported") {
@@ -750,15 +746,7 @@ export function CheckDetailPanel({
         {latestReport && detailRow("Run ID", <code>{latestReport.run_id}</code>)}
         {evidence && detailRow("Evidence", evidence)}
         {latest?.status_code != null && detailRow("HTTP status", latest.status_code)}
-        {tls &&
-          detailRow(
-            "TLS expiry",
-            time(tls.expiresAtMs),
-            " ",
-            <span class="pill" data-tone={tls.tone}>
-              {tls.summary}
-            </span>,
-          )}
+        {tls && detailRow("TLS expiry", time(tls.expiresAtMs), " ", pill(tls.summary, tls.tone))}
         {detail && detailRow("Source", sourceLink(detail.source))}
       </dl>
 

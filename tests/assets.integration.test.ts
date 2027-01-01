@@ -337,7 +337,7 @@ echo 'new styles'
       const reporting = file === "agents.js" || file === "sources.js";
       expect([...modules], file).toEqual([reporting ? "./renderer.js" : "./runtime.js"]);
       const loaded = [script, styles, reporting ? renderer : runtime];
-      if (file === "app.js" || file === "incidents.js") loaded.push(events);
+      if (file === "incidents.js") loaded.push(events);
       if (file === "app.js" || file === "checks.js") loaded.push(inventory);
       if (reporting) loaded.push(reports);
       if (file === "app.js") loaded.push(metrics);
@@ -539,7 +539,7 @@ echo 'new styles'
       expect(resourcesPage.body).toContain("/assets/resources.css?v=" + jsVersion);
       expect((await request(address, "/resources", { headers: readerHeaders })).status).toBe(401);
       for (const [page, expected] of [
-        [overview, ["metrics", "inventory", "events"]], [agentsPage, ["reports"]], [checksPage, ["inventory", "charts"]],
+        [overview, ["metrics", "inventory"]], [agentsPage, ["reports"]], [checksPage, ["inventory", "charts"]],
         [resourcesPage, ["resources"]], [sourcesPage, ["reports"]], [incidentsPage, ["events"]],
       ] as const) {
         const styles = Array.from(page.body.matchAll(/href='\/assets\/(\w+)\.css\?v=([0-9a-f]+)'/g));

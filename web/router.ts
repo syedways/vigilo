@@ -14,7 +14,7 @@ interface Route {
 
 const ROUTES: readonly Route[] = (
   [
-    ["overview", "initDashboard", "Overview", "metrics inventory events"],
+    ["overview", "initDashboard", "Overview", "metrics inventory"],
     ["checks", "initChecks", "Checks", "inventory charts"],
     ["resources", "initResources", "Resources", "resources"],
     ["incidents", "initIncidents", "Incidents", "events"],
