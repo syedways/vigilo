@@ -35,7 +35,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
   </section>
 {{end}}
 <div id='resource-results' tabindex='-1'>
-{{if .ClearHref}}<p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Scope}}Scope {{.Scope}} · {{end}}{{.Shown}} of {{.Total}} resource{{if ne .Total 1}}s{{end}} · <a href='{{.ClearHref}}'>Clear filters</a></p>{{end}}
+{{if .ClearHref}}<p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Scope}}Scope {{.Scope}} · {{end}}{{.Shown}} of {{.Total}} resource{{if ne .Total 1}}s{{end}} · <a id='clear-filters' href='{{.ClearHref}}'>Clear filters</a></p>{{end}}
 {{if .Groups}}
   <div class='resource-list table-scroll' tabindex='0' data-focus='resource-list'>
     {{$grouped := or (gt (len .Groups) 1) (ne .Total .Shown)}}
@@ -56,7 +56,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
             {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}<time datetime='{{.Observed}}'>{{.DisplayTime}} UTC</time>{{end}}
           </td>
           <td>
-            {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='{{$.CheckPrefix}}{{.Id}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
+            {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='{{$.CheckPrefix}}{{.Id}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{if eq .Status \"Stale\"}}Last report · {{end}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
             {{if .Readings}}<div class='resource-measures grid gap-3'>
               {{$id := .Id}}{{range .Readings}}
                 <div data-field='{{.Metric}}' title='{{.Exact}}'>
@@ -261,11 +261,6 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     readings,
     |a, b| reading_rank(a.metric) - reading_rank(b.metric),
   )
-  let warning = if info.stale && info.warning != "" {
-    f"Last report · {info.warning}"
-  } else {
-    info.warning
-  }
   let bytes = info.scope.bytes()
   let scope = if bytes.is_empty() {
     ""
@@ -280,7 +275,7 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     guest: info.guest.unwrap_or(""),
     services: info.services,
     status,
-    warning,
+    warning: info.warning,
     observed: info.observed_at_ms.map_or("", format_utc_timestamp),
     display_time: info.observed_at_ms.map_or("", |at| {
       time.UnixMilli(at).UTC().Format("2006-01-02 15:04:05.000")
@@ -289,7 +284,11 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
   }
 }
 
-fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
+fn resource_groups(
+  list: ResourceList,
+  search: string,
+  scope: string,
+) -> Slice<ResourceGroup> {
   let mut rows = list.resources.map(resource_row)
   let priority = |row: ResourceRow| {
     if row.status == "No counters" { return 2 }
@@ -323,6 +322,22 @@ fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
       without_counters = 0
     }
   }
+  let match_text = |text: string| strings.ToLower(text).contains(search)
+  if search != "" || scope != "" {
+    let mut matches = Slice.new<ResourceGroup>()
+    for group in groups {
+      let rows = group.rows.filter(|row| {
+        if scope != "" && !strings.EqualFold(row.scope, scope) { return false }
+        match_text(row.name) || match_text(row.source) || match_text(row.id) ||
+        match_text(row.guest) ||
+        match_text(row.warning) ||
+        row.services.any(match_text)
+      })
+      if rows.is_empty() { continue }
+      matches = matches.append(ResourceGroup { rows, ..group })
+    }
+    groups = matches
+  }
   slices.SortStableFunc(
     groups,
     |a, b| priority(a.rows[0]) - priority(b.rows[0]),
@@ -335,7 +350,6 @@ fn resource_results(
   list: ResourceList,
   params: url.Values,
 ) -> ResourcePage {
-  let groups = resource_groups(list)
   let total = list.resources.length()
   let search = strings.ToLower(strings.TrimSpace(params.Get("q")))
   let scope = match params.Get("scope") {
@@ -348,31 +362,17 @@ fn resource_results(
     "temperature" => params.Get("scope"),
     _ => "",
   }
+  let groups = resource_groups(list, search, scope)
   if search == "" && scope == "" {
     return ResourcePage { groups, total, shown: total, ..page }
   }
-  let match_text = |text: string| strings.ToLower(text).contains(search)
-  let mut matches = Slice.new<ResourceGroup>()
-  let mut shown = 0
-  for group in groups {
-    let rows = group.rows.filter(|row| {
-      if scope != "" && !strings.EqualFold(row.scope, scope) { return false }
-      match_text(row.name) || match_text(row.source) || match_text(row.id) ||
-      match_text(row.guest) ||
-      match_text(row.warning) ||
-      row.services.any(match_text)
-    })
-    if rows.is_empty() { continue }
-    shown += rows.length()
-    matches = matches.append(ResourceGroup { rows, ..group })
-  }
   let cleared = view_filters(params, ["resource", "metric", "window", "sort"])
   ResourcePage {
-    groups: matches,
+    groups,
     search,
     scope,
     total,
-    shown,
+    shown: groups.fold(0, |sum, group| sum + group.rows.length()),
     clear_href: view_href("/resources", cleared),
     ..page,
   }

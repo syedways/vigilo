@@ -259,7 +259,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   let prefix = "";
   function render(filtered = false) {
     if (!sources || !host) return;
-    const { visible, restore } = rememberReports(host, "#source-search");
+    const { visible, restore } = rememberReports(!mounted && main ? main : host, "#source-search");
     const matches = reportGroups(sources, state.query, state.filter, state.source);
     const filters = new URLSearchParams({ from: "sources" });
     if (state.query) filters.set("q", state.query);
@@ -298,7 +298,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         const previous = host.querySelector('[data-source="' + id + '"]');
         const offset = previous?.querySelector(".table-scroll")?.scrollLeft;
         if (offset) scroll.set(view.scroll, offset);
-        if (!state.query && state.filter === "all") open = previous?.querySelector("details")?.open ?? open;
+        open = previous?.querySelector("details")?.open ?? open;
       }
       return view.update(group, open, visible);
     });

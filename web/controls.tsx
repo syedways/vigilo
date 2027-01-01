@@ -42,6 +42,7 @@ export function clearFilters(doc: Document, search: string, keys: string[], rest
   return (
     <button
       type="button"
+      id="clear-filters"
       onClick={() => {
         const win = doc.defaultView;
         if (!win) return;

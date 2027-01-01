@@ -305,6 +305,21 @@ describe("Live Sources", () => {
     expect(ui.main.querySelectorAll("#source-search")).toHaveLength(1);
   });
 
+  it("preserves the server disclosure opened while filtered reports load", async () => {
+    using ui = createDomHarness("sources", "http://localhost/reporting/sources?q=app");
+    const sources = Array.from({ length: 5 }, (_, i) => ({
+      id: "app-" + i, last_report_at_ms: null, checks: [{ ...quiet, id: "job-" + i }],
+    }));
+    ui.get("[data-vigilo-sources]").innerHTML = `<section data-source="app-2"><details open>
+      <summary>app-2</summary><a href="/checks?check=job-2" data-focus="report:job-2">job-2</a>
+      </details></section>`;
+    ui.get("details a").focus();
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await live.refresh();
+    expect(ui.get("details[open] a").textContent).toBe("job-2");
+    expect(document.activeElement).toBe(ui.get("details[open] a"));
+  });
+
   it("orders source summaries by urgency and preserves open investigations through polling", async () => {
     using ui = createDomHarness("sources");
     const others = Array.from({ length: 32 }, (_, i) => ({

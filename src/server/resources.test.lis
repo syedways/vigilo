@@ -77,14 +77,17 @@ fn resource_groups_surface_issues_without_counting_the_same_check_twice() {
     warning: "Unit failed",
     ..timer,
   }
-  let groups = resource_groups(
-    ResourceList { resources: [timer, other, stale], .. },
-  )
+  let list = ResourceList { resources: [timer, other, stale], .. }
+  let groups = resource_groups(list, "", "")
   let assert [first, second] = groups
   assert first.source == "b" && first.issues == 1 && first.without_counters == 1
   let assert [problem, normal] = first.rows
-  assert problem.status == "Stale" &&
-  problem.warning == "Last report · Unit failed"
+  assert problem.status == "Stale" && problem.warning == "Unit failed"
+  assert resource_groups(list, "last report", "").is_empty()
+  // Hiding the urgent row restores source order without changing totals.
+  let assert [a, b] = resource_groups(list, "c", "")
+  assert a.source == "a" && b.source == "b"
+  assert b.rows.length() == 1 && b.issues == 1 && b.total == 2
   assert normal.status == "No counters"
   assert second.source == "a" && second.issues == 0
 }

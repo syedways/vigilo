@@ -273,6 +273,19 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
   }, timeout);
 
+  it("preserves Clear filters focus when live controls replace server links", async ({ resources: { page } }) => {
+    for (const route of ["/reporting/agents", "/reporting/sources", "/resources"]) {
+      const api = "**/api/v1/" + route.split("/").at(-1);
+      await duringRead(page, api, () => page.goto(route + "?q=ar"), async () => {
+        await page.getByRole("link", { name: "Clear filters" }).focus();
+      });
+      await page.locator('[data-state="live"]').waitFor();
+      expect(await page.getByRole("button", { name: "Clear filters" }).evaluate(focused)).toBe(true);
+      await page.keyboard.press("Enter");
+      expect(new URL(page.url()).search).toBe("");
+    }
+  }, timeout);
+
   it("keeps a scoped reporting link through hydration and a trip to Checks", async ({ resources: { page } }) => {
     await page.setViewportSize({ width: 320, height: 720 });
     const query = "q=sens&source=storage&status=failures";

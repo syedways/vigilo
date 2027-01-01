@@ -7,7 +7,7 @@ import "go:time"
 
 const AGENTS_CONTENT = "{{define \"content\"}}
 <div class='table-scroll' tabindex='0'>
-{{if or .Search .Status}}<p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Status}}Status {{.Status}} · {{end}}<a href='/reporting/agents'>Clear filters</a></p>{{end}}
+{{if or .Search .Status}}<p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Status}}Status {{.Status}} · {{end}}<a id='clear-filters' href='/reporting/agents'>Clear filters</a></p>{{end}}
 {{if .Agents}}
 <table>
   <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th><th scope='col'>Offline after</th></tr></thead>
