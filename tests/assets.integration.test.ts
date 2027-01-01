@@ -1,10 +1,11 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
 import { renameSync } from "node:fs";
-import { readdir, readFile, rename, unlink, utimes } from "node:fs/promises";
+import { chmod, readdir, readFile, rename, symlink, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import { refreshDemoBinary } from "../tools/dev-build";
 import { refreshWebAssets } from "../tools/dev-web";
 import { historyFor, isAgentList, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
@@ -157,6 +158,86 @@ describe("Embedded dashboard assets", () => {
 
     await refreshWebAssets(dir.path, build);
     expect(await Bun.file(asset).text()).toBe("expected");
+  });
+
+  const nativeGo = { GOARCH: "amd64", GOFLAGS: "", GOWORK: "" };
+
+  it("reuses only the demo binary built from the current sources and embedded files", async () => {
+    await using dir = await temporaryDirectory();
+    const inputs = [
+      "src/main.lis", "src/server/status.lis", "lisette.toml", "manifest.go", "go.mod",
+      "assets/assets.go", "assets/dist/app.js", "assets/lookout/fav.svg", ".mise/mise.lock",
+    ];
+    for (const input of inputs) await Bun.write(join(dir.path, input), "original");
+    const binary = join(dir.path, "target/.lisette/bin/vigilo");
+    let builds = 0;
+    const refresh = (settings = nativeGo) => refreshDemoBinary(dir.path, settings, async () => {
+      await Bun.write(binary, String(++builds));
+      await chmod(binary, 0o700);
+    });
+    expect(await refresh()).toBe(binary);
+    await refresh();
+    expect(builds).toBe(1);
+    await refresh({ ...nativeGo, GOARCH: "arm64" });
+    await refresh();
+    expect(builds).toBe(3);
+    for (const input of inputs) {
+      const before = builds;
+      const file = join(dir.path, input);
+      await Bun.write(file, "changed");
+      await utimes(file, 0, 0);
+      await refresh();
+      expect(builds, input).toBe(before + 1);
+    }
+    const before = builds;
+    await Bun.write(binary, "foreign build");
+    await refresh();
+    await chmod(binary, 0o600);
+    await refresh();
+    await unlink(binary);
+    await refresh();
+    expect(builds).toBe(before + 3);
+    await unlink(binary);
+    await symlink(join(dir.path, "manifest.go"), binary);
+    await expect(refresh()).rejects.toThrow("regular file");
+    expect(await Bun.file(join(dir.path, "manifest.go")).text()).toBe("changed");
+  });
+
+  it("rebuilds when Go can load inputs from outside the checkout", async () => {
+    await using dir = await temporaryDirectory();
+    await Bun.write(join(dir.path, "lisette.toml"), "original");
+    const binary = join(dir.path, "target/.lisette/bin/vigilo");
+    for (const setting of [{ GOWORK: "/other/go.work" }, { GOFLAGS: "-overlay=patch.json" }]) {
+      let external = "first";
+      const refresh = () => refreshDemoBinary(dir.path, { ...nativeGo, ...setting }, async () => {
+        await Bun.write(binary, external);
+        await chmod(binary, 0o700);
+      });
+      await refresh();
+      external = "second";
+      await refresh();
+      expect(await Bun.file(binary).text()).toBe("second");
+    }
+  });
+
+  it("retries a failed demo build and an edit undone during compilation", async () => {
+    await using dir = await temporaryDirectory();
+    const source = join(dir.path, "lisette.toml");
+    const binary = join(dir.path, "target/.lisette/bin/vigilo");
+    await Bun.write(source, "original");
+    await expect(refreshDemoBinary(dir.path, nativeGo, async () => {
+      await Bun.write(binary, "partial");
+      await chmod(binary, 0o700);
+      throw new Error("build failed");
+    })).rejects.toThrow("build failed");
+    await refreshDemoBinary(dir.path, nativeGo, async () => {
+      await Bun.write(source, "transient");
+      await Bun.write(binary, "transient");
+      await Bun.write(source, "original");
+    });
+    expect(await Bun.file(binary).text()).toBe("transient");
+    await refreshDemoBinary(dir.path, nativeGo, async () => { await Bun.write(binary, "original"); });
+    expect(await Bun.file(binary).text()).toBe("original");
   });
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
