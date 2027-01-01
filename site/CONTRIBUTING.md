@@ -44,7 +44,9 @@ Edit tested examples in `site/src/examples/`. Register new files in
 `<Render file="examples/source-toml" />`. The script builds the partials
 and downloads from the same files. It replaces `site/src/content/partials/examples/`
 and `site/public/examples/` on each run. Keep hand-written files outside
-those directories.
+those directories. Astro generates the files before reading the content
+for development, builds and type checks. To regenerate them alone, run
+`node scripts/examples.mjs` from `site/`.
 
 The check command builds the site first so Nimbus lints against the current
 routes. From the repository root, run the following commands and open
@@ -57,6 +59,9 @@ mise run docs check
 mise run docs typecheck
 mise run docs:preview
 ```
+
+Local builds reuse optimized images across checkouts. To reclaim space,
+clear `vigilo/docs-images` in your user cache directory between builds.
 
 To test the read-only documentation tools, connect an MCP client to
 `http://localhost:8787/mcp/` using Streamable HTTP. Keep the trailing
