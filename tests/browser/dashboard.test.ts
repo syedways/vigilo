@@ -138,6 +138,16 @@ function afterPaint(page: Page) {
   }));
 }
 
+function activeStyles(page: Page) {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))
+      .filter(link => link.media !== "not all")
+      .map(link => /\/assets\/(\w+)\.css/.exec(link.href)?.[1])
+      .filter(Boolean)
+      .sort(),
+  );
+}
+
 async function duringRead(
   page: Page, path: string, navigate: () => Promise<unknown>, inspect: () => Promise<void>, failure?: number,
 ) {
@@ -748,6 +758,42 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await link.evaluate(inViewport)).toBe(true);
   }, timeout);
 
+  it("only activates inventory styles when returning from a cold detail during a paused, failed refresh", async ({ dashboard: { page } }) => {
+    const detail = "/checks?check=api";
+    await visit(page, detail);
+    expect(await page.locator('link[href*="inventory.css"]').count()).toBe(0);
+    const row = page.locator('[data-check-id="api"] th a').first();
+    await page.getByRole("button", { name: "Pause" }).click();
+    await duringRead(page, "**/api/v1/status?view=summary", () => page.locator(".crumb a").press("Enter"), async () => {
+      await row.waitFor();
+      expect(await activeStyles(page)).toEqual(["app", "inventory"]);
+    }, 503);
+    await page.locator("[data-vigilo-banner]").filter({ hasText: "Refresh failed" }).waitFor();
+    expect(await row.isVisible()).toBe(true);
+    expect(await activeStyles(page)).toEqual(["app", "inventory"]);
+    await page.goBack();
+    await page.locator("#check-history").waitFor();
+    expect(await activeStyles(page)).toEqual(["app", "charts"]);
+  }, timeout);
+
+  it("uses the resolved list styles when a reporting link opens a removed check", async ({ dashboard: { page } }) => {
+    await visit(page, "/reporting/sources");
+    await page.route("**/api/v1/checks/media-volume**", route => route.fulfill({ status: 404 }));
+    await page.route("**/api/v1/status?view=summary", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.checks = json.checks.filter((check: { id: string }) => check.id !== "media-volume");
+      await route.fulfill({ response, json });
+    });
+    await duringRead(page, "**/assets/inventory.css?*", () => page.locator(media + " th a").first().click(), async () => {
+      expect(await activeStyles(page)).toEqual(["app", "reports"]);
+      expect(await page.locator('main[data-vigilo-page="sources"][inert]').isVisible()).toBe(true);
+    });
+    await page.locator('main[data-vigilo-page="checks"] #check-search').waitFor();
+    expect(await activeStyles(page)).toEqual(["app", "inventory"]);
+    expect(await page.locator(media).count()).toBe(0);
+  }, timeout);
+
   it("follows server-rendered check links before hydration and recovers from a failed return", async ({ dashboard: { page } }) => {
     const list = "/checks?q=api";
     const detail = list + "&check=api";
@@ -1129,18 +1175,10 @@ describe("Embedded dashboard in Chromium", () => {
       }, await response.text());
       expect(live, path).toEqual(initial);
     }
-    const activeStyles = () =>
-      page.evaluate(() =>
-        Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))
-          .filter(link => link.media !== "not all")
-          .map(link => /\/assets\/(\w+)\.css/.exec(link.href)?.[1])
-          .filter(Boolean)
-          .sort(),
-      );
 
     await nav.getByRole("link", { name: "Checks" }).click();
     await page.locator('main[data-vigilo-page="checks"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "inventory"]);
+    expect(await activeStyles(page)).toEqual(["app", "inventory"]);
     await compareHeader("/checks");
     expect(await page.locator('[data-vigilo-live]').getAttribute("data-state")).toBe("live");
 
@@ -1149,7 +1187,7 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await page.locator('main[data-vigilo-page="checks"][aria-busy="true"]').isVisible()).toBe(true);
     });
     await page.locator('main[data-vigilo-page="incidents"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "events"]);
+    expect(await activeStyles(page)).toEqual(["app", "events"]);
     await compareHeader("/incidents");
     expect(await page.locator("#incident-detail").count()).toBe(0);
     await page.locator(".incident-row a").first().click();
@@ -1158,7 +1196,7 @@ describe("Embedded dashboard in Chromium", () => {
 
     await nav.getByRole("link", { name: "Reporting", exact: true }).click();
     await page.locator('main[data-vigilo-page="sources"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "reports"]);
+    expect(await activeStyles(page)).toEqual(["app", "reports"]);
     await compareHeader("/reporting/sources");
     await page.getByRole("link", { name: "Agent check-ins", exact: true }).click();
     await page.locator('main[data-vigilo-page="agents"]').waitFor();
@@ -1172,15 +1210,15 @@ describe("Embedded dashboard in Chromium", () => {
     await page.locator(media).getByRole("link", { name: "media-volume" }).click();
     await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
     expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
-    expect(await activeStyles()).toEqual(["app", "charts"]);
+    expect(await activeStyles(page)).toEqual(["app", "charts"]);
 
     await page.goBack();
     await page.locator('main[data-vigilo-page="sources"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "reports"]);
+    expect(await activeStyles(page)).toEqual(["app", "reports"]);
 
     await nav.getByRole("link", { name: "Overview" }).click();
     await page.locator('main[data-vigilo-page="overview"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "inventory", "metrics"]);
+    expect(await activeStyles(page)).toEqual(["app", "inventory", "metrics"]);
     await compareHeader("/");
     await afterPaint(page);
     expect(await stopWatching.evaluate(stop => stop())).toBe(false);

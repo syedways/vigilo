@@ -228,8 +228,12 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function schedule(delay: number) {
     if (!paused && !inactive()) timer = setTimeout(() => void poll(), delay);
   }
-  async function beforeCommit(signal: AbortSignal, style?: string) {
-    if (style) await prepareStyle(doc, style, signal);
+  function beforeCommit(signal: AbortSignal, style?: string) {
+    const ready = style ? prepareStyle(doc, style) : undefined;
+    if (ready || held || !stageCommitted) return commit(signal, ready);
+  }
+  async function commit(signal: AbortSignal, ready: ReturnType<typeof prepareStyle>) {
+    const activateStyle = ready && (await ready);
     // Keep polling during a long press. The next poll supersedes this one.
     if (held && !signal.aborted) {
       if (signal === inflight?.signal) {
@@ -242,7 +246,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
         finished.onabort = () => resolve();
       });
     }
-    if (stage && !stageCommitted && !signal.aborted) {
+    if (signal.aborted) return;
+    activateStyle?.();
+    if (stage && !stageCommitted) {
       stageCommitted = true;
       stage.commit(() => activate(false));
     }

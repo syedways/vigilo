@@ -107,6 +107,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     page = undefined;
   }
   let destroyed = false;
+  let selecting = false;
 
   function selectCheck(id: string, href?: string) {
     if (href && !groups.host.isConnected) return;
@@ -118,11 +119,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     cancelPage();
     limit = 0;
     state.selection = { kind: "pending", id };
-    updateView(!id);
-    if (id) {
-      detailHost.focus({ preventScroll: true });
-      doc.defaultView?.scrollTo(0, 0);
-    }
+    selecting = true;
     void live?.refresh();
   }
 
@@ -267,6 +264,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = (returning = false) => {
+    if (selecting) return;
     // A real server link can be followed before the first inventory arrives.
     if (!state.server && !state.selection.id) {
       initial = null;
@@ -361,7 +359,23 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       if (retry.isConnected) retry.replaceWith(loading);
       const issued = state.selection;
       const target = issued.id;
-      const [status, detail, history] = await readChecks(load, target);
+      // Start the read immediately, but show the styled cache independently of
+      // a stalled or failed response. Superseding this poll cancels both.
+      const reads = Promise.allSettled([readChecks(load, target)]);
+      if (selecting) {
+        const ready = beforeCommit(signal, target ? "charts" : "inventory");
+        if (ready) await ready;
+        signal.throwIfAborted();
+        selecting = false;
+        updateView(!target);
+        if (target) {
+          detailHost.focus({ preventScroll: true });
+          doc.defaultView?.scrollTo(0, 0);
+        }
+      }
+      const [result] = await reads;
+      if (result.status === "rejected") throw result.reason;
+      const [status, detail, history] = result.value;
       const validate = (current: Selection) => {
         const next = prepareBindings(known, status.checks);
         let timing: ContactTiming | undefined;
@@ -388,7 +402,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         return { next, timing };
       };
       // Validate staged cross-endpoint snapshots before committing the new main element.
-      const staged = state.server ? undefined : validate(issued);
+      const staged = state.server && (!target || detail) ? undefined : validate(issued);
       await beforeCommit(signal, detail ? "charts" : "inventory");
       signal.throwIfAborted();
       const { next, timing } = staged ?? validate(state.selection);
