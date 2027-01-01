@@ -59,8 +59,10 @@ fn checks_by_source(
       continue
     }
     if let Probe.Reported { source, .. } = check.probe {
-      let group = groups.get(source).unwrap_or([])
-      groups[source] = group.append(id)
+      // appending to the local slice lets Lisette reuse its spare capacity.
+      let mut group = groups.get(source).unwrap_or([])
+      group = group.append(id)
+      groups[source] = group
     }
   }
   groups
@@ -261,7 +263,9 @@ fn handle_results(
       response.Header().Set("Retry-After", agent.CLOCK_SKEW_RETRY_AFTER)
       return Err((http.StatusBadRequest, "future observation"))
     }
-    jobs[index].results = jobs[index].results.append(result)
+    // each job owns its batch. append in place to avoid copying earlier runs.
+    let mut batch = &jobs[index].results
+    batch.* = batch.*.append(result)
   }
   (configured.save)(request.Context(), jobs, now).map_err(|err| {
     if assert_type<storage.RunConflict>(err).is_some() {
