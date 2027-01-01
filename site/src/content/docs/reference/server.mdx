@@ -521,9 +521,10 @@ alert_policy = "contact"
   Omit `success_within` on the check. A skipped run can satisfy
   `report_within` without refreshing the last success.
 - The `web-contact` check evaluates the server’s last heartbeat receipt
-  every 30 seconds. Before the first contact, the server allows three
-  minutes from registration, including restarts. Longer silence counts
-  as a timeout. The agent’s `offline_after` controls its displayed status.
+  every 30 seconds. If the agent has never checked in, the three-minute
+  window starts when the server registers `web-contact`. Restarting the
+  server doesn't reset the window. Longer silence counts as a timeout.
+  The agent's `offline_after` controls its displayed status.
   Registering an agent alone creates no incident. The database binds the
   check ID to that agent permanently. Choose a new ID to monitor a different
   agent or run a probe.

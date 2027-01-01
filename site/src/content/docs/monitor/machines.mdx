@@ -109,8 +109,9 @@ to the server configuration.
 For example, with `offline_after = "90s"` and `silent_after = "3m"`,
 `web-01` goes **Offline** more than 90 seconds after its last heartbeat.
 The first evaluation after three minutes of silence counts a failure.
-A machine that has never checked in stays **Never seen**. The check
-measures silence from registration in that case.
+A machine that has never checked in stays **Never seen**. In that case,
+Vigilo measures silence from the time the server registered the agent
+check, even if you added the machine earlier.
 
 Open **Checks** and select the agent check to see **Heartbeat evaluations**.
 The [incident thresholds](/concepts/incidents/) determine how many
