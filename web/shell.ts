@@ -47,6 +47,8 @@ export function pageTitle(doc: Document, _subtitle: string, detail?: { title: st
   if (!band) return;
   const heading = band.querySelector("h1")!;
   const crumb = band.querySelector<HTMLElement>(".crumb")!;
+  // Navigation and access loss both discard the previous inventory count.
+  band.querySelector("[role=status]")?.replaceChildren();
   const title = detail?.title ?? band.dataset.page!;
   band.toggleAttribute("data-long", title.length > 36);
   if (heading.textContent !== title) {

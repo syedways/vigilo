@@ -422,7 +422,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the agent last reported, in Unix milliseconds. This is `null` until the first report.",
+            "description": "Time of the last recorded heartbeat in Unix milliseconds, or `null` before the first heartbeat.",
             "examples": [
               null
             ]
@@ -435,8 +435,17 @@
             "pattern": "^[a-z0-9_-]+$",
             "type": "string"
           },
+          "offline_after_ms": {
+            "description": "Time a heartbeat keeps this agent online, in whole milliseconds. An alert policy can set a separate silence threshold.",
+            "examples": [
+              90000
+            ],
+            "format": "int64",
+            "minimum": 1000,
+            "type": "integer"
+          },
           "online": {
-            "description": "Vigilo marks the agent online if it last reported within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds.",
+            "description": "Vigilo marks the agent online if it last checked in within its configured offline threshold (default 90 seconds), inclusive. It uses the full timestamp before rounding to milliseconds.",
             "examples": [
               false
             ],
@@ -446,6 +455,7 @@
         "required": [
           "name",
           "last_contact_ms",
+          "offline_after_ms",
           "online"
         ],
         "type": "object"
@@ -461,6 +471,7 @@
                 {
                   "last_contact_ms": null,
                   "name": "web",
+                  "offline_after_ms": 90000,
                   "online": false
                 }
               ]
@@ -1938,6 +1949,18 @@
             "format": "int64",
             "type": "integer"
           },
+          "received_at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest time the server received a new run for this check, in Unix milliseconds, or `null` before the first delivery. An older observation can arrive later than the current result. Duplicate retries do not advance this time."
+          },
           "report_due_at_ms": {
             "anyOf": [
               {
@@ -1971,6 +1994,7 @@
           "collector",
           "id",
           "latest",
+          "received_at_ms",
           "processed_at_ms",
           "last_success_at_ms",
           "report_due_at_ms",
@@ -5523,6 +5547,7 @@
                   "latest": null,
                   "missing": false,
                   "processed_at_ms": 1700000000000,
+                  "received_at_ms": null,
                   "report_due_at_ms": 1700028800000,
                   "stale": false,
                   "success_due_at_ms": null
@@ -5552,7 +5577,7 @@
                 "type": "null"
               }
             ],
-            "description": "Last delivery time in Unix milliseconds, or `null` before the first delivery. Vigilo records when the server receives a new run for a configured check.",
+            "description": "Latest receipt time across the checks currently assigned to this source, in Unix milliseconds. This is `null` if none has received a report.",
             "examples": [
               null
             ]
@@ -5582,6 +5607,7 @@
                       "latest": null,
                       "missing": false,
                       "processed_at_ms": 1700000000000,
+                      "received_at_ms": null,
                       "report_due_at_ms": 1700028800000,
                       "stale": false,
                       "success_due_at_ms": null
@@ -5614,6 +5640,7 @@
                 {
                   "last_contact_ms": null,
                   "name": "web",
+                  "offline_after_ms": 90000,
                   "online": false
                 }
               ]
@@ -6534,7 +6561,7 @@
     },
     "/api/v1/agents": {
       "get": {
-        "description": "See which agents are online and when each one last reported. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't reported yet. If no agents are registered, the list is empty.",
+        "description": "See which agents are online and when each one last checked in. Vigilo lists all registered agents by name in ascending ASCII order, even those that haven't sent a heartbeat yet. If no agents are registered, the list is empty.",
         "operationId": "listAgents",
         "parameters": [],
         "responses": {
@@ -6546,6 +6573,7 @@
                     {
                       "last_contact_ms": null,
                       "name": "web",
+                      "offline_after_ms": 90000,
                       "online": false
                     }
                   ],
@@ -6592,7 +6620,7 @@
     },
     "/api/v1/agents/{name}": {
       "get": {
-        "description": "See when an agent last reported and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never reported, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
+        "description": "See when an agent last checked in and whether Vigilo considers it online. An agent stays online through its configured offline threshold (90 seconds by default) after contact. Vigilo determines this before rounding the timestamp to milliseconds.\n\nIf the agent has never sent a heartbeat, `last_contact_ms` is `null` and `online` is `false`. An unknown agent name returns `404`.",
         "operationId": "getAgent",
         "parameters": [
           {
@@ -6614,6 +6642,7 @@
                 "example": {
                   "last_contact_ms": null,
                   "name": "web",
+                  "offline_after_ms": 90000,
                   "online": false
                 },
                 "schema": {
@@ -8460,6 +8489,7 @@
                           "latest": null,
                           "missing": false,
                           "processed_at_ms": 1700000000000,
+                          "received_at_ms": null,
                           "report_due_at_ms": 1700028800000,
                           "stale": false,
                           "success_due_at_ms": null
@@ -8539,6 +8569,7 @@
                       "latest": null,
                       "missing": false,
                       "processed_at_ms": 1700000000000,
+                      "received_at_ms": null,
                       "report_due_at_ms": 1700028800000,
                       "stale": false,
                       "success_due_at_ms": null
@@ -8615,6 +8646,7 @@
                     {
                       "last_contact_ms": null,
                       "name": "web",
+                      "offline_after_ms": 90000,
                       "online": false
                     }
                   ],

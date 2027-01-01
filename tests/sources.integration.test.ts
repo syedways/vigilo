@@ -67,7 +67,8 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(page.body).toContain("copy exit 23");
     for (const ms of [source.last_report_at_ms, now, source.checks[0].report_due_at_ms]) {
       const iso = new Date(ms).toISOString();
-      expect(page.body).toContain(`<time datetime='${iso}'>${iso} UTC</time>`);
+      const text = iso.slice(0, 19).replace("T", " ");
+      expect(page.body).toContain(`<time datetime='${iso}'>${text} UTC</time>`);
     }
     const sample = (await read("/checks/backup")).latest;
     expect(sample.result).toEqual(result);
@@ -139,7 +140,7 @@ it("keeps restore duration and the last verified success independent across a re
     });
     const page = (await request(address, "/sources")).body;
     expect(page).toContain("Success overdue");
-    expect(page).toContain("<td>duration 0 ms</td>");
+    expect(page).toContain("<td data-field='Evidence'>duration 0 ms</td>");
     expect(page).toContain(new Date(verified.observed_at_ms).toISOString());
     const history = (await read("/checks/restore/history")).samples;
     expect(history).not.toContainEqual(expect.objectContaining({ checked_at_ms: verified.observed_at_ms }));
@@ -186,7 +187,9 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(sources[1]).toEqual(await read("/sources/storage"));
     expect(sources[1].checks.map((check: { latest: unknown }) => check.latest)).toEqual([overdue, upload]);
     const beforeFailure = await request(address, "/sources");
-    expect(beforeFailure.body).toContain("snapshot</a><span> Job</span><div data-tone='warn'>Missing report</div></th><td>success</td>");
+    const snapshot = beforeFailure.body.match(/<tr data-check-id='snapshot'.*?<\/tr>/s)?.[0];
+    expect(snapshot).toContain("Missing report");
+    expect(snapshot).toContain("<td>Success</td>");
     const tied = { ...overdue, run_id: "disputed", outcome: "failure" };
     expect(await post(tied)).toBe(204);
     expect((await read("/sources/storage")).checks[0].latest).toEqual(tied);
@@ -200,6 +203,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(await post(late, remote)).toBe(204);
     const received = await read("/sources/remote");
     expect(received.last_report_at_ms).toBeGreaterThan(0);
+    expect(received.checks[0].received_at_ms).toBe(received.last_report_at_ms);
     expect(received.checks[0].latest).toBeNull();
     expect(isSources(await read("/sources"))).toBe(true);
     const sourcesPage = await request(address, "/sources");
@@ -265,7 +269,7 @@ it("lists a registered source without checks or a storage directory", async () =
     expect(await read("/sources/backup")).toEqual(source);
     const page = (await request(address, "/sources")).body;
     expect(page).toContain("<h2 data-owner='source:backup'>backup</h2>");
-    expect(page).toContain("No expected checks.");
+    expect(page).toContain("No expected checks");
     expect(page).not.toContain("Never seen");
     const result = { source: "backup", check: "copy", run_id: "a", observed_at_ms: Date.now(), outcome: "success" };
     expect((await postResults(address, token, result)).status).toBe(403);
@@ -422,7 +426,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     const page = (await request(address, "/sources")).body;
     expect(page).toContain("exit-code");
     expect(page).toContain("uncertain");
-    expect(page).toContain("unavailable");
+    expect(page).toContain("<td>Unavailable</td>");
     expect(page).not.toContain("private");
     const status = await read("/status?view=summary");
     for (const index of [3, 4]) {

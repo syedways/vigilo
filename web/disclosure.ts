@@ -13,11 +13,12 @@ export function expandRow(button: Element | null | undefined, expanded = true) {
 
 export const OPEN_ROW = ".row-toggle[aria-expanded=true]";
 
-// Both the DOM and Preact tables use the same in-row disclosure.
-export function rowToggle(owner: string, name: string) {
+// Reporting keeps the summary visible above a separate row of exact values.
+export function rowToggle(owner: string, name: string, drawer?: string) {
   return {
     type: "button",
-    class: "row-toggle",
+    class: drawer ? "row-toggle" : "row-toggle in-row",
+    "aria-controls": drawer,
     "data-focus": "fields:" + owner,
     "aria-expanded": "false",
     "aria-label": "Details for " + name,

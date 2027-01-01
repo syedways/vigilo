@@ -1,68 +1,375 @@
 @reference "./theme.css";
-@import "tailwindcss/utilities.css" layer(utilities) source(none);
-@source "./{agents,sources,tables}.tsx";
-@source not inline("filter blur visible table hidden");
 
 @layer components {
+  .page-title[data-page="Reporting"] {
+    @apply min-h-0 flex-row flex-wrap items-baseline justify-start gap-x-4 gap-y-1 pb-0;
+    > * {
+      max-width: none;
+    }
+    p {
+      @apply text-label;
+    }
+    nav {
+      @apply basis-full gap-6;
+    }
+    nav a {
+      @apply py-2.5 phone:text-label;
+    }
+    @media (width <= 600px) {
+      &::before {
+        mask-image: linear-gradient(90deg, transparent 38%, black);
+        opacity: 0.35;
+      }
+    }
+    @media (width < 400px) {
+      &::before {
+        display: none;
+      }
+    }
+  }
+
+  .toolbar {
+    input[type="search"] {
+      @apply tablet:basis-36;
+    }
+    .filter-group {
+      @apply flex flex-nowrap overflow-x-auto phone:basis-full phone:justify-between;
+      button {
+        @apply shrink-0 whitespace-nowrap phone:px-1 max-[355px]:text-[.78rem];
+      }
+    }
+  }
+
+  [data-vigilo-sources]:has([data-source]) {
+    display: block;
+  }
+  [data-source] + [data-source],
+  .report-table tbody + tbody {
+    border-top: var(--rule);
+  }
+  [data-source] summary,
+  [data-source]:has(> h2) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto 0.48rem;
+    gap: 0.25rem 0.5rem;
+    align-items: center;
+    @apply py-2.5 px-1 text-label;
+    color: var(--color-muted);
+  }
   [data-source] h2 {
-    @apply flex items-center gap-[.65rem];
+    color: var(--color-ink);
+    font-size: 1rem;
+    line-height: 1.5;
   }
-  [data-vigilo-agents] .records {
-    grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 1fr) minmax(10rem, 1fr);
+  [data-source] summary {
+    &:hover {
+      text-decoration: none;
+      h2 {
+        color: var(--color-brand);
+        text-decoration: underline;
+      }
+    }
+    &::after {
+      content: "";
+      width: 0.48rem;
+      height: 0.48rem;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(45deg);
+      grid-column: -2;
+      grid-row: 1;
+    }
+    .warnings {
+      grid-column: 1/-1;
+      grid-row: 2;
+    }
+    .warnings:empty {
+      display: none;
+    }
+    span[data-owner] {
+      grid-row: 1;
+      grid-column: 3;
+    }
   }
-  [data-source] h2 + :not(.table-scroll) {
-    @apply mt-2 mb-4 text-muted;
+  @media (width < 48rem) {
+    /* A server snapshot carries a full timestamp until the first live read. */
+    summary span[data-owner]:has(time:not([data-relative])) {
+      grid-area: 3 / 1 / 4 / -1;
+      font-size: 0.8rem;
+      time {
+        display: inline-block;
+      }
+    }
+    summary span[data-owner]:not(:has(time:not([data-relative]))) {
+      .source-context {
+        @apply sr-only;
+      }
+      &::before {
+        content: "· ";
+        padding-right: 0.1rem;
+      }
+    }
   }
-  [data-source] [data-tone="warn"] {
-    @apply inline-block rounded-[.35rem] text-[.8rem];
-    padding: 0.18rem 0.3rem;
+  [data-source] details[open] {
+    padding-bottom: 1rem;
+    summary::after {
+      transform: rotate(225deg);
+    }
   }
-  [data-source] [data-tone="warn"] + [data-tone="warn"]::before {
-    content: " ";
-  }
-  [data-source] [data-label="Evidence"] {
-    width: 18cqi;
-  }
-  [data-source] [data-label="Latest run"] {
+  .source-head,
+  .report-none,
+  .mobile-detail,
+  .mobile-detail + dd {
     display: none;
   }
+  @media (width >= 48rem) {
+    .source-head,
+    [data-source] summary,
+    [data-source]:has(> h2) {
+      grid-template-columns:
+        minmax(6rem, 0.85fr) var(--n, 4rem) minmax(0, 2.3fr)
+        calc(var(--d, 6.5rem) + var(--x, 0rem)) 0.48rem;
+      column-gap: 0.8rem;
+    }
+    [data-vigilo-sources]:not(:has(.source-head)) {
+      --n: 4.75rem;
+      --d: 10.5rem;
+    }
+    [data-vigilo-sources]:has(summary time:not([data-relative])) {
+      --x: 6.5rem;
+    }
+    .source-head {
+      display: grid;
+      padding: 0.72rem 0.25rem;
+      border-bottom: var(--rule);
+      color: var(--color-muted);
+      text-transform: uppercase;
+      font: 650 0.72rem/1.3 var(--font-sans);
+      letter-spacing: 0.05em;
+    }
+    .source-head ~ [data-source] .source-context {
+      @apply sr-only;
+    }
+    [data-source] summary {
+      .warnings {
+        grid-column: 3;
+        grid-row: 1;
+      }
+      span[data-owner] {
+        grid-column: 4;
+      }
+    }
+    [data-source]:has(> h2) p {
+      grid-column: 2 / -2;
+    }
+  }
+  .warnings {
+    @apply flex flex-wrap gap-1;
+  }
+  .warnings > span {
+    @apply rounded-md px-1.5 py-0.5 text-[.8rem];
+  }
   [data-source] table:not(.records) {
-    min-width: 68rem;
+    min-width: 76rem;
   }
   [data-source] table:not(.records) :is(tbody th, td:nth-child(3), td:nth-child(4)) {
     min-width: 10rem;
   }
-  [data-source] > p > time {
-    display: inline-block;
+
+  [data-source] [data-overdue] {
+    color: var(--color-warn);
+    font-weight: 600;
   }
-  @container (width < 23rem) {
-    [data-source] th:has([data-tone] + [data-tone]) [data-tone] span,
-    [data-source] .pill span span,
+  [data-source] th a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .report-table dl,
+  .report-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.25rem 0.875rem;
+    @apply text-label;
+  }
+  .report-facts dl {
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+  @container (width >= 42rem) {
+    .report-facts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem 1.25rem;
+      align-items: start;
+      dl {
+        grid-column: auto;
+        grid-template-columns: max-content minmax(0, 1fr);
+      }
+      @container (width < 60rem) {
+        dl:first-child {
+          grid-column: 1 / -1;
+          grid-template-columns: repeat(2, max-content minmax(0, 1fr));
+        }
+      }
+      @container (width >= 60rem) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+  }
+  .report-table {
+    .pill::before {
+      display: block;
+    }
+    tbody th[data-label="Check"],
+    tbody:has([aria-expanded="true"]) th {
+      @apply whitespace-normal;
+    }
+    [data-label$=" due"] {
+      @apply @max-[54rem]:hidden;
+    }
+    .report-detail {
+      display: none;
+      padding: 0;
+      td {
+        @apply col-span-full px-3 py-2.5;
+        background: var(--color-subtle);
+      }
+    }
+    dt {
+      color: var(--color-muted);
+    }
+    dd {
+      margin: 0;
+    }
+    [data-field="Latest run"],
+    [data-field="Evidence"] {
+      font: 0.84rem/1.5 var(--font-mono);
+    }
+  }
+  tbody:has([aria-expanded="true"]) .report-detail {
+    display: grid;
+  }
+
+  [data-vigilo-agents] .records {
+    grid-template-columns: minmax(0, 2fr) repeat(3, minmax(max-content, 1fr));
+    tbody th {
+      font-weight: 600;
+    }
+  }
+  @container (width < 36rem) {
+    [data-vigilo-agents] .report-table,
+    [data-source] .report-table {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .report-table {
+      thead tr:first-child th:nth-child(2) {
+        flex: none;
+        text-align: right;
+      }
+      .mobile-detail,
+      .mobile-detail + dd {
+        display: block;
+      }
+      [data-label="Offline after"],
+      thead th:nth-child(n + 3),
+      .collector,
+      .report-dash,
+      [data-unseen] [data-label="Last contact"],
+      [data-unreported] [data-label="Last success"] {
+        display: none;
+      }
+      tr:first-child {
+        @apply flex flex-wrap py-2;
+        > [data-label] {
+          @apply py-0;
+        }
+        th {
+          @apply flex-1;
+          font-weight: 600;
+        }
+        :is(td:nth-child(n + 3), .warnings) {
+          @apply mt-1 text-[.81rem];
+          color: var(--color-muted);
+        }
+        :where(td:nth-child(n + 3))::before {
+          content: attr(data-label) " ";
+          margin-right: 0.12rem;
+        }
+      }
+      tbody [data-label="Check"] {
+        display: contents;
+      }
+      th a {
+        @apply min-w-0 flex-1 whitespace-nowrap pl-1;
+      }
+      [aria-expanded="true"] {
+        color: var(--color-brand);
+      }
+      tbody:has([aria-expanded="true"]) th a {
+        @apply whitespace-normal;
+      }
+      .warnings {
+        @apply order-1 basis-full pl-1;
+      }
+      .warnings:empty {
+        margin-top: 0;
+      }
+      td:nth-child(n + 3) {
+        order: 2;
+      }
+      tr:first-child [data-label="Last success"]::before {
+        content: "· Last success ";
+      }
+      [data-unreported] [data-label="Received"]::before {
+        content: none;
+      }
+      dl,
+      .report-facts {
+        font-size: 0.8rem;
+        column-gap: 0.45rem;
+      }
+      .report-detail td {
+        padding-inline: 0.45rem;
+      }
+    }
+    .report-none {
+      display: inline;
+    }
     [data-vigilo-agents] [data-label="Last contact"] {
-      display: none;
-    }
-    [data-source] .records tr,
-    [data-vigilo-agents] .records {
-      grid-template-columns: 1fr max-content;
-    }
-    [data-source] .records [data-label] {
-      padding-inline: 1px;
+      flex-basis: 100%;
     }
   }
-  @container (width < 20rem) {
-    [data-source] [data-tone="warn"] span,
-    [data-source] .collector {
-      display: none;
+
+  /* Reflow labels and values when large text leaves little room for columns. */
+  @media (width < 18rem) {
+    [data-source] summary,
+    [data-source]:has(> h2) {
+      @apply flex flex-wrap;
+      h2 {
+        flex: 1 0 80%;
+      }
+      > span {
+        order: 1;
+      }
+      .warnings {
+        order: 2;
+      }
     }
-  }
-  [data-source] [data-label="Observed"] {
-    @apply @max-2xl:hidden;
-  }
-  [data-label="Last success"] {
-    @apply @max-3xl:hidden;
-  }
-  [data-source] th:has([data-tone]) .collector,
-  [data-label$=" due"] {
-    @apply @max-5xl:hidden;
+    .report-table {
+      thead tr {
+        padding: 0;
+      }
+      tbody tr:first-child :is(th, a) {
+        flex-basis: 100%;
+      }
+      :is([data-label], .pill, a) {
+        white-space: normal;
+      }
+      :is(dl, .report-facts) {
+        grid-template-columns: 1fr;
+      }
+      tr:first-child [data-label="Last success"]::before {
+        content: "Last success ";
+      }
+    }
   }
 }

@@ -15,11 +15,13 @@ configuration and results. It cannot change checks or run actions.
 | How long has a website been slow? | In **Checks**, select the website. Compare **Probe durations**, **Failure breakdown** and **History**. |
 | Which disk is nearly full? | In **Resources**, choose **Filesystem** and sort by **Least free (%)**. Compare the free bytes before deciding where to make room. |
 | Did the outage trigger an alert? | Open the record in [Incidents](/operate/investigate/) and inspect the attempts. |
-| Did a job finish on time? | In **Sources**, compare **Observed**, **Last success** and the [two deadlines](/operate/missing-reports/). |
-| Is a machine still checking in? | In **Agents**, compare **Last contact** with the configured offline threshold. **Never seen** means the server has no contact on record. |
+| Is a machine still checking in? | In **Reporting**, choose **Agent check-ins**. Compare **Last contact** with **Offline after**. **Never seen** means the server has no heartbeat on record. |
+| Did the server receive a report? | In **Reporting**, choose **Source reports**. Find the check and read **Received**. |
+| Did a job succeed on time? | In **Source reports**, expand the job. Compare **Outcome**, **Observed** and **Last success** with the [two deadlines](/operate/missing-reports/). |
 
-An agent can be online while a job on that host has stopped reporting.
-A source can also report results without running an agent.
+An agent can be online while a backup on that host is overdue. A source can
+also report results without an agent. Even if both are named `nas`, their
+[registrations are independent](/concepts/server-and-agents/).
 
 ## Triage an outage
 
@@ -79,21 +81,42 @@ Choose **Clear filters** in the check list to remove the search and
 filters while keeping your sorting and grouping. In **Resources**, use
 **Clear** beside the count to keep the sort order and selected resource.
 
-On **Agents**, select a status to filter the list. The counts beside
-each status include all agents, even when you search by name.
+## Inspect check-ins and reports
 
-In **Sources**, search by source or check ID. Matching ignores case.
-A check can appear under several filters.
+Open **Reporting** and choose **Agent check-ins** to filter machines by
+status. Offline machines come first, followed by those that have never
+checked in, then online machines. Expand a row for the exact contact time.
+On a phone, the row also reveals **Offline after**. **Agents online** on
+**Overview** takes you straight to this list.
 
-- **Failures** includes a failed job, an unhealthy local target or a
-  collector that couldn’t get a result (`unavailable`).
-- **Missing reports** shows checks past **Report due**. Compare the
-  source’s **Last delivery** with the check’s **Observed** time to
-  spot late arrivals.
-- **Overdue successes** shows checks past **Success due**.
+Choose **Source reports** to search by source or check ID. Sources with
+failures come first, followed by those with overdue checks. Open a source
+to see its checks in the same order. When four or fewer sources match,
+their checks open automatically.
 
-Select a check ID for its history. Choose **Clear filters** to see every
-source, including those without expected checks.
+Both searches ignore case and put exact matches first. The count beside
+**Reporting** shows how many sources or agents match. The filters on each
+tab count the whole list, even during a search. In **Source reports** the
+filters count checks. **All** includes checks waiting for a first report.
+A backup that failed yesterday and hasn't run since can appear under all
+three of these filters.
+
+- **Failed** includes a failed job, an unhealthy local target or a
+  collector that couldn't get a result (**Unavailable**).
+- **Missing** shows checks that reached **Report due**.
+- **Overdue** shows checks that reached **Success due**.
+
+The time beside a source shows its last delivery. Any check on the
+source can advance it. **Received** is the last time the server accepted
+a new run for this check. A delayed run can arrive after a newer
+observation. Expand the row to compare exact times and read **Latest run**
+and **Evidence**. A dash means there's no recorded value. **Not set**
+means the check has no deadline of that kind.
+
+Select a check ID for its history. Long lists show ten agents or ten
+checks per source at first. Search and filters include the rest. Clear
+the search box to remove a name. When a status filter is active, choose
+**Clear filters** to reset both controls and see every registration.
 
 ## Read a check’s history
 
@@ -198,7 +221,8 @@ pause and resume.
   down, the inventory can turn **Stale** while the diagnostics warning
   remains visible.
 - **Disconnected** shows the last known data while Vigilo retries. Choose
-  **Refresh** to try again now.
+  **Refresh** to try again now. If a tab stays disconnected after a server
+  upgrade, reload the page in your browser to load the new dashboard.
 - **Sign in required** clears the monitoring data and stops updates.
   Reload the page to sign in again.
 
@@ -207,7 +231,7 @@ update, the banner shows the time of that update and how long ago it was.
 On **Overview**, this time refers to the inventory. Timestamps use local
 time. The footer shows your browser's time zone.
 
-Without JavaScript, use **Checks** and **Incidents** to read a
-snapshot in UTC. Reload those pages for fresh data. **Overview** needs
+Without JavaScript, **Checks**, **Incidents** and both **Reporting** views
+show a snapshot in UTC. Reload those pages for fresh data. **Overview** needs
 JavaScript to show the inventory and open incidents. Charts, live filters,
 and automatic updates also need JavaScript.

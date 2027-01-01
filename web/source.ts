@@ -9,6 +9,7 @@ const checkFields = exact({
   id: reportId,
   collector: nullable(isCollector),
   latest: nullable(record),
+  received_at_ms: instant,
   processed_at_ms: timestamp,
   last_success_at_ms: instant,
   report_due_at_ms: instant,
@@ -39,20 +40,23 @@ export function isSources(value: unknown): value is { sources: Source[] } {
   }
   function source(row: unknown): row is Source {
     if (!sourceFields(row)) return false;
-    const { id, last_report_at_ms: received, checks } = row;
-    if (id === SERVER_SOURCE || (!checks.length && received !== null)) return false;
+    const { id, checks } = row;
+    if (id === SERVER_SOURCE) return false;
+    let last = 0;
     const expected = (check: unknown): check is ExpectedCheck => {
       if (!checkFields(check)) return false;
       const {
         id: name,
         latest,
         collector,
+        received_at_ms: received,
         processed_at_ms: processed,
         last_success_at_ms: success,
         report_due_at_ms: reportDue,
         success_due_at_ms: successDue,
       } = check;
-      if (ids.has(name)) return false;
+      if (ids.has(name) || (received !== null && received > processed)) return false;
+      last = Math.max(last, received ?? 0);
       ids.add(name);
       if (reportDue === null && (collector !== null || successDue === null)) return false;
       if (latest === null) {
@@ -78,7 +82,7 @@ export function isSources(value: unknown): value is { sources: Source[] } {
         deadline(successDue, check.stale, success, processed)
       );
     };
-    return ordered(checks, expected, (check) => check.id);
+    return ordered(checks, expected, (check) => check.id) && (last || null) === row.last_report_at_ms;
   }
   return ordered(value.sources, source, (row) => row.id);
 }
@@ -111,13 +115,43 @@ export function matches(check: ExpectedCheck, filter: SourceFilter) {
   return outcome === "failure" || outcome === "unhealthy" || outcome === "unavailable";
 }
 
-export function needsAttention(check: ExpectedCheck) {
-  return check.missing || check.stale || matches(check, "failures");
+function priority(failing: boolean, overdue: boolean) {
+  return failing ? 0 : overdue ? 1 : 2;
 }
 
-export function sourceRows(source: Source, search: string, filter: SourceFilter) {
+function checkRank(check: ExpectedCheck, search: string) {
+  if (check.id === search) return -1;
+  return priority(matches(check, "failures"), check.missing || check.stale);
+}
+
+function sourceRows(source: Source, search: string, filter: SourceFilter) {
   const match = source.id.includes(search);
   const rows = source.checks.filter((check) => (match || check.id.includes(search)) && matches(check, filter));
   if (!rows.length && (source.checks.length || !match || filter !== "all")) return;
-  return rows.sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)));
+  return rows.sort((a, b) => checkRank(a, search) - checkRank(b, search));
+}
+
+export function reportCounts(rows: ExpectedCheck[]) {
+  const counts = { all: rows.length, failures: 0, missing: 0, stale: 0 };
+  for (const check of rows) {
+    if (matches(check, "failures")) counts.failures++;
+    if (check.missing) counts.missing++;
+    if (check.stale) counts.stale++;
+  }
+  return counts;
+}
+
+export function reportGroups(sources: Source[], query: string, filter: SourceFilter) {
+  const search = query.trim().toLowerCase();
+  const groups = [];
+  for (const source of sources) {
+    const rows = sourceRows(source, search, filter);
+    if (!rows) continue;
+    const counts = reportCounts(rows);
+    // An inbound check or source link can also match dozens of similar names.
+    const exact = source.id === search || rows[0]?.id === search;
+    const rank = exact ? -1 : priority(counts.failures > 0, counts.missing + counts.stale > 0);
+    groups.push({ source, rows, counts, rank, exact });
+  }
+  return groups.sort((a, b) => a.rank - b.rank);
 }

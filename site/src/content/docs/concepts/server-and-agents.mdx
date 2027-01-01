@@ -34,6 +34,15 @@ A local queue can hold results while the server is unreachable.
 An existing job can also [report its own outcome](/reference/reporting-cli/)
 without a resident agent.
 
-A machine can have both roles. If `nas` reports a heartbeat while its backup
-is overdue, [investigate the backup](/operate/missing-reports/) before treating
+## Follow a machine and its jobs
+
+In **Reporting**, open **Agent check-ins** for machine contact or
+**Source reports** for job results. Either list can be empty. A machine
+can send heartbeats without reporting any jobs.
+
+Even when you name both `nas`, the agent and the source have separate
+registrations and tokens. A heartbeat updates **Last contact**. It
+leaves the job's reporting and success deadlines unchanged.
+If `nas` is **Online** and the backup is overdue,
+[investigate the backup](/operate/missing-reports/) before treating
 the whole machine as unreachable.

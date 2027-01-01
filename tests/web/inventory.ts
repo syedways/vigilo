@@ -20,7 +20,7 @@ export const inventory = {
   server: { started_at_ms: now - 65_000, uptime_ms: 65_000, startup_grace_ms: 0, in_startup_grace: false },
   checks: [api, db, queue],
   agents: [
-    { name: "backup", last_contact_ms: null, online: false },
-    { name: "nuc", last_contact_ms: now, online: true },
+    { name: "backup", offline_after_ms: 90_000, last_contact_ms: null, online: false },
+    { name: "nuc", offline_after_ms: 90_000, last_contact_ms: now, online: true },
   ],
 } satisfies StatusSnapshot;

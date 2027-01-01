@@ -16,11 +16,13 @@ fn agent_status_uses_the_registered_boundary() {
   let row = |last, now| agent_row(agent_info("web", last, now, window))
   let never = row(None, contact)
   assert never.status == "Never seen"
-  assert never.contact == ""
+  assert never.contact.iso == ""
+  assert never.contact.text == ""
   let boundary = contact.Add(window)
   let online = row(Some(contact), boundary)
   assert online.status == "Online"
-  assert online.contact == "2026-11-22T20:02:03.000Z"
+  assert online.contact.iso == "2026-11-22T20:02:03.000Z"
+  assert online.contact.text == "2026-11-22 20:02:03 UTC"
   let offline = row(Some(contact), boundary.Add(time.Nanosecond))
   assert offline.status == "Offline"
   assert !agent_info("web", Some(contact), boundary, time.Minute).online

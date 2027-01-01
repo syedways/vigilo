@@ -175,8 +175,9 @@ vigilo collect --flush --due-only --source nas --queue /var/lib/vigilo-nas/resul
   --server-url https://monitor.example.org --token-file /run/secrets/vigilo-nas
 ```
 
-In **Sources**, compare the observed time, run ID and reason with the original
-output. A missing file and a missing report are separate conditions. Five
+In **Reporting**, open **Source reports**. Expand the check and compare
+**Observed**, **Latest run** and **Evidence** with the original output.
+A missing file and a missing report are separate conditions. Five
 minutes without a report opens an incident immediately. Retrying a batch
 preserves the original evidence without counting a check twice.
 Before removing or renaming a check, stop collection and drain the queue
@@ -264,7 +265,7 @@ Unix time in milliseconds when the head becomes eligible again. Zero means
 no delay or no eligible batch. If the queue is empty and the server still
 shows a missing result, check the job, collector or supervisor journal.
 For scripts, [recover any saved results](/monitor/scripts/#recover-or-retire-a-check).
-Check the source and deadline in **Sources**.
+Check the source and deadline in **Source reports**.
 
 <div id="quiesce-a-source" class="scroll-mt-32" />
 
@@ -314,7 +315,7 @@ the queue before replaying saved JSON.
   superseded claim means another worker took over the batch. Even if the
   server accepted the original request, the first worker reports the
   superseded claim and leaves the new worker’s queue entry alone. Check
-  **Sources** for the outcome before retrying.
+  **Source reports** for the outcome before retrying.
 - After 32 failed requests for a batch, automatic retries skip it. The queue
   retains it and reports an error until resolved. Correct the destination,
   source grants or credentials, then add `--retry-exhausted` to `collect

@@ -5,8 +5,8 @@ aiGenerated: true
 ---
 
 The agent on `web-01` contacts the Vigilo server over HTTPS. If the
-machine loses power, the agent stops or the network path fails, **Agents**
-shows the same symptom. A [service check](/monitor/http-tcp/) from
+machine loses power, the agent stops or the network path fails, the
+heartbeats stop. A [service check](/monitor/http-tcp/) from
 another network can help you tell these cases apart.
 
 ## Give the machine a token
@@ -51,8 +51,8 @@ vigilo agent /etc/vigilo/agent.toml
 
 Look for `agent: heartbeat acknowledged` after the first successful delivery.
 If delivery fails, the agent prints the error and retries at the next interval.
-Check **Agents** for a recent heartbeat. To keep sending heartbeats after
-logout, run the same command under your service manager.
+In **Reporting**, check **Agent check-ins** for a recent heartbeat. To keep
+sending heartbeats after logout, run the same command under your service manager.
 
 ## Connect on NixOS
 
@@ -84,14 +84,15 @@ server, check `systemctl status vigilo-server`.
 ## Check contact
 
 The agent sends a heartbeat immediately, then every 30 seconds by default.
-Each attempt has five seconds to complete. Open **Agents** on the dashboard.
+Each attempt has five seconds to complete. In **Reporting**, open **Agent check-ins**
+and expand the machine to compare **Last contact** with **Offline after**.
 
 - **Never seen** means no heartbeat has arrived yet. Compare the registered
   name and token on both machines and check the agent log for TLS errors.
 - **Online** means the last contact was at most 90 seconds ago with the
   default `offline_after`.
-- **Offline** means the last contact is older than the window. Look for
-  network interruptions or a stopped agent.
+- **Offline** means the last contact falls outside the window. Check for
+  network interruptions, a stopped agent or a server clock that moved back.
 
 If you increase `heartbeat_interval`, allow for several attempts in
 `offline_after`. For example, pair `2m` with `5m`. Only a heartbeat

@@ -24,7 +24,12 @@ fn server_snapshot(
 }
 
 #[json]
-struct AgentInfo { name: string, last_contact_ms: Option<int64>, online: bool }
+struct AgentInfo {
+  name: string,
+  last_contact_ms: Option<int64>,
+  offline_after_ms: int64,
+  online: bool,
+}
 
 fn agent_info(
   name: string,
@@ -39,6 +44,7 @@ fn agent_info(
   AgentInfo {
     name,
     last_contact_ms: contact.map(|last| last.UnixMilli()),
+    offline_after_ms: offline_after.Milliseconds(),
     online,
   }
 }
@@ -58,7 +64,7 @@ fn map_agents<T>(
   contacts: Map<string, time.Time>,
   now: time.Time,
   project: fn(AgentInfo) -> T,
-) -> Slice<T> {
+) -> mut Slice<T> {
   let Some(configured) = agents else {
     return []
   }

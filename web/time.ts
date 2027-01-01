@@ -70,9 +70,12 @@ export function time(ms: number | null) {
   return element;
 }
 
-export function localizeTimes(main: HTMLElement) {
+export function localizeTimes(main: HTMLElement, display?: (ms: number) => string) {
   for (const element of main.querySelectorAll("time")) {
     const ms = Date.parse(element.dateTime);
-    if (Number.isFinite(ms)) element.textContent = element.title = localTime(ms);
+    if (Number.isFinite(ms)) {
+      element.title = localTime(ms);
+      element.textContent = display ? display(ms) : element.title;
+    }
   }
 }

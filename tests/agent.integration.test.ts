@@ -73,7 +73,7 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
   await checkServer(config, async (address) => {
     const page = await request(address, "/agents", admin);
     expect(page.status).toBe(200);
-    expect(page.body).toContain(`datetime='${lastContact}'`);
+    expect(page.body).toContain(`<time datetime='${lastContact}'>${lastContact!.slice(0, 19).replace("T", " ")} UTC</time>`);
     expect(page.body).toContain(">web</th><td>Online</td>");
   }, { signal: "SIGINT" });
 

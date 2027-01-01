@@ -18,8 +18,8 @@ const ROUTES: readonly Route[] = (
     ["checks", "initChecks", "Checks", "inventory charts"],
     ["resources", "initResources", "Resources", "resources"],
     ["incidents", "initIncidents", "Incidents", "events"],
-    ["sources", "initSources", "Sources", "reports"],
-    ["agents", "initAgents", "Agents", "reports"],
+    ["sources", "initSources", "Source reports", "reports"],
+    ["agents", "initAgents", "Agent check-ins", "reports"],
   ] as const
 ).map(([page, init, title, styles]) => ({
   path: page === "overview" ? "/" : "/" + page,
@@ -228,14 +228,16 @@ function createMain(doc: Document, page: PageId, url: URL, monitorAllowed?: bool
 }
 
 function updateChrome(doc: Document, route: Route) {
-  const base = doc.defaultView?.location.href ?? "http://localhost/";
+  const reporting = route.page === "sources" || route.page === "agents";
   for (const link of doc.querySelectorAll<HTMLAnchorElement>("header nav a[href]")) {
-    if (new URL(link.href, base).pathname === route.path) link.setAttribute("aria-current", "page");
+    if (link.hasAttribute("data-reporting") && reporting) link.setAttribute("aria-current", "true");
+    else if (link.pathname === route.path) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (band) {
-    band.dataset.page = route.title;
+    band.dataset.page = reporting ? "Reporting" : route.title;
+    band.querySelector("nav")?.toggleAttribute("hidden", !reporting);
     pageTitle(doc, "");
   }
   doc.title = route.title + " (Vigilo)";

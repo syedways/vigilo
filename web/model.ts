@@ -112,6 +112,7 @@ export interface ServerInfo {
 export interface AgentInfo {
   name: string;
   last_contact_ms: number | null;
+  offline_after_ms: number;
   online: boolean;
 }
 
@@ -222,17 +223,20 @@ const REPORTED_REASONS = {
   stale_success: "Success overdue",
 };
 
-const REASON_LABELS = {
-  ...REPORTED_REASONS,
-  dns: "DNS",
-  connect: "Connection failed",
-  certificate_expiring: "Certificate expiring",
-  certificate_unverified: "Certificate unverified",
-  tls: "TLS",
-  timeout: "Timed out",
-  unexpected_response: "Unexpected response",
-  error: "Error",
-};
+// Keep unused reason labels out of the reporting bundles.
+const REASON_LABELS = /* @__PURE__ */ Object.assign(
+  {
+    dns: "DNS",
+    connect: "Connection failed",
+    certificate_expiring: "Certificate expiring",
+    certificate_unverified: "Certificate unverified",
+    tls: "TLS",
+    timeout: "Timed out",
+    unexpected_response: "Unexpected response",
+    error: "Error",
+  },
+  REPORTED_REASONS,
+);
 
 function isReason(value: unknown): value is FailureReason {
   return typeof value === "string" && Object.hasOwn(REASON_LABELS, value);
@@ -758,14 +762,15 @@ export function historyFor(id: string) {
 
 function isAgent(value: unknown, capturedAt: number): value is AgentInfo {
   if (!record(value)) return false;
-  const { name, online, last_contact_ms } = value;
+  const { name, online, last_contact_ms, offline_after_ms: windowMs } = value;
   // a compact heartbeat reserves 11 of its 1024 bytes for JSON.
   if (!identity(name) || name.length > 1024 - 11 || typeof online !== "boolean") return false;
+  if (!duration(windowMs) || windowMs < 1000) return false;
   if (last_contact_ms === null) return !online;
   if (!timestamp(last_contact_ms)) return false;
   const age = capturedAt - last_contact_ms;
-  // equal milliseconds can hide a clock rollback. the shortest offline threshold is one second.
-  return online ? age >= 0 : age <= 0 || age >= 1000;
+  // Both endpoints and the window are truncated independently. Equal timestamps can hide a rollback.
+  return online ? age >= 0 && age <= windowMs + 1 : age <= 0 || age >= windowMs;
 }
 
 export const MAX_LOAD = Number.MAX_SAFE_INTEGER / 1000;
@@ -841,10 +846,10 @@ export function agentCounts(agents: readonly AgentInfo[]) {
   return counts;
 }
 
-export const AGENT_STATUS: Record<AgentStatus, { label: string; tone: Tone }> = {
-  online: { label: "Online", tone: "ok" },
-  offline: { label: "Offline", tone: "bad" },
-  never_seen: { label: "Never seen", tone: "warn" },
+export const AGENT_STATUS: Record<AgentStatus, { label: string; tone: Tone; rank: number }> = {
+  online: { label: "Online", tone: "ok", rank: 2 },
+  offline: { label: "Offline", tone: "bad", rank: 0 },
+  never_seen: { label: "Never seen", tone: "warn", rank: 1 },
 };
 
 export function safeHttpUrl(raw: unknown): string | null {
@@ -936,10 +941,10 @@ export function configuredGroups(checks: readonly CheckInfo[]) {
 
 export function filterAgents(agents: readonly AgentInfo[], query: string, filter: AgentFilter): AgentInfo[] {
   const needle = query.trim().toLowerCase();
-  return agents.filter((agent) => {
-    if (needle && !agent.name.toLowerCase().includes(needle)) return false;
-    return filter === "all" || agentStatus(agent) === filter;
-  });
+  const rank = (agent: AgentInfo) => (agent.name === needle ? -1 : AGENT_STATUS[agentStatus(agent)].rank);
+  return agents
+    .filter((agent) => agent.name.includes(needle) && (filter === "all" || agentStatus(agent) === filter))
+    .sort((a, b) => rank(a) - rank(b));
 }
 
 export function jobDuration(report?: Report | null): string | null {

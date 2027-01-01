@@ -627,9 +627,14 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
       let mut states = Map.new<string, storage.JobState>()
       for id in ids {
         let processed_at_ms: int64 = if id == "b" { 1000 } else { 100 }
+        let received_at_ms: Option<int64> = if id == "c" {
+          None
+        } else {
+          Some(100)
+        }
         states[id] = storage.JobState {
           check_name: id,
-          received_at_ms: Some(100),
+          received_at_ms,
           processed_at_ms,
           ..,
         }
@@ -652,6 +657,8 @@ fn sources_share_one_snapshot_and_keep_empty_registrations() -> Result<(), error
   assert first.id == "a" && last.id == "c"
   assert !first.missing && !last.missing
   assert storage_source.last_report_at_ms == Some(100 as int64)
+  assert first.received_at_ms == Some(100 as int64)
+  assert last.received_at_ms.is_none()
 
   let dir = os.MkdirTemp("", "vigilo-jobs-")?
   defer {
@@ -883,12 +890,12 @@ fn monitoring_evaluates_contacts_received_during_reads_at_one_time() -> Result<(
       }
       let assert [db, current] = agents
       assert db.name == "db" && db.last_contact_ms == Some(earlier.UnixMilli())
-      assert db.online
+      assert db.online && db.offline_after_ms == 2000
       current
     }
     assert web.name == "web"
     assert web.last_contact_ms == Some(contact.UnixMilli())
-    assert web.online
+    assert web.online && web.offline_after_ms == 1000
   }
   Ok(())
 }

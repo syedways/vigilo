@@ -36,6 +36,7 @@ export function rememberSelection(root: Element) {
     const tag = parent.tagName;
     const text = parent.textContent;
     const date = parent.getAttribute("datetime");
+    const overdue = parent.hasAttribute("data-overdue");
     const role = (el: Element) => el.closest<HTMLElement>("[data-field]")?.dataset.field ?? el.closest("td")?.cellIndex;
     const field = role(parent);
     const named = parent.hasAttribute("data-field");
@@ -58,13 +59,14 @@ export function rememberSelection(root: Element) {
           (date ? el.getAttribute("datetime") === date : el.textContent === text),
       );
       const match = unique(matches);
-      if (!match) return;
+      // A deadline can expire without changing the run or its timestamp.
+      if (!match || match.hasAttribute("data-overdue") !== overdue) return;
       // The live table may hide a server field or shorten a timestamp.
-      if (
-        !match.checkVisibility() ||
-        (date && !match.dataset.relative && match.textContent !== text && match.title === text)
-      )
+      if (!match.checkVisibility() || (date && match.textContent !== text && match.title === text))
         expandRow(item.querySelector(".row-toggle"));
+      // A refresh may have changed just the age of the same selected instant.
+      // The live clock will catch up after the user clears the range.
+      if (date && match.dataset.relative && match.textContent !== text) match.firstChild!.nodeValue = text;
       return match.textContent === text ? match : undefined;
     }
     if (resolve() !== parent) return () => undefined;
@@ -161,14 +163,14 @@ export function followRow(e: MouseEvent) {
 
 // Track the outer row even when the selected field has its own evidence key.
 // Ignore rows hidden by an explicit Show less.
-export function inspectedRows(root: Element) {
+export function inspectedRows(root: Element, selector = "tr,article,li") {
   const selection = root.firstChild && root.ownerDocument.getSelection();
   const anchor = selection?.isCollapsed ? null : selection?.anchorNode;
   const selected = anchor instanceof Element ? anchor : anchor?.parentElement;
   const active = root.querySelectorAll(":focus, details[open], [aria-expanded=true], [aria-current]");
   const rows = new Set<string>();
   for (const el of [selected, ...active]) {
-    const row = el?.closest<HTMLElement>("tr,article,li");
+    const row = el?.closest<HTMLElement>(selector);
     if (row?.dataset.owner && !row.hidden && root.contains(row)) rows.add(row.dataset.owner);
   }
   return rows;

@@ -334,12 +334,12 @@ echo 'new styles'
       await import(join(scratch.path, file));
       total += script.raw;
       const modules = new Set(script.imports);
-      const preact = file === "agents.js" || file === "sources.js";
-      expect([...modules], file).toEqual([preact ? "./renderer.js" : "./runtime.js"]);
-      const loaded = [script, styles, preact ? renderer : runtime];
+      const reporting = file === "agents.js" || file === "sources.js";
+      expect([...modules], file).toEqual([reporting ? "./renderer.js" : "./runtime.js"]);
+      const loaded = [script, styles, reporting ? renderer : runtime];
       if (file === "app.js" || file === "incidents.js") loaded.push(events);
       if (file === "app.js" || file === "checks.js") loaded.push(inventory);
-      if (preact) loaded.push(reports);
+      if (reporting) loaded.push(reports);
       if (file === "app.js") loaded.push(metrics);
       if (file === "checks.js") loaded.push(charts);
       if (file === "resources.js") loaded.push(resources);
@@ -519,7 +519,7 @@ echo 'new styles'
 
       const status = await api("/status?view=summary", isStatus);
       expect(status.checks.map(check => check.id)).toEqual(["downcheck"]);
-      expect(status.agents).toEqual([{ name: "nuc", last_contact_ms: null, online: false }]);
+      expect(status.agents).toEqual([{ name: "nuc", offline_after_ms: 90_000, last_contact_ms: null, online: false }]);
       expect((await api("/agents", isAgentList)).agents).toEqual(status.agents);
       const detail = await api("/checks/downcheck", isDetail);
       expect(detail).toMatchObject({ id: "downcheck", kind: "http", interval_ms: 3_600_000 });

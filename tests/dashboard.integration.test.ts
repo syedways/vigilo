@@ -104,7 +104,7 @@ describe("Live dashboard integration", () => {
         expect(ui.get('[data-owner^="transition:"]').getAttribute("data-state")).toBe("firing");
       });
       await view("sources", "/sources", ui => {
-        expect(ui.get('[data-check-id="volume"] [data-label="Latest run"]').textContent).toBe("sample-1");
+        expect(ui.get('[data-check-id="volume"] [data-field="Latest run"]').textContent).toBe("sample-1");
       });
       await view("agents", "/agents", ui => {
         expect(ui.get('[data-agent-name="archive"] .pill').textContent).toBe("Online");
@@ -433,14 +433,17 @@ describe("Live dashboard integration", () => {
       expect(compressed).toBeLessThanOrEqual(2 * 1024);
       const page = await request(address, "/sources");
       ui.main.innerHTML = mainContent(page.body);
-      const cells = () => [...ui.main.querySelectorAll("tbody tr")].map(row =>
-        [...row.querySelectorAll("th, td")].map(cell => cell.querySelector("time")?.getAttribute("datetime") ?? cell.textContent));
+      // Match the server cells to the live summary and its exact values in the drawer.
+      const cells = () => [...ui.main.querySelectorAll("[data-check-id]")].map(row =>
+        [...row.querySelectorAll("th, td:nth-child(2), [data-field]")].map(cell =>
+          cell.querySelector("time")?.getAttribute("datetime") ?? cell.textContent));
       const ssr = cells();
       if (workload === "mixed") {
         expect(ssr.find(row => row[0]?.startsWith("producer-02-internal"))?.[3]).toBe("loaded failed resources");
         expect(ssr.find(row => row[0]?.startsWith("producer-04-internal"))?.[3]).toBe("mounted");
       }
       const tables = () => ui.main.querySelectorAll<HTMLElement>(".table-scroll");
+      for (const group of ui.main.querySelectorAll("details")) group.open = true;
       const initial = tables();
       for (const table of initial) {
         expect(table.getAttribute("tabindex")).toBe("0");
@@ -469,7 +472,7 @@ describe("Live dashboard integration", () => {
       expect(ssr).toHaveLength(reports.length);
       for (const report of reports) {
         const link = ui.get<HTMLAnchorElement>(`a[href="/checks?check=${report.check}"]`);
-        expect(link.closest("tr")!.textContent).toContain(report.run_id);
+        expect(link.closest("[data-check-id]")!.textContent).toContain(report.run_id);
         expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
       }
       const search = ui.main.querySelector("input")!;
@@ -479,7 +482,7 @@ describe("Live dashboard integration", () => {
       search.value = "";
       search.dispatchEvent(new Event("input"));
       ui.get<HTMLButtonElement>('.filter-group button[data-focus="failures"]').click();
-      expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
+      expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["Failure", "Failure"] : ["Unavailable", "Unhealthy"]);
     });
   }, testTimeoutMs);
 

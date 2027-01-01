@@ -1,12 +1,26 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { h, Fragment } from "preact";
-import { countLabel } from "./shell";
-import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
-import { rowToggle, listFilters } from "./controls";
-import { rememberInventory } from "./row-focus";
-import { bootPage, stageMain, startLive } from "./live";
+import {
+  h,
+  Fragment,
+  reportTotals,
+  age,
+  exactTime,
+  relativeLabel,
+  rowToggle,
+  listFilters,
+  rememberReports,
+  bootPage,
+  stageMain,
+  startLive,
+  localizeReports,
+  arrange,
+  reportTable,
+  setText,
+  setCount,
+  reportCount,
+} from "./renderer";
 import type { FetchPage } from "./connection";
 import {
   type ExpectedCheck,
@@ -15,130 +29,267 @@ import {
   type SourceFilter,
   isSources,
   matches,
-  needsAttention,
   sourceBindings,
-  sourceRows,
+  reportGroups,
+  reportCounts,
 } from "./source";
 import { reportEvidence } from "./model";
-import { localizeTimes } from "./time";
 
 const timestamps = Object.entries({
   Observed: (check: ExpectedCheck) => check.latest?.observed_at_ms ?? null,
+  Received: (check: ExpectedCheck) => check.received_at_ms,
   "Last success": (check: ExpectedCheck) => check.last_success_at_ms,
   "Report due": (check: ExpectedCheck) => check.report_due_at_ms,
   "Success due": (check: ExpectedCheck) => check.success_due_at_ms,
 });
-const columns = ["Check", "Outcome", "Latest run", "Evidence", ...timestamps.map(([label]) => label)];
+const columns = ["Check", "Outcome", ...timestamps.map(([label]) => label)];
 
-function checkRow(check: ExpectedCheck, hidden: boolean) {
-  const { id, latest, collector } = check;
-  const outcome = latest?.outcome;
-  const tone = matches(check, "failures") ? "bad" : outcome === "success" || outcome === "healthy" ? "ok" : undefined;
-  return (
-    <tr
-      key={id}
-      data-check-id={id}
-      data-owner={"check:" + id}
-      data-version={latest && [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":")}
-      hidden={hidden}>
-      <th scope="row" data-label="Check" class="flex items-center gap-1.5 has-aria-expanded:flex-wrap">
-        <a href={`/checks?check=${encodeURIComponent(id)}`}>{id}</a>
-        <button {...rowToggle(id, id)} />
-        <span class="collector text-small text-muted"> {collector ?? "Job"}</span>
-        {check.missing && (
-          <span data-tone="warn">
-            Missing<span> report</span>
-          </span>
-        )}
-        {check.stale && (
-          <span data-tone="warn">
-            <span>Success </span>overdue
-          </span>
-        )}
-      </th>
-      <td data-label="Outcome">
-        <span class="pill" data-tone={tone}>
-          {outcome ?? (
-            <span>
-              No <span>current </span>result
+function createRow(id: string) {
+  const collector = <small class="collector" />;
+  const kind = <dd />;
+  const outcome = <span class="pill" />;
+  const warnings = <div class="warnings" />;
+  const run = <dd data-field="Latest run" />;
+  const evidence = <dd data-field="Evidence" />;
+  const times = timestamps.map(([label]) => ({
+    label,
+    summary: <td data-label={label} />,
+    exact: <dd data-field={label} />,
+  }));
+  const facts = times.map(({ label, exact }) => (
+    <>
+      <dt>{label}</dt>
+      {exact}
+    </>
+  ));
+  const drawer = "report-" + id;
+  const row = (
+    <tbody data-check-id={id} data-owner={"check:" + id}>
+      <tr>
+        <th scope="row" data-label="Check">
+          <a data-focus={"report:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+            {id}
+          </a>
+          <button {...rowToggle(id, id, drawer)} />
+          {collector}
+          {warnings}
+        </th>
+        <td data-label="Outcome">{outcome}</td>
+        {times.map((item) => item.summary)}
+      </tr>
+      <tr id={drawer} class="report-detail">
+        <td colspan={columns.length}>
+          <div class="report-facts">
+            <dl>
+              <dt class="mobile-detail">Type</dt>
+              {kind}
+              <dt>Latest run</dt>
+              {run}
+              <dt>Evidence</dt>
+              {evidence}
+            </dl>
+            <dl>{facts.slice(0, 3)}</dl>
+            <dl>{facts.slice(3)}</dl>
+          </div>
+        </td>
+      </tr>
+    </tbody>
+  );
+  let previous: ExpectedCheck | undefined;
+  return (check: ExpectedCheck) => {
+    const { latest, missing, stale } = check;
+    if (!previous) {
+      kind.textContent = check.collector ?? "Job";
+      collector.textContent = " " + kind.textContent;
+    }
+    if (!previous || previous.missing !== missing || previous.stale !== stale)
+      warnings.replaceChildren(
+        <>
+          {missing && <span data-tone="warn">Missing report</span>}
+          {stale && <span data-tone="warn">Success overdue</span>}
+        </>,
+      );
+    const failed = matches(check, "failures");
+    if (latest) {
+      const version = [latest.source, latest.run_id, new Date(latest.observed_at_ms).toISOString()].join(":");
+      if (row.dataset.version !== version) row.dataset.version = version;
+    } else delete row.dataset.version;
+    const result = latest?.outcome;
+    if (!previous || result !== previous.latest?.outcome) {
+      outcome.textContent = result ? result[0]!.toUpperCase() + result.slice(1) : "No current result";
+      if (failed) outcome.dataset.tone = "bad";
+      else if (result === "success" || result === "healthy") outcome.dataset.tone = "ok";
+      else delete outcome.dataset.tone;
+    }
+    setText(run, latest?.run_id ?? "—");
+    setText(evidence, (latest && reportEvidence(latest)) || "—");
+    for (const [index, [label, read]] of timestamps.entries()) {
+      const ms = read(check);
+      const deadline = label === "Report due" ? "missing" : label === "Success due" ? "stale" : undefined;
+      if (!previous || ms !== read(previous) || (deadline && previous[deadline] !== check[deadline])) {
+        const { summary, exact } = times[index]!;
+        const empty = deadline ? "Not set" : "—";
+        if (label === "Received" && ms === null)
+          summary.replaceChildren(
+            <span class="report-dash">—</span>,
+            <span class="report-none">No reports received</span>,
+          );
+        else summary.replaceChildren(age(ms, empty, deadline && check[deadline]));
+        exact.replaceChildren(exactTime(ms, empty));
+        exact.toggleAttribute("data-overdue", !!deadline && check[deadline]);
+      }
+    }
+    previous = check;
+    row.toggleAttribute("data-unreported", check.received_at_ms === null);
+    row.toggleAttribute("data-attention", failed || missing || stale);
+    return row;
+  };
+}
+
+type Group = ReturnType<typeof reportGroups>[number];
+
+function sourceSection(id: string, expanded: Set<string>) {
+  const heading = (
+    <h2 id={"reports-for-" + id} data-owner={"source:" + id}>
+      {id}
+    </h2>
+  );
+  const count = <span class="source-count" />;
+  const delivery = <span data-owner={"delivery:" + id} />;
+  const warnings = <span class="warnings" />;
+  const table = reportTable<ExpectedCheck>(columns, id, (check) => check.id, createRow, expanded, heading.id);
+  const container = (
+    <section data-source={id}>
+      <details>
+        <summary data-focus={"group:" + id}>
+          {heading}
+          {count}
+          {warnings}
+          {delivery}
+        </summary>
+        {table.scroll}
+      </details>
+    </section>
+  );
+  const details = container.querySelector("details")!;
+  let previous: Group | undefined;
+  // A large fleet can have hundreds of checks behind closed summaries. Build
+  // each table on first use, then keep its controls connected across refreshes.
+  let loaded = false;
+  details.addEventListener("toggle", () => {
+    if (!loaded && details.open && previous) {
+      table.update(previous.rows);
+      loaded = true;
+    }
+  });
+  function update(group: Group, open: boolean | undefined, visible: ReadonlySet<string>) {
+    const { source, rows, counts } = group;
+    if (open !== undefined) details.open = open;
+    const received = source.last_report_at_ms;
+    if (received !== previous?.source.last_report_at_ms) {
+      delivery.replaceChildren(<span class="source-context">Last delivery · </span>, age(received, "Never seen"));
+    }
+    const total = source.checks.length;
+    if (total !== previous?.source.checks.length || rows.length !== previous.rows.length) {
+      count.replaceChildren(
+        rows.length === total ? String(total) : rows.length + " of " + total,
+        <span class="source-context">{total === 1 ? " check" : " checks"}</span>,
+      );
+    }
+    const { failures, missing, stale } = counts;
+    if (
+      !previous ||
+      failures !== previous.counts.failures ||
+      missing !== previous.counts.missing ||
+      stale !== previous.counts.stale
+    )
+      warnings.replaceChildren(
+        <>
+          {failures > 0 && <span data-tone="bad">{failures} failed</span>}
+          {missing > 0 && <span data-tone="warn">{missing} missing</span>}
+          {stale > 0 && (
+            <span data-tone="warn">
+              {stale} {stale === 1 ? "success" : "successes"} overdue
             </span>
           )}
-        </span>
-      </td>
-      <td data-label="Latest run">{latest?.run_id}</td>
-      <td data-label="Evidence">{latest && reportEvidence(latest)}</td>
-      {timestamps.map(([label, read]) => (
-        <td key={label} data-label={label}>
-          <Stamp ms={read(check)} />
-        </td>
-      ))}
-    </tr>
-  );
+        </>,
+      );
+    previous = group;
+    if (details.open || loaded) {
+      table.update(rows, visible);
+      loaded = true;
+    }
+    return container;
+  }
+  return { update, scroll: table.scroll };
 }
 
 export function initSources(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = stageMain(doc, "sources");
   const host = (main ?? doc).querySelector<HTMLElement>("[data-vigilo-sources]");
   if (!host) return;
-  localizeTimes(host);
+  localizeReports(host);
   let mounted = false;
   let sources: Source[] | undefined;
+  let totalChecks = 0;
+  let sections = new Map<string, ReturnType<typeof sourceSection> | Element>();
   let bindings = new Map<string, SourceBinding>();
   for (const row of host.querySelectorAll<HTMLElement>("[data-check-id]")) {
     const source = row.closest<HTMLElement>("[data-source]")?.dataset.source;
     if (source) bindings.set(row.dataset.checkId!, { source });
   }
   const expanded = new Set<string>();
-  function render() {
+  const header = (
+    <div class="source-head" aria-hidden="true">
+      <span>Source</span>
+      <span>Checks</span>
+      <span>Needs attention</span>
+      <span>Last delivery</span>
+    </div>
+  );
+  function render(filtered = false) {
     if (!sources || !host) return;
-    const { restore } = rememberInventory(host, "#source-search");
-    const groups = [];
-    let matches = 0;
-    let checks = 0;
-    const search = state.query.trim().toLowerCase();
-    for (const source of sources) {
-      const rows = sourceRows(source, search, state.filter);
-      checks += source.checks.length;
-      if (!rows) continue;
-      matches += rows.length;
-      groups.push(
-        <section key={source.id} data-source={source.id}>
-          <h2 data-owner={"source:" + source.id}>
-            {source.id}
-            <Icon path={sourceIcon} />
-          </h2>
-          {rows.length ? (
-            <>
-              <div data-owner={"delivery:" + source.id}>
-                Last delivery{" "}
-                {source.last_report_at_ms === null ? "Never seen" : <Stamp ms={source.last_report_at_ms} />}
-              </div>
-              <Table
-                id={source.id}
-                rows={rows}
-                attention={needsAttention}
-                row={checkRow}
-                expanded={expanded}
-                refresh={render}
-                focus={"source:" + source.id}
-                columns={columns}
-              />
-            </>
+    const { visible, restore } = rememberReports(host, "#source-search");
+    const matches = reportGroups(sources, state.query, state.filter);
+    const shown = matches.reduce((sum, group) => sum + group.rows.length, 0);
+    reportTotals(
+      doc,
+      reportCount(sources.length, matches.length, "source"),
+      " · " + reportCount(totalChecks, shown, "expected check"),
+    );
+    const next = new Map<string, ReturnType<typeof sourceSection> | Element>();
+    const scroll = new Map<JSX.Element, number>();
+    const groups = matches.map((group) => {
+      const id = group.source.id;
+      const known = sections.get(id);
+      if (!group.rows.length) {
+        const empty =
+          known instanceof Element ? (
+            known
           ) : (
-            <p>No expected checks.</p>
-          )}
-        </section>,
-      );
-    }
-    if (groups.length) {
-      const count = (shown: number, total: number, noun: string) =>
-        (shown === total ? "" : shown + " of ") + countLabel(total, noun);
-      groups.unshift(
-        <small role="status">
-          {count(groups.length, sources.length, "source")} · {count(matches, checks, "expected check")}
-        </small>,
-      );
-    } else
+            <section data-source={id}>
+              <h2 data-owner={"source:" + id}>{id}</h2>
+              <p>No expected checks</p>
+            </section>
+          );
+        next.set(id, empty);
+        return empty;
+      }
+      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded);
+      next.set(id, view);
+      // Keep the operator's disclosures during polling, including the first read.
+      let open = !known || known instanceof Element || filtered ? group.exact || matches.length <= 4 : undefined;
+      if (!mounted) {
+        const previous = host.querySelector('[data-source="' + id + '"]');
+        const offset = previous?.querySelector(".table-scroll")?.scrollLeft;
+        if (offset) scroll.set(view.scroll, offset);
+        if (!state.query && state.filter === "all") open = previous?.querySelector("details")?.open ?? open;
+      }
+      return view.update(group, open, visible);
+    });
+    sections = next;
+    if (groups.length > 4) groups.unshift(header);
+    if (!groups.length)
       groups.push(
         <p>
           {sources.length ? (
@@ -155,53 +306,56 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
           )}
         </p>,
       );
-    const scroll = new Map<string, number>();
-    for (const section of host.querySelectorAll<HTMLElement>("section[data-source]")) {
-      const left = section.querySelector(".table-scroll")?.scrollLeft;
-      if (left) scroll.set(section.dataset.source!, left);
-    }
     if (!mounted) {
       host.before(toolbar);
       host.replaceChildren();
       mounted = true;
     }
-    draw(groups, host);
+    arrange(host, groups);
     restore();
-    for (const [id, left] of scroll) {
-      const table = host.querySelector(`[data-source="${id}"] .table-scroll`);
-      if (table) table.scrollLeft = left;
-    }
+    for (const [table, left] of scroll) table.scrollLeft = left;
   }
 
+  const labels = [
+    ["all", "All"],
+    ["failures", "Failed"],
+    ["missing", "Missing"],
+    ["stale", "Overdue"],
+  ] as const;
+  const options: [SourceFilter, string, HTMLElement][] = labels.map((option) => [
+    ...option,
+    doc.createElement("strong"),
+  ]);
   const { state, toolbar, popstate } = listFilters<SourceFilter>(
     doc,
     {
       id: "source-search",
       label: "Search sources and checks",
-      placeholder: "Filter by source or check ID",
-      groupLabel: "Filter reported checks",
-      options: [
-        ["all", "All"],
-        ["failures", "Failures"],
-        ["missing", "Missing reports"],
-        ["stale", "Overdue successes"],
-      ],
+      placeholder: "Source or check ID",
+      groupLabel: "Filter checks by failure, missing report or overdue success (totals for all checks)",
+      options,
     },
-    render,
+    () => render(true),
   );
   return startLive(doc, fetchFn, {
     popstate,
+    relativeLabel,
     async update(load, signal, beforeCommit) {
       const body = await load("/api/v1/sources", isSources);
       await beforeCommit(signal);
       signal.throwIfAborted();
       bindings = sourceBindings(bindings, body.sources);
       sources = body.sources;
+      const counts = reportCounts(sources.flatMap((source) => source.checks));
+      totalChecks = counts.all;
       render();
+      for (const [key, , count] of options)
+        setCount(count, counts[key], key === "all" ? undefined : key === "failures" ? "bad" : "warn");
     },
     unauthorized() {
       sources = undefined;
       bindings.clear();
+      sections.clear();
       toolbar.remove();
       host.replaceChildren();
     },

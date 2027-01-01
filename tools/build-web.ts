@@ -27,8 +27,7 @@ const targetDir = resolve(root, outDir);
 // the development watcher checks the emitted bytes against the files on disk.
 export const builtAssets = new Map<string, string>();
 
-// Each page loads one shared module. The two Preact views share their
-// live controls and clock with the renderer, keeping the DOM helpers separate.
+// Reporting shares its tables, controls and clock independently of the check inventory.
 const runtime: Bun.BunPlugin = {
   name: "shared-runtime",
   setup(build) {
@@ -39,7 +38,7 @@ const runtime: Bun.BunPlugin = {
 const renderer: Bun.BunPlugin = {
   name: "shared-renderer",
   setup(build) {
-    build.onResolve({ filter: /^(preact(\/jsx-runtime)?|\.\/(live|time|controls|row-focus))$/ }, () => ({ path: "./renderer.js", external: true }));
+    build.onResolve({ filter: /^\.\/renderer$/ }, () => ({ path: "./renderer.js", external: true }));
   },
 };
 
