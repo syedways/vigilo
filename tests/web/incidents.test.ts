@@ -71,7 +71,7 @@ function expectInterruptedAttempt(root: ParentNode) {
 }
 
 describe("Incidents dashboard", () => {
-  it("distinguishes an empty history from an exact check filter across submission and Back", async () => {
+  it("describes empty incident results using the applied filters across submission and Back", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents");
     const form = ui.get("form");
     form.insertAdjacentHTML("beforeend", '<a href="/incidents">Clear filters</a>');
@@ -99,7 +99,12 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     expect(check.value).toBe("");
     expect(state.value).toBe("firing");
+    expect(ui.get("#incident-list").textContent).toBe("No open incidents.");
     expect(clear.hidden).toBe(false);
+    state.value = "recovered";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(ui.get("#incident-list").textContent).toBe("No recovered incidents.");
     ui.triggerPopState("/incidents");
     await nextTurn();
     expect(state.value).toBe("");

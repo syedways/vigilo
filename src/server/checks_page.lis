@@ -32,7 +32,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           </th>
           {{if $.HasGroups}}<td data-caption='Group'>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
           <td data-field='kind'>{{.Kind}}</td>
-          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span>{{if .OpenId}} <a data-focus='open:{{.Id}}' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}}</a>{{end}}</td>
+          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span>{{if .OpenId}} · <a data-focus='open:{{.Id}}' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}}</a>{{end}}</td>
           <td data-version='{{.Version}}'{{if eq .Duration \"—\"}} class='blank'{{end}} data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}

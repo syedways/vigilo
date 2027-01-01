@@ -320,6 +320,27 @@ describe("Live Sources", () => {
     expect(document.activeElement).toBe(ui.get("details[open] a"));
   });
 
+  it("keeps report times expanded when the source is collapsed before the first live update", async () => {
+    using ui = createDomHarness("sources");
+    const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
+    const source = { id: "nas", last_report_at_ms: null, checks: [...others, quiet] };
+    ui.get("[data-vigilo-sources]").innerHTML = `<section data-source="nas"><details>
+      <summary data-focus="group:nas">nas</summary>
+      <table><tbody><tr data-check-id="backup" data-owner="check:backup"><td>
+        <details open><summary data-focus="fields:backup">Times</summary></details>
+      </td></tr></tbody></table>
+    </details></section>`;
+    const live = ui.start(async () => jsonResponse({ sources: [source] }));
+    await live.refresh();
+    const group = ui.get<HTMLDetailsElement>('[data-source="nas"] details');
+    expect(group.open).toBe(false);
+    group.open = true;
+    group.dispatchEvent(new Event("toggle"));
+    const row = ui.get('[data-check-id="backup"]', group);
+    expect(row.hidden).toBe(false);
+    expect(ui.get(".row-toggle", row).getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("orders source summaries by urgency and preserves open investigations through polling", async () => {
     using ui = createDomHarness("sources");
     const others = Array.from({ length: 32 }, (_, i) => ({

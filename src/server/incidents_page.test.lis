@@ -495,6 +495,24 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
 }
 
 #[test]
+fn empty_incident_page_describes_the_applied_filters() -> Result<(), error> {
+  let handler = new_handler(Auth.Disabled)?
+  let cursor = cursor_for("incidents:list", 1)
+  for (query, message) in [
+    ("", "No incidents recorded."),
+    ("state=firing", "No open incidents."),
+    ("state=recovered", "No recovered incidents."),
+    ("state=recovered&check=api", "No incidents match the active filters."),
+    (f"state=recovered&cursor={cursor}", "No incidents on this page."),
+  ] {
+    let (code, body) = get_page(handler, f"/incidents?{query}")
+    assert code == http.StatusOK
+    assert body.contains(f"<p>{message}</p>")
+  }
+  Ok(())
+}
+
+#[test]
 fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-monitoring-")?
   defer {

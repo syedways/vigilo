@@ -67,7 +67,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     {{if .NextHref}}<p><a id='older-{{.Filter}}' href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
-  <p>{{if .LatestHref}}No incidents on this page.{{else if or .Check .State}}No incidents match the active filters.{{else}}No incidents recorded.{{end}}</p>
+  <p>{{if .LatestHref}}No incidents on this page.
+    {{- else if .Check}}No incidents match the active filters.
+    {{- else if eq .State \"firing\"}}No open incidents.
+    {{- else if eq .State \"recovered\"}}No recovered incidents.
+    {{- else}}No incidents recorded.{{end}}</p>
 {{end}}
 {{if .Silences}}
 <h2>Maintenance silences</h2>

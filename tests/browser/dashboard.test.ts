@@ -225,15 +225,15 @@ describe("Embedded dashboard in Chromium", () => {
 
     await visit(page, "/incidents?check=media-volume");
     expect(await page.locator("#incident-list .incident-row").count()).toBe(1);
-    const footer = page.locator("body > footer");
-    expect((await footer.boundingBox())!.y).toBeLessThan(900);
+    expect(await page.locator("body > footer").evaluate(inViewport)).toBe(true);
   }, timeout);
 
-  it("keeps the dashboard footer links on one line on phones", async ({ dashboard: { page } }) => {
-    await visit(page, "/incidents");
+  it("fits the selected state and footer on a short incident page", async ({ dashboard: { page } }) => {
+    await visit(page, "/incidents?state=recovered");
     const links = page.locator(".footbar > .flow a");
-    for (const width of [320, 375]) {
+    for (const width of [320, 375, 768]) {
       await page.setViewportSize({ width, height: 812 });
+      expect(await page.locator("body > footer").evaluate(inViewport), String(width)).toBe(true);
       const boxes = await links.evaluateAll(items => items.map(link => {
         const { top, width, height } = link.getBoundingClientRect();
         return { top, width, height };
@@ -241,6 +241,29 @@ describe("Embedded dashboard in Chromium", () => {
       expect(new Set(boxes.map(box => box.top)).size, String(width)).toBe(1);
       expect(boxes.every(box => box.width >= 24 && box.height >= 40)).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    await page.setViewportSize({ width: 320, height: 812 });
+    const state = page.getByLabel("Filter by incident state");
+    expect(await state.inputValue()).toBe("recovered");
+    // Native selects can ellipsize the value without increasing scrollWidth.
+    expect(await state.evaluate(el => {
+      const full = el.cloneNode(true) as HTMLElement;
+      full.style.cssText = "position:absolute;width:max-content";
+      el.after(full);
+      const fits = el.clientWidth >= full.clientWidth;
+      full.remove();
+      return fits;
+    })).toBe(true);
+    expect((await state.boundingBox())!.y).toBe((await page.getByRole("link", { name: "Clear filters" }).boundingBox())!.y);
+
+    const session = await page.context().newCDPSession(page);
+    const top = page.getByRole("link", { name: "Back to Top" });
+    for (const [width, standard] of [[320, 22], [380, 20], [640, 32]] as const) {
+      await page.setViewportSize({ width, height: 812 });
+      await session.send("Page.setFontSizes", { fontSizes: { standard } });
+      expect((await top.boundingBox())!.y).toBeGreaterThan((await links.first().boundingBox())!.y);
+      expect(await top.evaluate(link => getComputedStyle(link).borderLeftWidth)).toBe("0px");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     }
   }, timeout);
 
@@ -323,7 +346,8 @@ describe("Embedded dashboard in Chromium", () => {
     }
     await snapshot.goto("/checks?q=media&status=attention");
     expect(await snapshot.locator("tr[data-check-id]").count()).toBe(1);
-    expect(await snapshot.locator(media).innerText()).toContain("Open #");
+    expect(await snapshot.locator(media).innerText()).toContain(" · Open #");
+    expect(await snapshot.getByRole("link", { name: "Clear filters" }).evaluate(link => link.getClientRects().length)).toBe(1);
     await snapshot.goto("/checks?q=media&status=up");
     expect(await snapshot.locator("tr[data-check-id]").count()).toBe(0);
     expect(await snapshot.getByText("No checks match the active filters.").isVisible()).toBe(true);

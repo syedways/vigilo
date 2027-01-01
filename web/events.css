@@ -33,8 +33,8 @@
   form.toolbar input {
     @apply basis-32 phone:basis-full;
   }
-  form.toolbar select {
-    @apply phone:basis-28;
+  form.toolbar :is(button, a) {
+    @apply max-[22rem]:px-2;
   }
   #incident-list h2 {
     margin-bottom: 0.5rem;
