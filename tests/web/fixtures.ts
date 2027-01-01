@@ -107,9 +107,9 @@ const pages = {
   },
   incidents: {
     init: initIncidents,
-    html: `<form><input name="check"><select name="state">
+    html: `<div data-vigilo-incidents><form><input name="check"><select name="state">
       <option value=""></option><option>recovered</option><option>firing</option>
-    </select></form><div data-vigilo-incidents></div>`,
+    </select></form></div>`,
   },
   agents: { init: initAgents, html: table },
   resources: { init: initResources, html: "<div data-vigilo-resources></div>" },

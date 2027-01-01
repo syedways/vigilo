@@ -138,13 +138,13 @@ export function inventory(
             renderCheckGroups();
           }}>
           <option value="id" selected={sort === "id"}>
-            Check ID
+            Sort by ID
           </option>
           <option value="name" selected={sort === "name"}>
-            Name
+            Sort by name
           </option>
           <option value="duration" selected={sort === "duration"}>
-            Longest duration
+            Sort by longest duration
           </option>
         </select>
         {groupSelectEl}

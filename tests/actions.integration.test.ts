@@ -251,6 +251,8 @@ it("delivers opening, recovery, and failure-only automations once across restart
       expect(html.body).toContain(`<h3 id='${section}' tabindex='-1'>`);
     }
     expect(html.body).toContain("<th scope='col'>Next attempt</th>");
+    expect(html.body).toContain("<td>HTTP GET</td>");
+    expect(html.body).toContain("<span class='pill' data-tone='ok'>Succeeded</span>");
     expect(html.body).toContain(`<td>${execution.duration_ms} ms</td>`);
     for (const secretText of [ntfyTopic, hookSecret, wakeSecret, sensitiveBody]) {
       expect(html.body).not.toContain(secretText);

@@ -2,6 +2,7 @@
 /** SidebarFilter — text input that filters the adjacent Sidebar. Its key
  *  (`filterSidebar` in src/lib/shortcuts.ts, "/" by default) focuses it. */
 import { shortcutLabel } from "@cloudflare/nimbus-docs/client";
+import FilterClear from "@/components/ui/search/FilterClear.astro";
 import { cn } from "@/lib/cn";
 import { shortcuts } from "@/lib/shortcuts";
 import type { HTMLAttributes } from "astro/types";
@@ -19,11 +20,12 @@ const key = shortcuts.filterSidebar;
     data-nb-sidebar-filter-input
     type="search"
     placeholder={label}
-    class:list={["peer w-full rounded-md border border-border bg-card py-1.5 ps-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring", key ? "pe-9 [&:not(:placeholder-shown)]:pe-2" : "pe-2"]}
+    class="peer w-full rounded-md border border-border bg-card py-1.5 ps-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring pe-9"
     aria-label={label}
     data-nb-shortcut-for={key || undefined}
     autocomplete="off"
   />
+  <FilterClear />
   {/* The key's hint. Hidden once the input is focused or has a value. */}
   {key && <kbd
     aria-hidden="true"

@@ -176,7 +176,7 @@ function initPersistence(root: HTMLElement): (() => void) | null {
     if (!active) return;
     const box = scrollHost.getBoundingClientRect();
     const item = active.getBoundingClientRect();
-    if (item.top < box.top || item.bottom > box.bottom) {
+    if (item.top < box.top + 16 || item.bottom > box.bottom - 16) {
       scrollHost.scrollTop += item.top - box.top - box.height / 2 + item.height / 2;
     }
   }
@@ -240,10 +240,9 @@ function initPersistence(root: HTMLElement): (() => void) | null {
   document.documentElement.setAttribute("data-nb-sidebar-shortcut-bound", "");
 
   onShortcut(shortcuts.filterSidebar, (e) => {
-    // One tree per page now: the filter input travels with it between the
-    // rail and the drawer, so take the first visible input.
+    // On the API index the endpoint filter takes the place of the sidebar filter.
     const input = Array.from(
-      document.querySelectorAll<HTMLInputElement>("[data-nb-sidebar-filter-input]"),
+      document.querySelectorAll<HTMLInputElement>("[data-nb-sidebar-filter-input], [data-nb-ix-input]"),
     ).find((candidate) => candidate.offsetParent !== null);
     if (!input) return;
     e.preventDefault();

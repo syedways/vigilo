@@ -252,13 +252,15 @@ describe("Checks dashboard", () => {
     const settings = () => ui.get<HTMLDetailsElement>(".settings");
     const breakdown = () => ui.get<HTMLDetailsElement>(".chart-alt");
     expect(settings().open).toBe(false);
+    expect(ui.main.querySelector('[data-vigilo-history] [data-label="Detail"]')).toBeNull();
     expect(ui.get('[href="#check-history"]').textContent).toBe("History");
     expect(ui.get("#check-history").getAttribute("tabindex")).toBe("-1");
     settings().open = true;
     breakdown().open = true;
     ui.get("#settings").focus();
-    samples.unshift(timeout(9));
+    samples.unshift({ ...timeout(9), detail: "read timed out" });
     await live.refresh();
+    expect(ui.get('[data-vigilo-history] td[data-label="Detail"]').textContent).toBe("read timed out");
     expect(ui.get(".chart-summary").textContent).toContain("0 of 2 passed");
     expect(settings().open).toBe(true);
     expect(breakdown().open).toBe(true);
@@ -546,7 +548,11 @@ describe("Checks dashboard", () => {
     expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("7s overdue");
     expect(panel.querySelector('[data-field="Report due"] [data-policy-clock]')?.textContent).toBe("");
     expect(ui.get(".check-detail").textContent).not.toContain("Report or success overdue");
-    expect(panel.textContent).toContain("Reported success");
+    expect(ui.get(".detail-badges").textContent).toContain("Reported");
+    const outcomes = ui.get<HTMLDetailsElement>("[data-policy-trend] details");
+    expect(outcomes.open).toBe(false);
+    expect(outcomes.textContent).toContain("Reported success");
+    outcomes.open = true;
     const link = ui.get('[data-focus="policy-link"]');
     expect(link.getAttribute("href")).toBe("/sources?q=backup");
     const chart = ui.get(".charts-grid");
@@ -558,6 +564,7 @@ describe("Checks dashboard", () => {
       expect(ui.get('[data-focus="policy-link"]')).toBe(link);
       expect(document.activeElement).toBe(link);
       expect(ui.get(".charts-grid")).toBe(chart);
+      expect(outcomes.open).toBe(true);
     }
     job_timing.last_success_at_ms = 6000;
     job_timing.success_due_at_ms = 9000;

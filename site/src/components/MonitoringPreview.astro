@@ -28,7 +28,7 @@ const ratio = (view: "desktop" | "phone") => {
   </div>
   {screenshots.map(({ title, alt, images }, i) => (
     <figure>
-      <div class="frame" role="region" aria-label={title} tabindex="0">
+      <div class="frame" data-screenshot-frame role="region" aria-label={title} tabindex="0">
         <DashboardPicture images={images} alt={alt} />
       </div>
       <figcaption>{title} <span>{i + 1} / {screenshots.length}</span></figcaption>
@@ -43,11 +43,34 @@ const ratio = (view: "desktop" | "phone") => {
   <slot />
 </div>
 
+<script>
+  import { mount } from "@cloudflare/nimbus-docs/client";
+
+  mount("[data-screenshot-frame]", (frame) => {
+    const update = () => {
+      frame.toggleAttribute("data-more-below", frame.scrollHeight - frame.clientHeight - frame.scrollTop > 1);
+    };
+    // Opening the gallery, changing the slide or theme and resizing can all
+    // change the available scroll distance without a scroll event.
+    const resize = new ResizeObserver(update);
+    resize.observe(frame);
+    frame.querySelectorAll("img").forEach((image) => resize.observe(image));
+    frame.addEventListener("scroll", update);
+    return () => {
+      resize.disconnect();
+      frame.removeEventListener("scroll", update);
+    };
+  });
+</script>
+
 <style>
   /* A long phone capture scrolls inside the gallery, keeping its controls in view. */
   .frame {
     max-width: 100%; max-height: 100%; overflow: auto; overscroll-behavior: contain;
     pointer-events: auto; border-radius: .75rem; outline-offset: -2px;
+  }
+  .frame[data-more-below] {
+    mask-image: linear-gradient(black calc(100% - min(3rem, 15%)), transparent);
   }
   .frame:focus-visible { outline: 2px solid var(--nb-brand); }
   .preview {

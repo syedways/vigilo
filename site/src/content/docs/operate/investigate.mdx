@@ -42,13 +42,15 @@ all ongoing outages.
 1. Open **Incidents**. From a check’s details, **Incidents** fills in the
    check ID for you. Otherwise, enter `homepage` or your own ID in **Exact check ID**.
    Choose **All states** and select **Apply** to include recoveries.
-2. Compare the check ID, source and failure reason. Expand a row for exact
-   times. Select the incident number matching the outage. Use **Older open
+2. Compare the check ID, source and failure reason. For a recovered incident,
+   **Duration** shows how long it was open. Expand a row for exact times.
+   Select the incident number matching the outage. Use **Older open
    incidents** or **Older recovered incidents** to go further back and
    **Latest incidents** to return. Save the incident URL to share the
    selection with another admin.
-3. Read **Opened**, **Recovered** if present, and **Last evidence**.
-   When several events share a timestamp, Vigilo lists their labels together.
+3. Compare **Opened** with **Last evidence** or **Recovered**. If the
+   latest success or evidence came at the moment of recovery, Vigilo
+   shows that time once under **Recovered**.
    Under **Transitions**, look for the move to **Open**. Check its
    failure count and HTTP status. Then find the recovery and its success
    count. A later success can replace the latest evidence while the

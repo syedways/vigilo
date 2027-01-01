@@ -50,6 +50,14 @@
     @apply flex flex-wrap justify-center gap-[.4rem] self-start text-small text-pretty tablet:text-[.8rem];
     color: var(--color-soft);
   }
+  .metrics > div > span:last-child {
+    display: block;
+    text-wrap: balance;
+    a + a {
+      white-space: nowrap;
+      margin-inline-start: 0.6em;
+    }
+  }
   @variant compact {
     .metrics {
       @apply block text-left;
@@ -111,10 +119,10 @@
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
   }
   .metrics a[href$="=attention"] {
-    @apply text-bad;
+    color: var(--color-bad);
   }
   .metrics a[href$="=pending"] {
-    @apply text-warn;
+    color: var(--color-warn);
   }
   .open-incidents {
     @apply pb-3 tablet:px-3.5 tablet:py-2.5 short:pt-4;
@@ -126,8 +134,15 @@
   .open-incidents .incident-row {
     padding-left: 0;
   }
+  .open-incidents strong {
+    font-weight: 400;
+    font-size: 0.84rem;
+  }
   .open-incidents .card-label {
-    @apply block text-right;
+    display: block;
+    @media (width > 680px) {
+      text-align: right;
+    }
   }
   .open-incidents small {
     @apply col-span-full;

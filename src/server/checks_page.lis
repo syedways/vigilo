@@ -61,8 +61,8 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     <div data-owner='availability:{{$.Selected}}:{{.Days}}'>
       <dt>{{.Window}}</dt>
       <dd><strong>{{.Uptime}}</strong></dd>
-      <dd>{{.Up}} up · {{.Down}} down</dd>
-      <dd>{{.Covered}} covered · {{.Unknown}} unknown</dd>
+      <dd>{{.Up}} up\n{{.Down}} down</dd>
+      <dd>{{.Covered}} covered\n{{.Unknown}} unknown</dd>
     </div>
     {{end}}
   </dl>
@@ -81,6 +81,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </dl>
     {{end}}
     {{if .Readings}}
+    {{if $.JobReports}}<details class='chart-alt'><summary id='outcomes'>Recent outcomes</summary>{{end}}
     <dl class='detail-grid'>
       {{range .Readings}}
       <div data-owner='trend:{{$.Selected}}:{{.Id}}'>
@@ -88,6 +89,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </div>
       {{end}}
     </dl>
+    {{if $.JobReports}}</details>{{end}}
     {{else}}<p>No observations.</p>{{end}}
   </section>
   {{end}}{{end}}
@@ -103,7 +105,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <th scope='col'>HTTP status</th>
             <th scope='col'>TLS expiry</th>
             <th scope='col'>Duration</th>
-            <th scope='col'>Detail</th>
+            {{if .HasDetail}}<th scope='col'>Detail</th>{{end}}
           </tr>
         </thead>
         <tbody>
@@ -115,7 +117,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .TlsExpiresAt}}</td>
             <td data-field='duration'>{{.Duration}}</td>
-            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            {{if $.HasDetail}}<td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>{{end}}
           </tr>
           {{end}}
         </tbody>
@@ -139,6 +141,8 @@ pub struct ChecksPage {
   pub settings: Slice<CheckSetting>,
   pub availability: Slice<AvailabilityRow>,
   pub trend: PolicyTrend,
+  pub job_reports: bool,
+  pub has_detail: bool,
   pub samples: Slice<CheckReading>,
 }
 
@@ -418,6 +422,8 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       |summary| summary.windows.map(availability_row),
     ),
     trend: policy_trend(snapshot),
+    job_reports: snapshot.settings.job_timing.is_some(),
+    has_detail: readings.any(|sample| sample.detail != ""),
     samples: readings,
   }
 }

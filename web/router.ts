@@ -193,13 +193,13 @@ function importRoute(
 }
 
 const INCIDENTS_FORM =
-  '<form class="toolbar" action="/incidents" method="get">' +
+  '<div data-vigilo-incidents=""><form class="toolbar" action="/incidents" method="get">' +
   '<input name="check" type="search" aria-label="Filter by exact check ID" placeholder="Exact check ID" pattern="[a-z0-9_\\-]+">' +
   '<select name="state" aria-label="Filter by incident state">' +
   '<option value="">All states</option><option value="firing">Open</option><option value="recovered">Recovered</option>' +
   "</select>" +
   '<button type="submit">Apply</button><a href="/incidents">Clear filters</a>' +
-  '</form><div data-vigilo-incidents=""></div>';
+  "</form></div>";
 
 function createMain(doc: Document, page: PageId, url: URL, monitorAllowed?: boolean): HTMLElement {
   const main = doc.createElement("main");

@@ -23,6 +23,8 @@
 }
 .vigilo-home .intro { text-align: center; padding: clamp(3.125rem, 4.1vw, 4.25rem) 1.125rem 0; }
 .vigilo-home h1 { font-size: clamp(4.1rem, 6.1vw, 5.6rem); line-height: 1; letter-spacing: -.057em; }
+/* Include the italic descenders in the heading box without shifting the lede. */
+.vigilo-home .intro h1 { padding-bottom: .14em; margin-bottom: -.14em; }
 .vigilo-home :is(h1, .story h2) em {
   display: block;
   font: italic 400 1.085em/1 Fraunces, serif;

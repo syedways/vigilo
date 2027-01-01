@@ -46,7 +46,7 @@ function History({ trend }: { trend: Trend | null | undefined }) {
             preserveAspectRatio="none">
             <title>{label}</title>
             {trend.up && <path d={trend.up} />}
-            {trend.down && <path class="stroke-fail" d={trend.down} />}
+            {trend.down && <path stroke="var(--color-fail)" d={trend.down} />}
           </svg>
         ) : (
           label
@@ -180,6 +180,9 @@ export function groupRenderer(
     const code = latest?.status_code;
     const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     if (row.reading !== reading) {
+      setText(type, kindLabel(kind) + (recent.limit && code ? " " + code : ""));
+      if (recent.limit && code) type.dataset.version = observation["data-version"];
+      else delete type.dataset.version;
       setText(row.sampled, latest ? "Latest check · " + localTime(latest.checked_at_ms) : "No results yet");
       while (type.nextElementSibling) type.nextElementSibling.remove();
       element.append(
@@ -188,12 +191,7 @@ export function groupRenderer(
             <span class="pill" data-tone={checkOutcomeTone(check)}>
               {checkOutcomeLabel(check, state.server?.in_startup_grace)}
             </span>
-            {recent.limit > 0 && (
-              <small class="check-reason">
-                {code ? `HTTP ${code}` : reason}
-                {code && reason && <span> · {reason}</span>}
-              </small>
-            )}
+            {recent.limit > 0 && reason && <small class="check-reason">{reason}</small>}
           </td>
           {!recent.limit && (
             <>
@@ -299,7 +297,7 @@ export function groupRenderer(
       const target = href(check.id);
       const selected = state.selection?.id === check.id;
       const row = rows.get(check.id) ?? createRow(check);
-      const { element, link, facts, toggle } = row;
+      const { link, facts, toggle } = row;
       const title = label(check);
       if (row.label !== title || row.check.name !== check.name) {
         setText(link, check.name);
@@ -312,17 +310,12 @@ export function groupRenderer(
           facts.prepend(<code class={duplicate ? "check-id" : "check-id check-extra"}>{check.id}</code>);
         row.label = title;
       }
-      if (element.dataset.kind !== check.kind) {
-        element.dataset.kind = check.kind;
-        setText(row.kind, kindLabel(check.kind));
-      }
       if (row.external !== check.link) {
         facts.querySelector("[data-check-ext]")?.remove();
         const ext = safeHttpUrl(check.link);
         if (ext)
           facts.append(
             <span data-check-ext="">
-              {" "}
               <a data-field="target" href={ext} rel="noopener noreferrer">
                 Open target
               </a>

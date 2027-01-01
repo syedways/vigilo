@@ -124,7 +124,9 @@ describe("Incidents dashboard", () => {
     more.click();
     const row = ui.get('[data-owner="incident:14"]');
     expect(row.hidden).toBe(false);
-    expect(get(".history-header", row).textContent).toContain("backup-14 · Source host-14");
+    expect(Array.from(row.querySelectorAll(".history-header small span"), span => span.textContent))
+      .toEqual(["backup-14", "Source host-14"]);
+    expect(get(".card-label", row).textContent).toContain("Duration 1s");
     expect(get('[data-tone="bad"]', row).textContent).toBe("1 failed");
     expect(get("time[data-relative]", row).getAttribute("datetime")).toBe("1970-01-01T00:00:02.000Z");
     get("button", row).click();
@@ -135,6 +137,8 @@ describe("Incidents dashboard", () => {
 
   it("shows clock differences for open and recovered incidents without clamping to zero", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
+    const form = ui.get("form");
+    const input = ui.get<HTMLInputElement>("[name=check]");
     const future = Date.now() + 60_000;
     const item = { ...firing, id: 1, opened_at_ms: future, last_evidence_at_ms: future };
     let closed = false;
@@ -147,7 +151,14 @@ describe("Incidents dashboard", () => {
       "/api/v1/action-summaries": () => summaries([1]),
     }));
     for (closed of [false, true]) {
+      input.focus();
+      input.value = "unsubmitted";
       await live.refresh();
+      expect(form.previousElementSibling).toBe(ui.get(".check-detail"));
+      expect(form.nextElementSibling).toBe(ui.get("#incident-list"));
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("unsubmitted");
+      if (closed) expect(ui.get(".incident-row .card-label").textContent).toContain("Unavailable (clock difference)");
       expect(ui.live.textContent).toContain("Live");
       expect(ui.get(".check-detail").textContent).toContain("Unavailable (clock difference)");
       expect(ui.get(".incident-facts").textContent).toContain("No notifications or automations recorded.");
@@ -190,12 +201,14 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     const dates = () => Array.from(ui.main.querySelectorAll(".detail-grid time"), stamp => stamp.getAttribute("datetime"));
     expect(dates()).toEqual(["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:02.000Z"]);
-    expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last success · Last evidence");
+    expect(Array.from(ui.main.querySelectorAll(".detail-grid dt"), el => el.textContent))
+      .toEqual(["Opened", "Recovered", "Duration"]);
     expect(ui.get('[data-owner^="diagnostic:"] p').textContent).toBe("Consecutive results · 2 successes");
     item.last_success_at_ms = 1500;
     await live.refresh();
     expect(ui.get('[data-field="last_success"] time').getAttribute("datetime")).toBe("1970-01-01T00:00:01.500Z");
-    expect(ui.get(".detail-grid").textContent).toContain("Recovered · Last evidence");
+    expect(Array.from(ui.main.querySelectorAll(".detail-grid dt"), el => el.textContent))
+      .toEqual(["Opened", "Recovered", "Last success", "Duration"]);
     expect(ui.get('[data-field="recovered"] time').title).toBe(localTime(2000));
   });
 
@@ -224,6 +237,7 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     expect(ui.get(".timeline").textContent).toMatch(/Unexpected response HTTP 503.*2 successes.*HTTP 200/s);
     expect(ui.get(".timeline").textContent).not.toContain("server");
+    expect(ui.get(".incident-row small").textContent).toContain("Source Vigilo server");
     expect(ui.get(".check-detail").textContent.match(/503/g)).toHaveLength(1);
     expect(ui.get(".check-detail").textContent.match(/2 successes/g)).toHaveLength(1);
     item.detail = "gateway refused the request";
@@ -260,7 +274,7 @@ describe("Incidents dashboard", () => {
   it.each(["firing", "recovered"])("keeps server content when the %s incident list is malformed", async state => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?state=" + state + "&check=backup");
     const host = ui.get("[data-vigilo-incidents]");
-    host.textContent = "Last known incidents";
+    host.append("Last known incidents");
     const unexpected: string[] = [];
     const invalid = state === "recovered" ? [{ state, recovered_at_ms: null }] : [
       { recovered_at_ms: 2 }, { state: "recovered", recovered_at_ms: 1 }, { check_id: "other" },
@@ -278,7 +292,7 @@ describe("Incidents dashboard", () => {
     for (fields of invalid) {
       await live.refresh();
       expect(unexpected).toEqual([]);
-      expect(host.textContent).toBe("Last known incidents");
+      expect(host.textContent).toContain("Last known incidents");
       expect(ui.live.textContent).toContain("Disconnected");
     }
   });
@@ -423,6 +437,11 @@ describe("Incidents dashboard", () => {
     const text = ui.main.textContent;
     const failedCounts = Array.from(ui.main.querySelectorAll('.incident-row [data-tone="bad"]'), node => node.textContent);
     expect(failedCounts).toContain("2 failed");
+    expect(ui.get('[data-owner="notification:7"] .pill').dataset.tone).toBe("bad");
+    expect(ui.get('[data-owner="automation:1"]').textContent).toContain("HTTP GET");
+    expect(ui.get('[data-owner="automation:1"] .pill').dataset.tone).toBe("ok");
+    expect(ui.get('[data-owner="automation:2"] .pill').dataset.tone).toBe("bad");
+    expect(ui.get('[data-owner="automation:3"] .pill').dataset.tone).toBe("warn");
     expect(failedCounts.join()).not.toContain("automation ok");
     for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
       "Suppressed by router", "Silenced by deploy", "Planned window", "Next reminder",
@@ -1067,7 +1086,7 @@ describe("Incidents dashboard", () => {
 
   function serverHistory(ui: ReturnType<typeof createDomHarness>) {
     const host = ui.get("[data-vigilo-incidents]");
-    host.innerHTML = `
+    host.insertAdjacentHTML("beforeend", `
       <article data-owner="notification:7" data-notification="4:backup:incident:4:open:alerts:alerts:ntfy:open:2000:2">
         <details open><summary id="attempts-7" tabindex="0">1/2</summary>
           <div id="history-7" class="table-scroll" tabindex="0"><table>
@@ -1077,7 +1096,7 @@ describe("Incidents dashboard", () => {
         </details>
       </article>
       <a id="incident-4" data-parent="4:backup:host:1000" href="?incident=4">4</a>
-      <a id="older-firing" href="?cursor=old">Older</a>`;
+      <a id="older-firing" href="?cursor=old">Older</a>`);
     const incidents = elevenIncidents();
     const parent = incidents[0]!;
     const alerts = incidents.map((_, i) => ({

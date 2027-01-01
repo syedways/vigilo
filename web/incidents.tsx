@@ -5,7 +5,7 @@ import { inspectedRows, rememberView } from "./selection";
 import { pageTitle } from "./shell";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
-import { DataTable, limitList, rowToggle, sourceLink } from "./controls";
+import { DataTable, limitList, rowToggle, sourceLink, sourceName } from "./controls";
 import { Fragment, h } from "./dom";
 import { bootPage, currentHref, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
@@ -28,7 +28,7 @@ import {
 
 function statePill(state: Incident["state"]) {
   return (
-    <span class="pill rounded-full" data-tone={state === "firing" ? "bad" : "ok"}>
+    <span class="pill" data-tone={state === "firing" ? "bad" : "ok"}>
       {label(state)}
     </span>
   );
@@ -47,7 +47,8 @@ function incidentDates(item: Incident, summary = false) {
   const dates = new Map<number, string[]>();
   for (const key of ["opened", "recovered", "last_success", "last_evidence", "next_reminder"] as const) {
     const at = item[`${key}_at_ms`];
-    if (at !== null) dates.set(at, [...(dates.get(at) ?? []), key]);
+    if (at === null || (at === item.recovered_at_ms && key.startsWith("last"))) continue;
+    dates.set(at, [...(dates.get(at) ?? []), key]);
   }
   return (
     <>
@@ -57,7 +58,7 @@ function incidentDates(item: Incident, summary = false) {
           <dd data-field={keys[0]}>{time(at)}</dd>
         </div>
       ))}
-      {(!summary || item.recovered_at_ms !== null) && (
+      {!summary && (
         <div>
           <dt>Duration</dt>
           <dd data-opened={item.recovered_at_ms === null ? item.opened_at_ms : null}>
@@ -75,6 +76,7 @@ function elapsed(start: number, end: number) {
 
 function label(value: string) {
   if (value === "firing") return "Open";
+  if (value === "http_get") return "HTTP GET";
   return value.charAt(0).toUpperCase() + value.slice(1).replaceAll("_", " ");
 }
 
@@ -134,14 +136,18 @@ function incidentDiagnostic({ item, transitions }: Detail) {
   )
     return null;
   return (
-    <div
-      class="diagnostic mt-4 rounded-[.6rem] bg-subtle p-3.5"
-      data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
-      {!countsShown && <p class="mb-2 font-sans text-label text-muted">Consecutive results · {counters(item)}</p>}
-      {item.reason && <p class="mb-2 font-sans text-label text-muted">Failure evidence</p>}
+    <div class="diagnostic" data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+      {!countsShown && <p>Consecutive results · {counters(item)}</p>}
+      {item.reason && <p>Failure evidence</p>}
       {evidence(item)}
     </div>
   );
+}
+
+function actionTone(status: string) {
+  if (status === "failed" || status === "abandoned") return "bad";
+  if (status === "pending" || status === "uncertain" || status === "in_flight") return "warn";
+  if (status === "sent" || status === "succeeded") return "ok";
 }
 
 function actionSummary(counts: Counts) {
@@ -149,16 +155,12 @@ function actionSummary(counts: Counts) {
   const label = Object.entries(counts)
     .filter(([, count]) => count > 0)
     .map(([status, count], index) => {
-      const tone = status.endsWith("pending")
-        ? "warn"
-        : ["failed", "automation_failed", "automation_uncertain", "automation_abandoned"].includes(status)
-          ? "bad"
-          : undefined;
-      if (tone === "bad") attention = true;
+      const tone = actionTone(status.replace("automation_", ""));
+      if (tone === "bad" || status === "automation_uncertain") attention = true;
       const text = status === "automation_succeeded" ? "automation ok" : status.replaceAll("_", " ");
       return [
         index > 0 && ", ",
-        <span data-tone={tone}>
+        <span data-tone={tone === "ok" ? undefined : tone}>
           {count} {text}
         </span>,
       ];
@@ -189,7 +191,9 @@ function result(item: Result) {
 function actionStatus(item: Action) {
   return (
     <>
-      <strong>{label(item.status)}</strong>
+      <span class="pill" data-tone={actionTone(item.status)}>
+        {label(item.status)}
+      </span>
       {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
       <div class="card-label">
         <div data-field="created">Created {time(item.created_at_ms)}</div>
@@ -389,6 +393,13 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   );
   const retry = <p role="status">Select Refresh to retry.</p>;
 
+  // Keep the filter form connected so a poll never interrupts typing or a native select.
+  const paint = (body: Node, header?: Node) => {
+    for (const child of Array.from(host.childNodes)) if (child !== form) child.remove();
+    if (header) host.prepend(header);
+    host.append(body);
+  };
+
   const navigate = (target?: string, focus = "incident-list") => {
     if (target) win.history.pushState(null, "", target);
     const next = new URL(win.location.href).searchParams;
@@ -429,7 +440,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         if (navigating && !retry.isConnected) {
           lastData = undefined;
           lastDetailPaged = false;
-          host.replaceChildren(loading);
+          paint(loading);
         }
       }, 150);
     }
@@ -624,14 +635,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     if (focusAfterNavigation) visible.add("incident:" + pinned);
     if (active && active !== doc.body && active !== activeAtNavigation) focusAfterNavigation = "";
     activeAtNavigation = null;
-    host.replaceChildren(
+    paint(
       <>
-        {dry_run && (
-          <p class="diag-callout" data-tone="warn">
-            <strong>Dry-run mode</strong> Notifications and automations are recorded only.
-          </p>
-        )}
-        {selected && historyRows(detail)}
         <div id="incident-list" tabindex="-1">
           {cursor && link(query({ check, state }), "Latest incidents", "latest")}
           {!actions.size &&
@@ -674,16 +679,20 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                             )}
                             {!filter && statePill(i.state)}
                             <small>
-                              {i.check_id !== i.check_name && i.check_id + " · "}Source {i.source}
+                              {i.check_id !== i.check_name && <span>{i.check_id}</span>}
+                              <span>Source {sourceName(i.source)}</span>
                             </small>
                           </div>
                           <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                             {i.status_code && <code class="response">HTTP {i.status_code}</code>}
                             <span data-field="reason">{reasonLabel(i.reason) || (!i.status_code && "—")}</span>
                             {notes(i)}
-                            {action.label.length > 0 && <div>Actions · {action.label}</div>}
+                            {action.label.length > 0 && <div class="action-counts">Actions · {action.label}</div>}
                           </div>
                           <div class="card-label">
+                            {i.recovered_at_ms !== null && (
+                              <span>Duration {elapsed(i.opened_at_ms, i.recovered_at_ms)}</span>
+                            )}
                             <div>
                               {i.recovered_at_ms === null ? "Opened " : "Recovered "}
                               {age(i.recovered_at_ms ?? i.opened_at_ms)}
@@ -726,6 +735,14 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           ))}
         </div>
       </>,
+      <>
+        {dry_run && (
+          <p class="diag-callout" data-tone="warn">
+            <strong>Dry-run mode</strong> Notifications and automations are recorded only.
+          </p>
+        )}
+        {selected && historyRows(detail)}
+      </>,
     );
     for (const list of host.querySelectorAll<HTMLElement>("[data-list]")) {
       const key = list.dataset.list!;
@@ -765,7 +782,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         if (loading.isConnected) loading.replaceWith(retry);
         else if (!retry.isConnected) {
           pageTitle(doc, "");
-          host.replaceChildren(retry);
+          paint(retry);
         }
       }
     },
@@ -795,7 +812,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
             lastData = undefined;
             lastDetailPaged = false;
             pageTitle(doc, "");
-            host.replaceChildren(retry);
+            paint(retry);
           }
         }
         throw error;

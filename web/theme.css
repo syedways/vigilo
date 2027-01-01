@@ -25,6 +25,7 @@
   --color-paper: light-dark(#f5f6f1, #0e1918);
   --color-sky: light-dark(#fefaf2, #041d19);
   --color-panel: light-dark(#fff, #142321);
+  --color-selected: light-dark(#ebf3f1, #1c322d);
   --color-subtle: light-dark(#e9eee8, #1c312e);
   --color-line: light-dark(#d5ddd4, #354b45);
   --color-hair: light-dark(#dfe5de, #2a3e38);

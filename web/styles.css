@@ -1,7 +1,9 @@
 /* Selection restoration skips .sr-only labels, so keep the check heading separately addressable. */
+.sr-only,
 .skip-link:not(:focus),
 .check-identity {
-  @apply sr-only;
+  @apply absolute size-px overflow-hidden whitespace-nowrap;
+  clip-path: inset(50%);
 }
 .skip-link:focus {
   @apply fixed top-4 left-4 z-3 bg-panel p-3;
@@ -102,7 +104,7 @@ tbody tr:hover,
 }
 tr:has([aria-current]),
 #incident-list .event:has([aria-current]) {
-  background: color-mix(in srgb, var(--color-brand) 8%, var(--color-panel));
+  background: var(--color-selected);
 }
 .records tbody tr + tr,
 .group details + details,
@@ -217,7 +219,7 @@ nav a[aria-current] {
 .toolbar {
   @apply justify-between gap-2 max-[1050px]:justify-start tablet:items-stretch;
 }
-.toolbar :is(input, select) {
+.toolbar :is(input, select, a) {
   min-height: 2.5rem;
 }
 .toolbar input {
@@ -303,7 +305,8 @@ nav a[aria-current] {
     @apply hover:enabled:bg-subtle;
   }
   .live-bar button span {
-    @apply sr-only;
+    @apply absolute size-px overflow-hidden whitespace-nowrap;
+    clip-path: inset(50%);
   }
 }
 @media (width < 48rem) {

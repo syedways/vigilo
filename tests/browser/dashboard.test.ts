@@ -459,14 +459,26 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await clear.isVisible()).toBe(false);
     await filters.getByRole("button", { name: /^Attention \d+$/ }).click();
     await clear.waitFor();
+    await options.press("Enter");
+    await page.getByLabel("Inventory result window").selectOption("30");
+    await options.press("Enter");
     for (const width of [320, 375, 768, 1366]) {
       await page.setViewportSize({ width, height: 844 });
       const tops = await filters.getByRole("button").evaluateAll(items => items.map(item => item.getBoundingClientRect().top));
       expect(tops).toHaveLength(4);
       expect(new Set(tops).size).toBe(1);
-      expect((await clear.boundingBox())!.height).toBeLessThanOrEqual(48);
+      const button = (await clear.boundingBox())!;
+      const count = (await page.locator(".result-tools [role=status]").boundingBox())!;
+      expect(button.height).toBeLessThanOrEqual(48);
+      expect(button.x - (count.x + count.width)).toBeLessThan(20);
+      expect(count.y).toBeGreaterThanOrEqual(button.y);
+      expect(count.y + count.height).toBeLessThanOrEqual(button.y + button.height);
+      expect(await page.locator(media + " .check-reason").isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
+    await options.press("Enter");
+    await page.getByLabel("Inventory result window").selectOption("0");
+    await options.press("Enter");
     await clear.press("Enter");
     expect(await search.evaluate(focused)).toBe(true);
     expect(new URL(page.url()).search).toBe("?sort=name");
@@ -476,7 +488,7 @@ describe("Embedded dashboard in Chromium", () => {
     const session = await page.context().newCDPSession(page);
     await session.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-    const clipped = await page.locator(".group tbody th, .group .pill, .check-id").evaluateAll(nodes =>
+    const clipped = await page.locator(".toolbar > .filter-group button, .group tbody th, .group .pill, .check-id").evaluateAll(nodes =>
       nodes.filter(node => node.clientWidth && node.scrollWidth > node.clientWidth + 1).map(node => node.textContent));
     expect(clipped).toEqual([]);
   }, timeout);
@@ -507,6 +519,10 @@ describe("Embedded dashboard in Chromium", () => {
         expect(await row.locator(".pill").isVisible()).toBe(true);
       }
     }
+    const alignment = await page.locator(".group tr:visible > :last-child").evaluateAll(cells =>
+      cells.map(cell => [cell.getBoundingClientRect().right, getComputedStyle(cell).textAlign]));
+    expect(new Set(alignment.map(([right]) => right)).size).toBe(1);
+    expect(new Set(alignment.map(([, align]) => align))).toEqual(new Set(["right"]));
     const mixed = page.getByRole("table").filter({ has: page.locator(media) });
     await expectLine(mixed.getByRole("columnheader", { name: "Duration / Source" }), "DURATION / SOURCE");
     await expectLine(page.locator(media + ' [data-label="Source"]'), "storage");
@@ -831,12 +847,15 @@ describe("Embedded dashboard in Chromium", () => {
     await visit(page, "/incidents?check=media-volume&state=recovered");
     const row = page.locator(".incident-row");
     expect(await row.getByText("1 pending").isVisible()).toBe(true);
+    expect(await row.getByText(/^Duration /).isVisible()).toBe(true);
     expect(await row.getByRole("button").getAttribute("aria-expanded")).toBe("false");
     await row.getByRole("link").press("Enter");
     await page.locator(".incident-facts").getByRole("link", { name: "Notifications" }).press("Enter");
     // The refreshed history can replace the heading and restore focus between locator calls.
     await page.locator("#notifications:focus").waitFor();
     await page.getByText("Next attempt", { exact: false }).waitFor();
+    expect(await page.locator('[data-list="notifications"] .pill').getAttribute("data-tone")).toBe("warn");
+    expect(await page.locator(".check-detail + form + #incident-list").isVisible()).toBe(true);
   }, timeout);
 
   it("moves focus to main when clearing the last filter hides the empty inventory toolbar", async ({ dashboard: { page } }) => {

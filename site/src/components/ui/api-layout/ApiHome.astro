@@ -12,6 +12,7 @@
  * so it finds endpoints that haven't loaded. Coming back to the page restores
  * the parts that were loaded and the scroll position.
  */
+import FilterClear from "@/components/ui/search/FilterClear.astro";
 import ApiHomeChunk from "./ApiHomeChunk.astro";
 import ApiOperationList from "./ApiOperationList.astro";
 import { apiIndexRows, withBase } from "@cloudflare/nimbus-docs/runtime";
@@ -49,11 +50,11 @@ if (rows.length > 0 && !home) {
     data-later={JSON.stringify(later)}
   >
     <div class="nb-ix-bar" hidden={!home.listHref}>
-      <label class="nb-ix-filter">
+      <div class="nb-ix-filter">
         <svg viewBox="0 0 256 256" aria-hidden="true"><circle cx="116" cy="116" r="72" fill="none" stroke="currentColor" stroke-width="20" /><path d="M168 168l52 52" stroke="currentColor" stroke-width="20" stroke-linecap="round" /></svg>
-        <span class="sr-only">Filter endpoints</span>
-        <input type="search" placeholder={`Filter ${home.total} endpoints`} autocomplete="off" spellcheck="false" data-nb-ix-input />
-      </label>
+        <input type="search" aria-label="Filter endpoints" placeholder={`Filter ${home.total} endpoints`} autocomplete="off" spellcheck="false" data-nb-ix-input />
+        <FilterClear />
+      </div>
     </div>
 
     <div data-nb-ix-feed>
@@ -112,6 +113,7 @@ if (rows.length > 0 && !home) {
 
     const input = root.querySelector<HTMLInputElement>("[data-nb-ix-input]")!;
     const feed = root.querySelector<HTMLElement>("[data-nb-ix-feed]")!;
+    const toc = root.closest("[data-api-layout]")?.querySelector<HTMLElement>("[data-nb-toc]");
     const more = root.querySelector<HTMLAnchorElement>("[data-nb-ix-more]");
     const moreLabel = root.querySelector<HTMLElement>("[data-nb-ix-more-label]");
     const results = root.querySelector<HTMLElement>("[data-nb-ix-results]")!;
@@ -304,6 +306,7 @@ if (rows.length > 0 && !home) {
       const current = terms();
       const filtering = current.length > 0;
       feed.hidden = filtering;
+      if (toc) toc.hidden = filtering;
       if (more) more.hidden = filtering;
       results.hidden = !filtering;
       if (!filtering) {
@@ -317,7 +320,7 @@ if (rows.length > 0 && !home) {
         say("Loading endpoints…");
       }
       const all = await getRows();
-      if (terms().join(" ") !== current.join(" ")) return;
+      if (leave.signal.aborted || terms().join(" ") !== current.join(" ")) return;
       if (!all) {
         list.replaceChildren();
         say("Couldn't load the endpoint list.");
@@ -333,6 +336,7 @@ if (rows.length > 0 && !home) {
       if (e.key === "Escape") return clearOnEscape(e);
       if (e.key === "Enter" && !results.hidden) list.querySelector<HTMLAnchorElement>("a")?.click();
     });
+    if (input.value) void apply();
   }
 
   init();

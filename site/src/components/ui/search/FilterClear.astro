@@ -1,0 +1,41 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+
+interface Props {
+  label?: string;
+}
+
+const { label = "Clear filter" } = Astro.props;
+---
+
+<button type="button" data-clear-filter aria-label={label}
+  class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-brand focus-visible:outline-2 focus-visible:outline-ring">
+  <Icon name="ph:x" class="size-4" />
+</button>
+
+<script>
+  import { mount } from "@cloudflare/nimbus-docs/client";
+  import { clearSearch } from "./clear-on-escape";
+
+  mount("[data-clear-filter]", (button) => {
+    const input = button.previousElementSibling;
+    if (!(input instanceof HTMLInputElement)) return () => {};
+    const clear = () => {
+      input.focus({ preventScroll: true });
+      clearSearch(input);
+    };
+    button.addEventListener("click", clear);
+    return () => button.removeEventListener("click", clear);
+  });
+</script>
+
+<style is:global>
+  input[type="search"]::-webkit-search-cancel-button { appearance: none; }
+  input:placeholder-shown + [data-clear-filter] { display: none; }
+  [data-slot="sidebar-filter"] [data-clear-filter] {
+    position: absolute;
+    inset-inline-end: .125rem;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+</style>

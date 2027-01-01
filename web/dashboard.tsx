@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rowToggle } from "./controls";
+import { rowToggle, sourceName } from "./controls";
 import { rememberView } from "./selection";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
@@ -161,7 +161,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
-  const gaps = <strong />;
+  const gaps = <strong data-tone="warn" />;
   const resources = (
     <a href="/resources" hidden>
       <span>Resource gaps</span>
@@ -173,7 +173,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const missing = summary ? summary.total - summary.current : 0;
     if (!missing && doc.activeElement === resources) focusInventory();
     resources.toggleAttribute("hidden", !missing);
-    if (missing && summary) gaps.textContent = `${missing} of ${summary.total}`;
+    if (missing && summary) gaps.textContent = `${missing} / ${summary.total}`;
   }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
@@ -282,7 +282,11 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     );
     const issueText =
       reasons.length > 1
-        ? attention + (attention === 1 ? " needs" : " need") + " attention (" + reasons.join(", ") + ")"
+        ? attention +
+          (attention === 1 ? " needs" : " need") +
+          " attention (" +
+          reasons.join(", ").replaceAll(/(\d) /g, "$1\u00a0") +
+          ")"
         : reasons.join("");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
@@ -325,7 +329,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             </small>
           )}
           <small class="incident-extra">
-            Check {item.check_id} · Source {item.source}
+            Check {item.check_id} · Source {sourceName(item.source)}
           </small>
           <button {...rowToggle(String(item.id), incidentTitle(item))} />
         </article>

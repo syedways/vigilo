@@ -177,7 +177,7 @@ if (versionStatus?.isHidden || homePart) {
       aria-label="Sidebar"
       class="order-first sticky top-(--nb-header-height) hidden h-[calc(100vh-var(--nb-header-height))] flex-col bg-background relative md:col-start-1 md:row-start-1 md:flex"
     >
-      <ApiSidebarPanel nav={nav} version={version} />
+      <ApiSidebarPanel nav={nav} version={version} showFilter={!home?.listHref || homePart} />
     </aside>
   </div>
 </div>

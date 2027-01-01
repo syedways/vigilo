@@ -1,6 +1,7 @@
 ---
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
+import FilterClear from "./FilterClear.astro";
 import { ShortcutsToggle } from "@/components/ui/shortcuts";
 ---
 
@@ -25,6 +26,7 @@ import { ShortcutsToggle } from "@/components/ui/shortcuts";
           autocorrect="off"
           autocapitalize="none"
         />
+        <FilterClear label="Clear search" />
         <DialogClose class="rounded border border-border bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
           Close
         </DialogClose>

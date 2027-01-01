@@ -217,7 +217,6 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       mountPage(main, detailHost, groups.toolbar, groups.host);
       mounted = true;
     }
-    detailHost.hidden = !state.selection.id;
     detailHost.replaceChildren(
       <CheckDetailPanel
         host={previous}
@@ -385,8 +384,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };
-        if (detailHost.contains(doc.activeElement) || doc.activeElement?.hasAttribute("data-find-check"))
-          doc.getElementById("check-search")?.focus();
+        if (detailHost.contains(doc.activeElement)) doc.getElementById("check-search")?.focus();
       }
 
       commitBindings(known, next);

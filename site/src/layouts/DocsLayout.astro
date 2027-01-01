@@ -189,12 +189,11 @@ const showFilter = countLinks(sidebar) >= 12;
 
                 // The drawer restores its scroll when it opens.
                 if (!matchMedia("(min-width: 54.4375rem)").matches) return;
-                const saved = typeof state?.scroll === "number";
-                if (saved) sidebar.scrollTop = state.scroll;
+                if (typeof state?.scroll === "number") sidebar.scrollTop = state.scroll;
                 if (!active) return;
                 const box = sidebar.getBoundingClientRect();
                 const item = active.getBoundingClientRect();
-                if (!saved || item.top < box.top || item.bottom > box.bottom) {
+                if (item.top < box.top + 16 || item.bottom > box.bottom - 16) {
                   sidebar.scrollTop += item.top - box.top - box.height / 2 + item.height / 2;
                 }
               } catch (_) {}

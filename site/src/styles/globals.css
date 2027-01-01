@@ -276,7 +276,7 @@ html {
 }
 
 :where(h1,h2,h3,h4) { font-family: var(--heading); }
-:where(pre,code,kbd,time) { font-family: var(--nb-font-mono); letter-spacing: -.03em; }
+:where(pre,code,kbd,table time,.timeline time) { font-family: var(--nb-font-mono); letter-spacing: -.03em; }
 :where(button,a) { touch-action: manipulation; }
 .inner { width: min(var(--landing-width), 90%); margin-inline: auto; }
 @media (max-width: 75rem) { .inner { width: min(var(--landing-width), 91%); } }

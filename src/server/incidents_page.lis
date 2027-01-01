@@ -9,6 +9,9 @@ import "go:time"
 import "storage"
 
 const INCIDENTS_CONTENT = "{{define \"content\"}}
+<div data-vigilo-incidents='{{.Selected}}'>
+{{if .DryRun}}<p class='diag-callout' data-tone='warn'><strong>Dry-run mode</strong> Notifications and automations are recorded only.</p>{{end}}
+{{if .DetailFirst}}{{template \"incident_history\" .}}{{end}}
 <form class='toolbar' action='/incidents' method='get'>
   <input name='check' type='search' aria-label='Filter by exact check ID' placeholder='Exact check ID' pattern='[a-z0-9_\\-]+' value='{{.Check}}'>
   <select name='state' aria-label='Filter by incident state'>
@@ -19,8 +22,6 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <button type='submit'>Apply</button>
   <a href='/incidents'{{if not (or .Check .State)}} hidden{{end}}>Clear filters</a>
 </form>
-<div data-vigilo-incidents='{{.Selected}}'>
-{{if .DryRun}}<p class='diag-callout' data-tone='warn'><strong>Dry-run mode</strong> Notifications and automations are recorded only.</p>{{end}}
 {{if .LatestHref}}<p><a id='latest' href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
   {{range .Sections}}
@@ -56,6 +57,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td>
               <div data-field='opened'>Opened {{template \"stamp\" .OpenedAt}}</div>
               {{if .RecoveredAt}}<div data-field='recovered'>Recovered {{template \"stamp\" .RecoveredAt}}</div>{{end}}
+              {{if .Duration}}<div>Duration {{.Duration}}</div>{{end}}
               {{if .LastSuccessAt}}<div data-field='last_success'>Last success {{template \"stamp\" .LastSuccessAt}}</div>{{end}}
               {{if .NextReminderAt}}<div data-field='next_reminder'>Next reminder {{template \"stamp\" .NextReminderAt}}</div>{{end}}
             </td>
@@ -69,7 +71,37 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{else}}
   <p>{{if or .Selected .LatestHref}}No incidents on this page.{{else if or .Check .State}}No incidents match the active filters.{{else}}No incidents recorded.{{end}}</p>
 {{end}}
-{{if .Selected}}
+{{if and .Selected (not .DetailFirst)}}{{template \"incident_history\" .}}{{end}}
+{{if .Silences}}
+<h2>Maintenance silences</h2>
+  <div class='table-scroll' tabindex='0'>
+    <table>
+      <thead>
+        <tr>
+          <th scope='col'>Silence</th>
+          <th scope='col'>Scope</th>
+          <th scope='col'>Window</th>
+          <th scope='col'>Status</th>
+          <th scope='col'>Reason</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Silences}}
+        <tr data-owner='silence:{{.Id}}'>
+          <th scope='row'>{{.Id}}</th>
+          <td>{{.Scope}}</td>
+          <td>{{if .StartsAt}}{{template \"stamp\" .StartsAt}} to {{else}}Until {{end}}{{template \"stamp\" .EndsAt}}</td>
+          <td>{{.Status}}</td>
+          <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+{{end}}
+</div>
+{{end}}
+{{define \"incident_history\"}}
 <section class='stack incident-history' data-owner='detail:{{.Selected}}'>
   <h2 data-parent='{{.SelectedParent}}'>#{{.Selected}} {{.SelectedLabel}}</h2>
   <p class='detail-id'>
@@ -138,7 +170,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <th scope='row'>{{.Destination}}</th>
             <td>{{.Kind}}</td>
             <td>{{.Event}}</td>
-            <td>{{.Status}}</td>
+            <td><span class='pill' data-tone='{{.Status.Tone}}'>{{.Status.Label}}</span></td>
             <td>
               {{if .AttemptRows}}
                 <details>
@@ -210,7 +242,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
           <tr data-owner='automation:{{.Id}}'>
             <th scope='row'>{{.Automation}}</th>
             <td>{{.Kind}}</td>
-            <td>{{.Status}}{{if .ErrorCode}} <small>{{.ErrorCode}}</small>{{end}}</td>
+            <td><span class='pill' data-tone='{{.Status.Tone}}'>{{.Status.Label}}</span>{{if .ErrorCode}} <small>{{.ErrorCode}}</small>{{end}}</td>
             <td>{{template \"stamp\" .AttemptedAt}}</td>
             <td>{{if .Duration}}{{.Duration}}{{else}}&mdash;{{end}}</td>
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
@@ -226,35 +258,6 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{end}}
   {{end}}
 </section>
-{{end}}
-{{if .Silences}}
-<h2>Maintenance silences</h2>
-  <div class='table-scroll' tabindex='0'>
-    <table>
-      <thead>
-        <tr>
-          <th scope='col'>Silence</th>
-          <th scope='col'>Scope</th>
-          <th scope='col'>Window</th>
-          <th scope='col'>Status</th>
-          <th scope='col'>Reason</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{range .Silences}}
-        <tr data-owner='silence:{{.Id}}'>
-          <th scope='row'>{{.Id}}</th>
-          <td>{{.Scope}}</td>
-          <td>{{if .StartsAt}}{{template \"stamp\" .StartsAt}} to {{else}}Until {{end}}{{template \"stamp\" .EndsAt}}</td>
-          <td>{{.Status}}</td>
-          <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
-        </tr>
-        {{end}}
-      </tbody>
-    </table>
-  </div>
-{{end}}
-</div>
 {{end}}"
 
 pub struct IncidentsPage {
@@ -263,6 +266,7 @@ pub struct IncidentsPage {
   pub state: string,
   pub dry_run: bool,
   pub selected: int64,
+  pub detail_first: bool,
   pub selected_label: string,
   pub selected_parent: string,
   pub selected_check: string,
@@ -302,13 +306,14 @@ pub struct IncidentSummary {
   pub evidence_at: int64,
   pub opened_at: string,
   pub recovered_at: string,
+  pub duration: string,
   pub last_success_at: string,
   pub next_reminder_at: string,
-  pub action_summary: Slice<ActionCountLabel>,
+  pub action_summary: Slice<ActionLabel>,
   pub notes: string,
 }
 
-pub struct ActionCountLabel {
+pub struct ActionLabel {
   pub label: string,
   pub tone: string,
 }
@@ -341,7 +346,7 @@ pub struct NotificationSummary {
   pub destination: string,
   pub kind: string,
   pub event: string,
-  pub status: string,
+  pub status: ActionLabel,
   pub attempt_count: int,
   pub attempts: string,
   pub next_attempt: string,
@@ -357,7 +362,7 @@ pub struct AutomationSummary {
   pub duration: string,
   pub error_code: string,
   pub kind: string,
-  pub status: string,
+  pub status: ActionLabel,
   pub status_code: string,
   pub detail: string,
 }
@@ -410,9 +415,26 @@ fn section_labels(state: string) -> (string, string) {
   }
 }
 
+fn action_label(status: string, suppression: Option<string>) -> ActionLabel {
+  let (text, tone) = match status {
+    "sent" => ("Sent", "ok"),
+    "succeeded" => ("Succeeded", "ok"),
+    "pending" => ("Pending", "warn"),
+    "in_flight" => ("In flight", "warn"),
+    "uncertain" => ("Uncertain", "warn"),
+    "abandoned" => ("Abandoned", "bad"),
+    "failed" => ("Failed", "bad"),
+    "dry_run" => ("Dry run", ""),
+    "suppressed" => ("Suppressed", ""),
+    _ => (status, ""),
+  }
+  let label = suppression.map_or(text, |reason| f"{text} ({reason})")
+  ActionLabel { label, tone }
+}
+
 fn action_count_labels(
   summary: storage.IncidentActionSummary,
-) -> Slice<ActionCountLabel> {
+) -> Slice<ActionLabel> {
   let entries: Slice<(int, string, string)> = [
     (summary.sent, "sent", ""),
     (summary.pending, "pending", "warn"),
@@ -422,15 +444,15 @@ fn action_count_labels(
     (summary.automation_succeeded, "automation ok", ""),
     (summary.automation_pending, "automation pending", "warn"),
     (summary.automation_failed, "automation failed", "bad"),
-    (summary.automation_uncertain, "automation uncertain", "bad"),
+    (summary.automation_uncertain, "automation uncertain", "warn"),
     (summary.automation_dry_run, "automation dry run", ""),
     (summary.automation_suppressed, "automation suppressed", ""),
     (summary.automation_abandoned, "automation abandoned", "bad"),
   ]
-  let mut parts: Slice<ActionCountLabel> = []
+  let mut parts: Slice<ActionLabel> = []
   for (count, label, tone) in entries {
     if count > 0 {
-      parts = parts.append(ActionCountLabel { label: f"{count} {label}", tone })
+      parts = parts.append(ActionLabel { label: f"{count} {label}", tone })
     }
   }
   parts
@@ -445,19 +467,32 @@ fn incident_summary(
   href: string,
   summaries: Map<int64, storage.IncidentActionSummary>,
 ) -> IncidentSummary {
+  let source = if item.source == "server" {
+    "Vigilo server"
+  } else {
+    item.source
+  }
   IncidentSummary {
     parent: incident_parent(item),
     id: item.id,
     href,
     check_name: item.check_name,
     check_id: item.check_id,
-    source: item.source,
+    source,
     status_code: item.status_code.map_or("", strconv.Itoa),
     state: state_label(item.state),
     reason: reason_label(item.reason),
     evidence_at: item.last_evidence_at_ms,
     opened_at: format_utc_timestamp(item.opened_at_ms),
     recovered_at: item.recovered_at_ms.map_or("", format_utc_timestamp),
+    duration: item.recovered_at_ms.map_or("", |at| {
+      if at < item.opened_at_ms {
+        "Unavailable (clock difference)"
+      } else {
+        let seconds = (at - item.opened_at_ms) / 1000
+        ((seconds as time.Duration) * time.Second).String()
+      }
+    }),
     last_success_at: item.last_success_at_ms.map_or("", format_utc_timestamp),
     next_reminder_at: item.next_reminder_at_ms.map_or("", format_utc_timestamp),
     action_summary: summaries.get(item.id).map_or([], action_count_labels),
@@ -688,6 +723,7 @@ fn incidents_page(
   Ok(
     IncidentsPage {
       selected,
+      detail_first: !selected_param.is_empty(),
       selected_label: f"{selected_item.check_name} {state_label(selected_item.state)}",
       selected_parent: incident_parent(selected_item),
       selected_check: selected_item.check_id,
@@ -785,10 +821,7 @@ fn notification_summary(
     destination: item.destination,
     kind: item.destination_kind,
     event: item.event_kind,
-    status: item.suppression_reason.map_or(
-      item.status,
-      |reason| f"{item.status} ({reason})",
-    ),
+    status: action_label(item.status, item.suppression_reason),
     attempt_count: item.attempt_count,
     attempts: f"{item.attempt_count}/{item.max_attempts}",
     next_attempt: item.next_attempt_at_ms.map_or("", format_utc_timestamp),
@@ -799,17 +832,15 @@ fn notification_summary(
 }
 
 fn automation_summary(item: AutomationInfo) -> AutomationSummary {
+  let kind = if item.kind == "http_get" { "HTTP GET" } else { item.kind }
   AutomationSummary {
     id: item.id,
     automation: item.automation,
     attempted_at: item.attempted_at_ms.map_or("", format_utc_timestamp),
     duration: item.duration_ms.map_or("", |ms| f"{ms} ms"),
     error_code: item.error_code.unwrap_or(""),
-    kind: item.kind,
-    status: item.suppression_reason.map_or(
-      item.status,
-      |reason| f"{item.status} ({reason})",
-    ),
+    kind,
+    status: action_label(item.status, item.suppression_reason),
     status_code: item.status_code.map_or("", strconv.Itoa),
     detail: action_detail(item.status_code, item.detail).unwrap_or(""),
   }

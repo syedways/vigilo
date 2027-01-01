@@ -46,10 +46,15 @@ export function clearFilters(doc: Document, search: string, keys: string[], rest
   );
 }
 
+export function sourceName(source: string) {
+  return source === "server" ? "Vigilo server" : source;
+}
+
 // A check's source stays selectable when its latest observation changes.
 // Incidents restore focus by ID instead of the check's data-focus key.
 export function sourceLink(source: string, id?: string) {
-  if (source === "server") return id ? "Vigilo server" : <span data-version="">Vigilo server</span>;
+  const label = sourceName(source);
+  if (source === "server") return id ? label : <span data-version="">{label}</span>;
   const focus = id ? { id } : { "data-focus": "source", "data-version": "" };
   return (
     <a {...focus} href={"/sources?q=" + encodeURIComponent(source)}>

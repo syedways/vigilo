@@ -273,6 +273,8 @@ describe("Live dashboard integration", () => {
         using ui = createDomHarness("checks", address + route);
         ui.main.innerHTML = html;
         const before = ui.get(selector);
+        const disclosure = before.closest("details");
+        if (disclosure) disclosure.open = true;
         expect(before.textContent).toBe(text);
         const link = () => ui.get('[data-focus="policy-link"]');
         link().focus();
@@ -285,6 +287,7 @@ describe("Live dashboard integration", () => {
         expect(before.isConnected).toBe(false);
         expect(selected.toString()).toBe(text);
         expect(selected.anchorNode).toBe(ui.get(selector));
+        if (disclosure) expect(ui.get(selector).closest("details")?.open).toBe(true);
       }
     });
   });
@@ -317,7 +320,7 @@ describe("Live dashboard integration", () => {
         Array.from(row.children, cell => cell.textContent));
       const initial = rows();
       expect(initial).toHaveLength(3);
-      expect(initial[0]).toEqual(["24 hours", "88.9% uptime", "8h up · 1h down", "9h covered · 15h unknown"]);
+      expect(initial[0]).toEqual(["24 hours", "88.9% uptime", "8h up\n1h down", "9h covered\n15h unknown"]);
       expect(initial[1]![1]).toBe("6.3% uptime");
       const live = ui.start(async path => {
         const res = await request(address, path);

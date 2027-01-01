@@ -362,12 +362,13 @@ describe("Overview", () => {
     await nextTurn();
     const link = get('a[href="/resources"]');
     expect(link.hidden).toBe(false);
-    expect(link.textContent).toContain("1 of 3");
+    expect(link.textContent).toContain("1 / 3");
+    expect(link.querySelector("strong")?.dataset.tone).toBe("warn");
     expect(link.textContent).toContain("Without fresh readings");
     expect(link.textContent).not.toContain("17.4%");
     for (resources of [{ ...measured, total: 4 }, { ...measured, current: 4 }, { ...measured, least_free_percent: 101 }, { ...measured, current: 0 }]) {
       await handle.refresh();
-      expect(link.textContent).toContain("1 of 3");
+      expect(link.textContent).toContain("1 / 3");
       expect(ui.banner.hidden).toBe(false);
     }
     link.focus();
@@ -378,7 +379,7 @@ describe("Overview", () => {
     resources = { ...measured, current: 0, highest_load_1m: null, least_free_percent: null };
     await handle.refresh();
     expect(link.hidden).toBe(false);
-    expect(link.textContent).toContain("3 of 3");
+    expect(link.textContent).toContain("3 / 3");
     link.focus();
     resources = undefined;
     await handle.refresh();
@@ -544,7 +545,7 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(warning.textContent).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
+    expect(warning.textContent.replaceAll("\u00a0", " ")).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
     expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);

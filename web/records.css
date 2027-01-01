@@ -36,14 +36,16 @@
   inset: 50% 0 auto auto;
   translate: 0 -50%;
 }
-.row-toggle::before {
+.row-toggle::before,
+[aria-controls="check-view"]::after {
   content: "";
   @apply mb-[.24rem] size-[.48rem];
   border: solid currentColor;
   border-width: 0 1.5px 1.5px 0;
   rotate: 45deg;
 }
-.row-toggle[aria-expanded="true"]::before {
+.row-toggle[aria-expanded="true"]::before,
+[aria-controls="check-view"][aria-expanded="true"]::after {
   rotate: 225deg;
   margin-block: 0.24rem 0;
 }
@@ -79,16 +81,8 @@
     --toggle-width: 1.65rem;
   }
 }
-@container (width >= 58rem) {
-  [data-label="Detail"] {
-    width: 24cqi;
-  }
-  :is([data-label="Run ID"], [data-label="Evidence"]) {
-    width: 16cqi;
-  }
-}
 @container (width < 58rem) {
-  :is([data-label="Detail"], [data-label="Run ID"], [data-label="Evidence"], [data-label="TLS expiry"]) {
+  :is([data-label="Detail"], [data-label="Run ID"], [data-label="TLS expiry"]) {
     @apply order-last col-span-full;
     display: var(--reveal, none);
     &::before {
@@ -98,7 +92,8 @@
   }
 }
 @container (width < 36rem) {
-  :is([data-vigilo-history], [id^="history-"]) :is([data-label="Duration"], [data-label="HTTP status"]) {
+  :is([data-vigilo-history], [id^="history-"])
+    :is([data-label="Duration"], [data-label="HTTP status"], [data-label="Evidence"]) {
     @apply order-1 col-span-full;
     display: var(--reveal, none);
     &::before {
@@ -117,7 +112,8 @@
   :is([data-vigilo-history], [id^="history-"]) .records {
     grid-template-columns: minmax(0, 1fr);
     thead {
-      @apply sr-only;
+      position: absolute;
+      clip-path: inset(50%);
     }
     tbody tr {
       padding-block: 0.4rem;

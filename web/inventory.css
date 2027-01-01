@@ -1,23 +1,20 @@
 @reference "./theme.css";
-@import "tailwindcss/utilities.css" layer(utilities) source(none);
-@source "./{groups,inventory}.tsx";
-@source not inline("filter blur hidden visible table");
 
 @layer components {
   .toolbar {
     input {
       @apply tablet:basis-36;
     }
-    > button::after {
-      content: " ▾";
-    }
-    > button[aria-expanded="true"]::after {
-      content: " ▴";
+    > button {
+      @apply flex items-center gap-2;
+      &::after {
+        flex: none;
+      }
     }
     > .filter-group {
       @apply flex-nowrap overflow-x-auto tablet:basis-full;
       button {
-        @apply flex-auto whitespace-nowrap phone:px-1 max-[355px]:text-[.78rem];
+        @apply flex-[1_0_auto] whitespace-nowrap phone:px-1 max-[355px]:text-[.78rem];
       }
     }
   }
@@ -43,11 +40,7 @@
     color: var(--color-bad);
     font-weight: 700;
   }
-  .group [data-label="Duration"] {
-    text-align: right;
-  }
   .check-reason,
-  .check-reason > span,
   .records [data-check-ext],
   .check-extra {
     display: var(--reveal, none);
@@ -56,11 +49,16 @@
     font-size: 0.85rem;
     color: var(--color-soft);
   }
+  .recent svg,
+  .spark {
+    height: 22px;
+    stroke: var(--color-bar);
+  }
   .recent svg {
-    @apply h-[22px] w-full stroke-bar;
+    width: 100%;
   }
   .pass-rate small,
-  .group [data-field="kind"],
+  [data-field="kind"],
   .check-id,
   .group summary {
     color: var(--color-muted);
@@ -69,21 +67,25 @@
     @apply text-[.82rem]/[1.2] whitespace-nowrap;
   }
   .result-tools {
-    @apply -mt-2 mb-3 justify-between gap-2;
+    @apply -mt-2 mb-3 gap-x-3 gap-y-1;
+    > small {
+      @apply ml-auto phone:basis-full;
+    }
   }
   .empty h2 {
-    @apply mb-2 text-ink;
+    @apply mb-2;
+    color: var(--color-ink);
   }
-  .group tbody th[data-label] {
+  .group .records [data-label] {
     white-space: normal;
   }
-  .group [data-field="kind"],
+  [data-field="kind"],
   .check-reason {
     @apply text-small;
   }
   .spark {
     display: none;
-    @apply float-left h-[22px] w-16 fill-none stroke-bar @[58rem]:block;
+    @apply float-left w-16 fill-none @[58rem]:block;
   }
   .check-id {
     @apply text-[.8rem] text-balance;
@@ -104,9 +106,7 @@
       @apply order-4 col-span-full flex basis-full flex-wrap items-baseline gap-x-3;
     }
   }
-  .group tr:has([aria-expanded="true"]) .check-reason span {
-    display: inline;
-  }
+
   .group-health {
     @apply in-[summary]:ml-2;
   }
@@ -116,12 +116,13 @@
       color: var(--color-brand);
     }
   }
-  .group :is([data-label="Source"], [data-label^="Duration"]) {
-    max-width: min(17cqi, 11rem);
+  [data-attention] .check-reason {
+    display: block;
   }
   @container (width < 58rem) {
     .group [data-label="Group"] {
-      @apply order-last col-span-full text-small text-muted;
+      @apply order-last col-span-full text-small;
+      color: var(--color-muted);
       display: var(--reveal, none);
       &::before {
         content: "Group · ";
@@ -130,7 +131,8 @@
   }
   @container (width < 36rem) {
     .group thead {
-      @apply sr-only;
+      position: absolute;
+      clip-path: inset(50%);
     }
     .group tbody tr {
       @apply flex flex-wrap content-center gap-x-2 py-2 pl-3;
@@ -150,30 +152,27 @@
       .pill {
         @apply whitespace-normal wrap-anywhere;
       }
-      td:not(.outcome) {
+      td {
         @apply order-2 text-small;
       }
       td[data-label="Group"] {
         @apply order-last basis-full;
       }
       [data-field="reason"] {
-        @apply flex-auto whitespace-normal;
-      }
-      [data-field="status"]::before {
-        content: "HTTP ";
+        @apply order-3 flex-auto;
       }
       [data-blank] {
         display: none;
       }
       :is([data-label="Source"], [data-field="duration"]) {
         display: var(--reveal, none);
-        @apply mt-1 basis-full text-left;
+        @apply order-4 mt-1 basis-full text-left;
         &::before {
           content: attr(data-label) " · ";
         }
       }
     }
-    .group tr:has([aria-expanded="true"]) .outcome {
+    .group .outcome {
       display: contents;
       .check-reason {
         @apply order-3 basis-full;
@@ -181,36 +180,38 @@
     }
   }
   @container (width >= 36rem) {
+    /* Shared tracks keep stacked tables aligned. An absent HTTP column
+       gives its space to the reason, without shifting the last cell. */
     .group .records {
-      --columns: max-content max-content minmax(0, 1fr) repeat(2, max-content);
-      grid-template-columns: minmax(0, 1.4fr) var(--columns);
-    }
-    .group :is(thead th, [data-label="Reason"], [data-label="Group"], .recent) {
-      white-space: normal;
-    }
-    .group .outcome {
-      max-width: 9rem;
+      grid-template-columns: var(--identity, 23cqi) 5.5rem var(--status, 7.6rem) 1fr var(--extra,) clamp(
+          8rem,
+          19cqi,
+          12rem
+        );
+      &:has(th[data-label^="HTTP"], th[data-label^="Pass"]) {
+        --extra: clamp(4.7rem, 10cqi, 7.3rem);
+      }
+      tr > :last-child {
+        text-align: right;
+      }
     }
     .recent[colspan] {
       grid-column: span 2;
     }
-    [data-vigilo-history] .records {
-      grid-template-columns: max-content max-content minmax(0, 1fr) repeat(4, max-content);
-    }
-    [data-vigilo-history] [data-label="Reason"] {
-      white-space: normal;
-    }
   }
   @container (width >= 58rem) {
-    .group .records:has(th[data-label="Group"]) {
-      grid-template-columns: minmax(0, 1.4fr) 13cqi var(--columns);
+    .group .records {
+      --identity: 38cqi;
+      --status: 8.5rem;
+      &:has(th[data-label="Group"]) {
+        --identity: 25cqi 13cqi;
+      }
+      &:has(.recent) {
+        --status: 13cqi;
+      }
     }
-    .group .outcome {
-      max-width: 12rem;
-    }
-    .group .check-reason {
+    .check-reason {
       display: block;
-      white-space: normal;
     }
   }
 }
