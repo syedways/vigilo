@@ -267,8 +267,11 @@ impl Plan {
     unix.Shutdown(stderr.fd(), unix.SHUT_WR)?
     let response = output.receive().and_then(|r| r.ok())
     let log = diagnostics.receive().and_then(|r| r.ok())
-    let reason = launched?
-    if log.is_none() { return Ok(Evidence { reason, response: None }) }
-    Ok(Evidence { reason, response })
+    Ok(
+      Evidence {
+        reason: launched?,
+        response: response.filter(|_| log.is_some()),
+      },
+    )
   }
 }

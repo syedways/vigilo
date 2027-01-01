@@ -70,14 +70,14 @@ fn current(
     if errors.Is(err, unix.ENOENT) { return Ok(None) }
     return Err(err)
   }
-  let conflict = errors.New(f"unmanaged or modified unit: {name}")
+  let conflict = || errors.New(f"unmanaged or modified unit: {name}")
   if stat.Uid as int != os.Geteuid() || stat.Nlink != 1 || stat.Size > 65536 || (stat.Mode as int &
   (unix.S_IFMT | 0o022)) != unix.S_IFREG {
-    return Err(conflict)
+    return Err(conflict())
   }
   let data = os.ReadFile(path)? as string
   let (_, body, found) = strings.Cut(data, "\n")
-  if !found || data != contents(source, name, body) { return Err(conflict) }
+  if !found || data != contents(source, name, body) { return Err(conflict()) }
   Ok(Some(body))
 }
 

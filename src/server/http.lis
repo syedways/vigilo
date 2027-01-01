@@ -399,9 +399,9 @@ fn serve_http(
   scheme: string,
   before_drain: Option<fn()>,
 ) -> Result<(), error> {
-  let Some(address) = listener.Addr() else {
-    return Err(errors.New("listener has no address"))
-  }
+  let address = listener
+    .Addr()
+    .ok_or_else(|| errors.New("listener has no address"))?
   let mut server = http.Server {
     Handler: Some(handler),
     ReadHeaderTimeout: 5 * time.Second,
@@ -412,6 +412,7 @@ fn serve_http(
     ..,
   }
   defer server.Close()
+  let missing_result = || errors.New("HTTP task stopped without a result")
   let finished = Channel.buffered<Result<(), error>>(1)
   task {
     let _ = finished.send(server.Serve(listener))
@@ -420,7 +421,7 @@ fn serve_http(
   select {
     match finished.receive() {
       Some(result) => result,
-      None => Err(errors.New("HTTP task stopped without a result")),
+      None => Err(missing_result()),
     },
     match ctx.Done().receive() {
       Some(_) => Err(errors.New(
@@ -434,9 +435,7 @@ fn serve_http(
         )
         defer cancel()
         server.Shutdown(shutdown_ctx).wrap_err("HTTP shutdown")?
-        let Some(result) = finished.receive() else {
-          return Err(errors.New("HTTP task stopped without a result"))
-        }
+        let result = finished.receive().ok_or_else(missing_result)?
         match result {
           Ok(()) => Ok(()),
           Err(err) if errors.Is(err, http.ErrServerClosed) => Ok(()),

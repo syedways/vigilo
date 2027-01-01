@@ -226,17 +226,21 @@ fn collect(args: Slice<string>) -> Result<(), error> {
   let flush = flags.enabled("flush")
   let retry = flags.enabled("retry-exhausted")
   if status || pause || resume {
-    let Some(queue) = opts.queue else {
-      return Err(errors.New("expected --queue"))
+    let queue = opts.queue.ok_or_else(|| errors.New("expected --queue"))?
+    let conflict = || errors.New(
+      "choose one queue operation without delivery or collection options",
+    )
+    if path.is_some() || opts.destination.is_some() || flush || retry || due {
+      return Err(conflict())
     }
-    if [status, pause, resume].filter(|enabled| enabled).length() != 1 || path.is_some() || opts.destination.is_some() || flush || retry || due {
-      return Err(errors.New(
-        "choose one queue operation without delivery or collection options",
-      ))
+    let change = match (status, pause, resume) {
+      (true, false, false) => None,
+      (false, true, false) => Some(true),
+      (false, false, true) => Some(false),
+      _ => return Err(conflict()),
     }
     let mut db = storage.existing_queue(queue, opts.source)?
     defer db.Close()
-    let change = if status { None } else { Some(pause) }
     let summary = storage.queue_status(db, change)?
     return output(json.Marshal(summary)? as string, Ok(()))
   }
@@ -292,16 +296,16 @@ fn deliver(
   }
   let mut db = storage.open_queue(path, opts.source)?
   defer db.Close()
-  let mut waiting = None
-  if let Some(body) = payload {
-    let saved = storage.enqueue(db, body)
-    match saved {
+  let waiting = match payload {
+    None => None,
+    Some(body) => match storage.enqueue(db, body) {
       Err(err) if opts.destination.is_some() &&
-      errors.Is(err, storage.QueueFull {}) => {
-        waiting = Some(body)
+      errors.Is(err, storage.QueueFull {}) => Some(body),
+      saved => {
+        output(body, saved)?
+        None
       },
-      _ => output(body, saved)?,
-    }
+    },
   }
   let Some(dest) = opts.destination else {
     return Ok(())

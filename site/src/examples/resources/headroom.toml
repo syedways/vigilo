@@ -1,0 +1,8 @@
+[server.sources.nas]
+token_file = "/absolute/path/to/monitor/nas.token"
+
+[server.alert_policies.headroom]
+measurement = "available_bytes"
+below = 10737418240
+clear_at = 12884901888
+sustain = "5m"

@@ -40,9 +40,9 @@ pub fn run(
   settings: Config,
   credentials_dir: string,
 ) -> Result<(), error> {
-  let Some(reporting) = settings.reporting else {
-    return Err(errors.New("agent requires server_url and a token source"))
-  }
+  let reporting = settings.reporting.ok_or_else(|| errors.New(
+    "agent requires server_url and a token source",
+  ))?
   validate_name(settings.machine_name).wrap_err("agent.name")?
   let origin = reporting_origin(reporting.destination.origin)?
   if reporting.heartbeat_interval < MIN_HEARTBEAT_INTERVAL {

@@ -497,9 +497,8 @@ impl IncidentWrite {
       },
     }
     let next_state = CheckIncidentState { phase, IncidentEvidence: evidence }
-    let mut transition_id: Option<int64> = None
     upsert_state_in_tx(self.exec, next_state)?
-    if let Change.Transition(previous) = change {
+    let transition_id = if let Change.Transition(previous) = change {
       let from_state = previous.name()
       let (to_state, incident_id, _) = phase.columns()
       let res = tx.ExecContext(
@@ -523,10 +522,11 @@ impl IncidentWrite {
         to_sql_null(evidence.suppressed_by),
         to_sql_null(evidence.silenced_by),
       )?
-      transition_id = Some(res.LastInsertId()?)
+      Some(res.LastInsertId()?)
+    } else {
+      None
     }
-    let mut enqueued_work = false
-    if let Some((event_kind, incident_id)) = event {
+    let enqueued_work = if let Some((event_kind, incident_id)) = event {
       let occurred_at_ms = sample.checked_at_ms
       let mut opened_at_ms = occurred_at_ms
       if event_kind != EventKind.Open {
@@ -543,7 +543,7 @@ impl IncidentWrite {
       } else {
         None
       }
-      enqueued_work = enqueue_dispatch_in_tx(
+      enqueue_dispatch_in_tx(
         tx,
         ctx,
         DispatchEnqueue {
@@ -566,6 +566,8 @@ impl IncidentWrite {
           plan: self.obs.dispatch,
         },
       )?
+    } else {
+      false
     }
     Ok(EvaluationOutcome { next_state, enqueued_work })
   }
@@ -664,11 +666,9 @@ fn scan_check_state_row(
     "unknown" => IncidentPhase.Unknown,
     "pending" => IncidentPhase.Pending,
     "firing" => {
-      let Some(incident_id) = id else {
-        return Err(errors.New(
-          f"firing incident state for {check_name} has no incident ID",
-        ))
-      }
+      let incident_id = id.ok_or_else(|| errors.New(
+        f"firing incident state for {check_name} has no incident ID",
+      ))?
       IncidentPhase.Firing { incident_id, next_reminder_at_ms: deadline }
     },
     "recovered" => IncidentPhase.Recovered(id),

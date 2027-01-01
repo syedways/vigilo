@@ -108,12 +108,12 @@ fn integration_check(args: Slice<string>) -> Result<(), error> {
     "response",
     "exit-status",
   ])?
-  let invalid = errors.New(
+  let invalid = || errors.New(
     "choose a script check (--config), a package (--manifest) or --exit-status alone. Use --request and --response together with --manifest.",
   )
   let status = values.get("exit-status")
   let response = values.get("response")
-  if response.is_some() && status.is_some() { return Err(invalid) }
+  if response.is_some() && status.is_some() { return Err(invalid()) }
   let request = values.get("request")
   let manifest = match (
     values.get("config"),
@@ -139,7 +139,7 @@ fn integration_check(args: Slice<string>) -> Result<(), error> {
     (None, None, None) if status.is_some() && request.is_none() => integration.exit_manifest(
       "check",
     )?,
-    _ => return Err(invalid),
+    _ => return Err(invalid()),
   }
   let observations = match (status, response) {
     (Some(raw), None) => {
@@ -156,7 +156,7 @@ fn integration_check(args: Slice<string>) -> Result<(), error> {
       }
       manifest.response(bytes).wrap_err("response")?
     },
-    _ => return Err(invalid),
+    _ => return Err(invalid()),
   }
   let mut counts = Map.new<string, int>()
   for observation in observations {

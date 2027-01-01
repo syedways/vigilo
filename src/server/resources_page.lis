@@ -49,11 +49,11 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
     <table{{if $grouped}} aria-labelledby='source:{{.Source}}'{{end}}>
       <thead><tr><th scope='col'>Resource</th><th scope='col' data-label='Observed'>Observed</th><th scope='col'>Readings</th></tr></thead>
       <tbody>{{range .Rows}}
-        <tr data-owner='resource:{{.Id}}'{{if or .Warning (and .Status (ne .Status \"No counters\"))}} data-issue{{end}}>
+        <tr data-owner='resource:{{.Id}}'{{if .Issue}} data-issue{{end}}>
           <th scope='row'><a data-focus='open:{{.Id}}' href='/resources/{{.Id}}{{$.RowQuery}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
           {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks/{{.}}{{$.CheckQuery}}'>{{.}}</a></div>{{end}}</div></th>
           <td data-label='Observed'>
-            {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}{{template \"stamp\" .Observed}}{{end}}
+            {{if .Status}}<span class='pill'{{if .Issue}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}{{template \"stamp\" .Observed}}{{end}}
           </td>
           <td{{if .Observed}} data-version='{{.Observed}}'{{end}}>
             {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='/checks/{{.Id}}{{$.CheckQuery}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{if eq .Status \"Stale\"}}Last report · {{end}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
@@ -86,7 +86,27 @@ pub struct ResourceValue {
   pub share: string,
 }
 
+enum ResourcePriority {
+  Problem,
+  Warning,
+  NoCounters,
+  Current,
+}
+
+impl ResourcePriority {
+  fn rank(self) -> int {
+    match self {
+      ResourcePriority.Problem => 0,
+      ResourcePriority.Warning => 1,
+      ResourcePriority.NoCounters => 2,
+      ResourcePriority.Current => 3,
+    }
+  }
+}
+
 pub struct ResourceRow {
+  priority: ResourcePriority,
+  pub issue: bool,
   pub id: string,
   pub name: string,
   pub source: string,
@@ -224,17 +244,20 @@ fn resource_range(series: ResourceSeries) -> ResourceRange {
 }
 
 fn resource_row(info: ResourceInfo) -> ResourceRow {
-  let status = if info.observed_at_ms.is_none() {
-    "No reading"
+  let (status, priority) = if info.observed_at_ms.is_none() {
+    ("No reading", ResourcePriority.Problem)
   } else if info.stale {
-    "Stale"
-  } else if !info.measurements.is_empty() {
-    ""
-  } else if info.warning == "" && (info.scope == "service" ||
-  info.scope == "guest") {
-    "No counters"
+    ("Stale", ResourcePriority.Problem)
   } else {
-    "Unavailable"
+    match (info.measurements.is_empty(), info.warning, info.scope) {
+      (false, "", _) => ("", ResourcePriority.Current),
+      (false, _, _) => ("", ResourcePriority.Warning),
+      (true, "", "service" | "guest") => (
+        "No counters",
+        ResourcePriority.NoCounters,
+      ),
+      (true, _, _) => ("Unavailable", ResourcePriority.Problem),
+    }
   }
   let capacity = info.measurements.find(
     |m| m.metric == "total_bytes" && m.value > 0.0,
@@ -268,6 +291,9 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     strings.ToUpper(bytes[..1] as string) + (bytes[1..] as string)
   }
   ResourceRow {
+    priority,
+    issue: priority == ResourcePriority.Problem ||
+    priority == ResourcePriority.Warning,
     id: info.id,
     name: info.name,
     source: info.source,
@@ -287,13 +313,9 @@ fn resource_groups(
   scope: string,
 ) -> Slice<ResourceGroup> {
   let mut rows = list.resources.map(resource_row)
-  let priority = |row: ResourceRow| {
-    if row.status == "No counters" { return 2 }
-    if row.status != "" { 0 } else if row.warning != "" { 1 } else { 3 }
-  }
   slices.SortStableFunc(rows, |a, b| {
     let source = strings.Compare(a.source, b.source)
-    if source == 0 { priority(a) - priority(b) } else { source }
+    if source == 0 { a.priority.rank() - b.priority.rank() } else { source }
   })
   // Slice the sorted rows in place so grouping never recopies a large source.
   let mut groups = Slice.new<ResourceGroup>()
@@ -301,8 +323,8 @@ fn resource_groups(
   let mut issues = 0
   let mut without_counters = 0
   for (i, row) in rows.enumerate() {
-    if priority(row) < 2 { issues += 1 }
-    if row.status == "No counters" { without_counters += 1 }
+    if row.issue { issues += 1 }
+    if row.priority == ResourcePriority.NoCounters { without_counters += 1 }
     let end = i + 1
     if end == rows.length() || rows[end].source != row.source {
       groups = groups.append(
@@ -337,7 +359,7 @@ fn resource_groups(
   }
   slices.SortStableFunc(
     groups,
-    |a, b| priority(a.rows[0]) - priority(b.rows[0]),
+    |a, b| a.rows[0].priority.rank() - b.rows[0].priority.rank(),
   )
   groups
 }

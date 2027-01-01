@@ -29,6 +29,9 @@ A file with a modification time exactly 12 hours ago still passes.
 `stale` means the marker is older. If the mount check fails too, check
 where the backup last wrote its files before running it again.
 
+To alert when a mounted volume runs low on space, add a separate
+[filesystem capacity check](/monitor/resources/).
+
 ## Schedule both checks
 
 Add these declarations to the machine's [source plan](/reference/source-plans/).

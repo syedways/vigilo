@@ -607,9 +607,7 @@ fn parse_http_probe(spec: CheckSpec) -> Result<Probe, error> {
   if spec.address.is_some() {
     return Err(errors.New("http check must not set address"))
   }
-  let Some(endpoint) = spec.url else {
-    return Err(errors.New("http check requires url"))
-  }
+  let endpoint = spec.url.ok_or_else(|| errors.New("http check requires url"))?
   let parsed = url
     .Parse(endpoint)
     .map_err(|_| errors.New("check URL must be a valid HTTP or HTTPS URL"))?
@@ -632,9 +630,9 @@ fn parse_tcp_probe(spec: CheckSpec) -> Result<Probe, error> {
   if spec.follow_redirects.is_some() {
     return Err(errors.New("tcp check does not support follow_redirects"))
   }
-  let Some(address) = spec.address else {
-    return Err(errors.New("tcp check requires address"))
-  }
+  let address = spec.address.ok_or_else(|| errors.New(
+    "tcp check requires address",
+  ))?
   Ok(Probe.Tcp { address: validate_tcp_address(address)? })
 }
 
@@ -812,9 +810,9 @@ pub fn link_guests(
 ) -> Result<(), error> {
   let mut hosts = Map.new<string, string>()
   for (runner, spec) in specs {
-    let Some(check) = checks.get(runner) else {
-      return Err(errors.New(f"unknown runner {runner}"))
-    }
+    let check = checks
+      .get(runner)
+      .ok_or_else(|| errors.New(f"unknown runner {runner}"))?
     let Probe.Reported { source, collector: "systemd", deadlines } = check.probe else {
       return Err(errors.New(
         f"check {runner} requires a reported systemd collector for guest",
@@ -847,9 +845,11 @@ pub fn link_guests(
     let guest = Guest { name, expected, source, runner, services, deadlines }
     checks[runner] = Check { guest: Some(&guest), ..check }
     for id in services {
-      let Some(service) = checks.get(id) else {
-        return Err(errors.New(f"unknown guest service {id} on check {runner}"))
-      }
+      let service = checks
+        .get(id)
+        .ok_or_else(|| errors.New(
+          f"unknown guest service {id} on check {runner}",
+        ))?
       if check_kind(service) == ProbeKind.Reported || check_kind(service) == ProbeKind.Contact || service.guest.is_some() {
         return Err(errors.New(
           f"guest service {id} must be an HTTP or TCP probe on a single guest",
@@ -923,9 +923,9 @@ pub fn parse_silence(
 ) -> Result<Silence, error> {
   if !valid_identity(id) { return Err(invalid_identity("silence IDs")) }
   let prefix = f"silence {id}"
-  let Some(ends_raw) = spec.ends_at else {
-    return Err(errors.New(f"{prefix} requires ends_at"))
-  }
+  let ends_raw = spec.ends_at.ok_or_else(|| errors.New(
+    f"{prefix} requires ends_at",
+  ))?
   let ends_at_ms = parse_rfc3339_ms(ends_raw, f"{prefix} ends_at")?
   let starts_at_ms = match spec.starts_at {
     Some(raw) => {
@@ -1042,16 +1042,12 @@ pub fn parse_automation(
   if kind != "http_get" {
     return Err(errors.New(f"{prefix} kind must be http_get"))
   }
-  let Some(items) = spec.checks else {
-    return Err(errors.New(f"{prefix} requires checks"))
-  }
+  let items = spec.checks.ok_or_else(|| errors.New(f"{prefix} requires checks"))?
   if items.is_empty() {
     return Err(errors.New(f"{prefix} checks must not be empty"))
   }
   let check_ids = parse_target_checks(items, prefix, checks)?
-  let Some(raw_url) = spec.url else {
-    return Err(errors.New(f"{prefix} requires url"))
-  }
+  let raw_url = spec.url.ok_or_else(|| errors.New(f"{prefix} requires url"))?
   let (normalized_url, parsed) = parse_http_url(raw_url, f"{prefix} url", true)?
   let header_secrets = parse_header_secrets(
     spec.header_secrets,
@@ -1173,19 +1169,17 @@ fn parse_ntfy_target(
   if spec.url.is_some() || spec.method.is_some() || spec.headers.is_some() || spec.header_secrets.is_some() || spec.query_secrets.is_some() {
     return Err(errors.New(f"ntfy notification {id} cannot set webhook fields"))
   }
-  let Some(base_raw) = spec.base_url else {
-    return Err(errors.New(f"ntfy notification {id} requires base_url"))
-  }
+  let base_raw = spec.base_url.ok_or_else(|| errors.New(
+    f"ntfy notification {id} requires base_url",
+  ))?
   let (base_url, _) = parse_http_url(
     base_raw,
     f"notification {id} base_url",
     false,
   )?
-  let Some(topic) = spec.topic else {
-    return Err(errors.New(
-      f"ntfy notification {id} requires topic_file or topic_credential",
-    ))
-  }
+  let topic = spec.topic.ok_or_else(|| errors.New(
+    f"ntfy notification {id} requires topic_file or topic_credential",
+  ))?
   let priority = match spec.priority {
     Some(value) if value >= 1 && value <= 5 => value,
     Some(_) => return Err(errors.New(
@@ -1222,9 +1216,9 @@ fn parse_webhook_target(
   if spec.base_url.is_some() || spec.topic.is_some() || spec.token.is_some() || spec.priority.is_some() || spec.click_url.is_some() {
     return Err(errors.New(f"webhook notification {id} cannot set ntfy fields"))
   }
-  let Some(raw_url) = spec.url else {
-    return Err(errors.New(f"webhook notification {id} requires url"))
-  }
+  let raw_url = spec.url.ok_or_else(|| errors.New(
+    f"webhook notification {id} requires url",
+  ))?
   let prefix = f"notification {id}"
   let (normalized_url, parsed) = parse_http_url(raw_url, f"{prefix} url", true)?
   let method = match spec.method {

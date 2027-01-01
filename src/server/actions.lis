@@ -945,9 +945,9 @@ pub fn test_notification(
   credentials_dir: string,
   id: string,
 ) -> Result<string, error> {
-  let Some(cfg) = settings.notifications.get(id) else {
-    return Err(errors.New("unknown notification"))
-  }
+  let cfg = settings.notifications
+    .get(id)
+    .ok_or_else(|| errors.New("unknown notification"))?
   if settings.actions.dry_run { return Ok("dry run, no notification sent") }
   let dest = resolve_notification(id, cfg, credentials_dir)?
   let ctx = context.Background()
@@ -975,11 +975,10 @@ pub fn test_notification(
     },
   }
   let mut req = request.map_err(|_| errors.New("invalid notification request"))?
-  let Some(headers) = req.Header else {
-    return Err(errors.New("missing notification headers"))
-  }
-  let mut h = headers
-  h.Set("X-Vigilo-Test", "true")
+  let mut headers = req.Header.ok_or_else(|| errors.New(
+    "missing notification headers",
+  ))?
+  headers.Set("X-Vigilo-Test", "true")
   let status = send_http_request(cfg.timeout, req).map_err(|_| errors.New(
     "notification request failed",
   ))?

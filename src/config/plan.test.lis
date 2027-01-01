@@ -37,6 +37,15 @@ depends_on = ['local-disk', 'local-backup']"
 }
 
 #[test]
+fn script_report_deadline_defaults_to_three_intervals() -> Result<(), error> {
+  let contents = SIMPLE_CHECK + "interval = '7m'"
+  let assert Config.Local(plan) = parse(contents.bytes())?
+  let exported = export_plan(plan)? as string
+  assert exported.contains("report_within = '1260s'")
+  Ok(())
+}
+
+#[test]
 fn plan_export_keeps_explicit_empty_dependencies_and_omits_local_settings() -> Result<(), error> {
   let contents = "[jobs.backup]
 unit = 'private.service'

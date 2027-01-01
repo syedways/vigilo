@@ -46,9 +46,9 @@ pub fn render(
   path: string,
   revision: Option<string>,
 ) -> Result<UnitSet, error> {
-  let Some(connection) = plan.delivery else {
-    return Err(errors.New("configure the reporting server and token file first"))
-  }
+  let connection = plan.delivery.ok_or_else(|| errors.New(
+    "configure the reporting server and token file first",
+  ))?
   let secret.Source.File(token) = connection.token else {
     return Err(errors.New("systemd installation requires a token file"))
   }
@@ -133,9 +133,9 @@ PrivateNetwork=yes
 ExecStart={binary} collect {queue} --config %d/source.toml
 "
     let ids = slices.Sorted(maps.Keys(plan.native))
-    let Some(check) = plan.checks.get(ids[0]) else {
-      return Err(errors.New("missing collection schedule"))
-    }
+    let check = plan.checks
+      .get(ids[0])
+      .ok_or_else(|| errors.New("missing collection schedule"))?
     timer(collect, f"{check.interval.Milliseconds()}ms", standard)
   }
   for (check, unit) in plan.jobs {

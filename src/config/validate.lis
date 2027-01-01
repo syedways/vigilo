@@ -485,11 +485,9 @@ fn validate_secret_table<I, O>(
   let mut out = Map.new<string, O>()
   for (key, item) in inputs {
     let field_prefix = f"{prefix}.{table_key}.{key}"
-    let key_fields = require_table_field(
-      table,
-      key,
+    let key_fields = table_field(table, key).ok_or_else(|| errors.New(
       f"{field_prefix} must be a table",
-    )?
+    ))?
     out[key] = parse_entry(item, key_fields, field_prefix)?
   }
   Ok(Some(out))
@@ -619,30 +617,23 @@ fn server_entry(
   group: string,
   name: string,
 ) -> Result<Fields, error> {
-  let table = require_table_field(
-    fields,
-    group,
+  let table = table_field(fields, group).ok_or_else(|| errors.New(
     f"server.{group} must be a table",
-  )?
-  require_table_field(table, name, f"server.{group}.{name} must be a table")
+  ))?
+  table_field(table, name).ok_or_else(|| errors.New(
+    f"server.{group}.{name} must be a table",
+  ))
 }
 
 fn select_password(fields: Fields) -> Result<secret.Source, error> {
-  let admin_fields = require_table_field(
-    fields,
-    "admin",
+  let admin_fields = table_field(fields, "admin").ok_or_else(|| errors.New(
     "admin settings are required",
-  )?
+  ))?
   select_source(admin_fields, "password", "admin.password")
 }
 
-fn require_table_field(
-  fields: Fields,
-  key: string,
-  message: string,
-) -> Result<Fields, error> {
-  let value = fields.get(key).ok_or_else(|| errors.New(message))?
-  require_table(value, message)
+fn table_field(fields: Fields, key: string) -> Option<Fields> {
+  fields.get(key).and_then(|value| assert_type<Fields>(value))
 }
 
 fn require_table(value: Unknown, message: string) -> Result<Fields, error> {
@@ -688,9 +679,9 @@ fn select_optional_source(
       f"{field} allows at most one of {file_key} or {credential_key}",
     )),
   }
-  let Some(path) = assert_type<string>(value) else {
-    return Err(errors.New(f"{field} source must be a string"))
-  }
+  let path = assert_type<string>(value).ok_or_else(|| errors.New(
+    f"{field} source must be a string",
+  ))?
   let source = make_source(path)
   secret.validate(source, field)?
   Ok(Some(source))
