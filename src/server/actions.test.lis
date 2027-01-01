@@ -120,6 +120,10 @@ fn retry_backoff_doubles_until_capped() {
 fn click_url_preserves_custom_paths() {
   assert ntfy_click_url("https://vigilo.example.test/sub", 7) ==
   Some("https://vigilo.example.test/sub/7")
+  assert ntfy_click_url("https://vigilo.example.test/team%2Fblue/alerts/", 7) ==
+  Some("https://vigilo.example.test/team%2Fblue/alerts/7")
+  assert ntfy_click_url("https://vigilo.example.test/alerts%2F", 7) ==
+  Some("https://vigilo.example.test/alerts%2F/7")
 }
 
 #[test]

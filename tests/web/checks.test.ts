@@ -1129,7 +1129,8 @@ describe("Checks dashboard", () => {
   });
 
   it("never uses a malformed check selection as an API path", async () => {
-    using ui = createDomHarness("checks", "http://localhost/checks/..?q=api");
+    using ui = createDomHarness("checks", "http://localhost/checks/%2F?q=api");
+    expect(location.pathname).toBe("/checks/%2F");
     const paths = new Set<string>();
     const live = ui.startChecks(async path => {
       paths.add(path);
@@ -1137,6 +1138,7 @@ describe("Checks dashboard", () => {
     });
     await live.refresh();
     expect([...paths]).toEqual([statusPath]);
+    expect(location.pathname).toBe("/checks");
     expect(location.search).toBe("?q=api");
     expect(ui.get<HTMLInputElement>("#check-search").value).toBe("api");
     expect(ui.main.querySelector(".check-detail")).toBeNull();
