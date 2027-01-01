@@ -59,7 +59,7 @@ function monitorFields(status: Readiness) {
         " ",
         ...overdue_probes.flatMap((id, index) => [
           index > 0 ? ", " : null,
-          <a data-focus={"overdue:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+          <a data-focus={"overdue:" + id} href={"/checks/" + encodeURIComponent(id)}>
             {id}
           </a>,
         ]),
@@ -315,7 +315,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
         <article class="event incident-row" data-owner={"open:" + item.id}>
-          <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
+          <a data-focus={item.id} href={`/incidents/${item.id}`}>
             {incidentTitle(item)}
           </a>
           <strong data-http={item.status_code} data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>

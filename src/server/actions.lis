@@ -325,7 +325,8 @@ fn build_target_url(
 fn ntfy_click_url(base: string, incident_id: int64) -> Option<string> {
   let mut target = url.Parse(base).ok()?
   if target.Path == "" || target.Path == "/" { target.Path = "/incidents" }
-  target.RawQuery = f"incident={incident_id}"
+  let path = strings.TrimSuffix(target.Path, "/")
+  target.Path = f"{path}/{incident_id}"
   Some(target.String())
 }
 

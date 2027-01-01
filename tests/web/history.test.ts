@@ -18,8 +18,8 @@ const dbDetail = {
   ...db, ...policy, interval_ms: 30_000, timeout_ms: 2_000, expected_status: null, follow_redirects: null,
   latest: { ...sampleDefaults, source: "server", checked_at_ms: now, duration_ms: 9, outcome: "up" },
 } satisfies CheckDetail;
-const filters = "&q=public&by=group&history=failures";
-const checksPage = (query = "") => createDomHarness("checks", "http://127.0.0.1:8080/checks?check=api" + query);
+const filters = "?q=public&by=group&history=failures";
+const checksPage = (query = "") => createDomHarness("checks", "http://127.0.0.1:8080/checks/api" + query);
 
 function chartLabel(point: Element) {
   const label = point.getAttribute("aria-label");
@@ -320,14 +320,14 @@ describe("Check history", () => {
     expect(ui.main.querySelector(".settings")).toBeNull();
     await nextTurn();
     expect(history.length).toBe(ui.initialHistoryLength + 1);
-    expect(window.location.href).toBe("http://127.0.0.1:8080/checks?check=db");
+    expect(window.location.href).toBe("http://127.0.0.1:8080/checks/db");
     expect(ui.get(".check-detail h2").textContent).toBe("Primary DB");
     expect(rows()).toHaveLength(1);
 
     expect(ui.main.querySelector("details.chart-alt")).toBeNull();
     expect(ui.main.querySelectorAll("rect.chart-point")).toHaveLength(1);
 
-    ui.triggerPopState("/checks?check=api" + filters);
+    ui.triggerPopState("/checks/api" + filters);
     expect(ui.main.querySelector("#check-search")).toBeNull();
     await nextTurn();
     expect(ui.get(".check-detail h2").textContent).toBe("Public API");

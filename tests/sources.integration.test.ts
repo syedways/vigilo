@@ -48,29 +48,27 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(pending).toMatchObject({ source: "storage", availability: null, report_within_ms: 8 * 3600000,
       success_within_ms: null, latest: null, failure_threshold: 1, recovery_threshold: 1 });
     expect(isDetail(pending)).toBe(true);
-    const fallback = (await request(address, "/checks?check=backup", admin)).body;
+    const fallback = (await request(address, "/checks/backup", admin)).body;
     for (const setting of ["Source</dt><dd><a data-focus='source' href='/reporting/sources?source=storage'>storage</a>", "Report within</dt><dd>8h", "Failure threshold</dt><dd>1", "Interval</dt><dd>6h"]) {
       expect(fallback).toContain(setting);
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
     expect(fallback).toContain("<strong data-field='outcome' data-version=''>Pending</strong>");
     expect((await request(address, "/reporting/sources", admin)).body).toContain("Never seen");
-    const reportingRedirect = await fetch(`${address}/reporting?q=storage`, { ...admin, redirect: "manual" });
-    expect(reportingRedirect.status).toBe(303);
-    expect(reportingRedirect.headers.get("location")).toBe("/reporting/sources?q=storage");
-    expect((await request(address, "/sources", admin)).status).toBe(404);
-    expect((await request(address, "/agents", admin)).status).toBe(404);
+    for (const path of ["/reporting", "/sources", "/agents"]) {
+      expect((await request(address, path, { ...admin, redirect: "manual" })).status).toBe(404);
+    }
     const scoped = (await request(address, "/reporting/sources?source=storage&q=back&ignored=unsafe", admin)).body;
-    expect(scoped).toContain("href='/checks?from=sources&amp;q=back&amp;source=storage&amp;check=backup'");
+    expect(scoped).toContain("href='/checks/backup?from=sources&amp;q=back&amp;source=storage'");
     expect(scoped).toContain("Clear filters");
     const missing = (await request(address, "/reporting/sources?source=stor", admin)).body;
     expect(missing).toContain("No sources match the active filter.");
     expect(missing).not.toContain("data-check-id='backup'");
-    const filtered = (await request(address, "/checks?check=backup&from=sources&q=back&source=storage&ignored=unsafe", admin)).body;
+    const filtered = (await request(address, "/checks/backup?from=sources&q=back&source=storage&ignored=unsafe", admin)).body;
     expect(filtered).toContain("href='/reporting/sources?q=back&amp;source=storage'>Back to source reports");
-    const resource = (await request(address, "/checks?check=backup&from=resources&window=1h&resource=disk&q=free", admin)).body;
-    expect(resource).toContain("href='/resources?q=free&amp;resource=disk&amp;window=1h'>Back to resources");
-    const fromSources = (await request(address, "/checks?check=backup&from=sources", admin)).body;
+    const resource = (await request(address, "/checks/backup?from=resources&window=1h&resource=disk&q=free", admin)).body;
+    expect(resource).toContain("href='/resources/disk?q=free&amp;window=1h'>Back to resources");
+    const fromSources = (await request(address, "/checks/backup?from=sources", admin)).body;
     expect(fromSources).toContain("<a href='/reporting/sources'>Back to source reports</a>");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
@@ -89,7 +87,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     }
     const sample = (await read("/checks/backup")).latest;
     expect(sample.result).toEqual(result);
-    const historyPage = await request(address, "/checks?check=backup", admin);
+    const historyPage = await request(address, "/checks/backup", admin);
     expect(historyPage.body).toContain("Job failed");
     expect(historyPage.body).not.toContain("<td>0 ms</td>");
     expect(historyPage.body).not.toContain("data-field='duration'>0 ms</td>");
@@ -120,7 +118,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     const check = await read("/checks/backup");
     expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
     expect((await read("/checks/backup/history")).samples[0]).toEqual({ ...check.latest, id: expect.any(Number) });
-    const skippedPage = (await request(address, "/checks?check=backup", admin)).body;
+    const skippedPage = (await request(address, "/checks/backup", admin)).body;
     expect(skippedPage).toContain("<strong data-field='outcome' data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'>Skipped</strong>");
     expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
   });
@@ -163,7 +161,7 @@ it("keeps restore duration and the last verified success independent across a re
     expect(history).not.toContainEqual(expect.objectContaining({ checked_at_ms: verified.observed_at_ms }));
     expect(history).toContainEqual(expect.objectContaining({ result: failed, duration_ms: 0, outcome: "down" }));
     expect(history).toContainEqual(expect.objectContaining({ result: skipped, duration_ms: 0, outcome: "skipped" }));
-    const checks = (await request(address, "/checks?check=restore")).body;
+    const checks = (await request(address, "/checks/restore")).body;
     expect(checks).toContain("<td data-field='duration'>1m2.345s</td>");
     expect(checks).toContain("<td data-field='duration'>0 ms</td>");
   });
@@ -229,7 +227,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     for (const item of incidents) {
       const failed = item.check_id === "upload";
       expect(item.reason).toBe(failed ? "job_failed" : "missing_report");
-      const page = await request(address, "/incidents?incident=" + item.id);
+      const page = await request(address, "/incidents/" + item.id);
       expect(page.body).toContain(failed ? "replication" : "Missing report");
       const actions = await read("/notifications?incident=" + item.id);
       expect(actions.notifications[0].status).toBe("dry_run");
@@ -239,7 +237,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(await post([result("storage", "snapshot"), result("storage", "upload")])).toBe(204);
     expect(await post(result("remote", "sender"), remote)).toBe(204);
     expect((await read("/incidents?state=recovered")).incidents).toHaveLength(3);
-    expect((await request(address, "/incidents?incident=" + incidents[0].id)).body).toContain("Recovered");
+    expect((await request(address, "/incidents/" + incidents[0].id)).body).toContain("Recovered");
   });
 }, 12_000);
 
@@ -362,14 +360,14 @@ it("links probes to current runner evidence independently of probe results and d
     await post(observed + 1, "unhealthy", "unexpected_state", { ...active, active_state: "inactive" });
     await post(observed, "healthy", "active", active);
     await verify("stopped", observed + 1);
-    const page = (await request(address, "/checks?check=web")).body;
+    const page = (await request(address, "/checks/web")).body;
     expect(page).toContain("Guest App.1 on host");
-    const filtered = (await request(address, "/checks?check=web&by=group&q=web+site&history=failures&status=up&group=group%3AWeb")).body;
+    const filtered = (await request(address, "/checks/web?by=group&q=web+site&history=failures&status=up&group=group%3AWeb")).body;
     const back = "/checks?by=group&amp;group=group%3AWeb&amp;q=web&#43;site&amp;status=up";
     expect(filtered).toContain("href='" + back + "'");
     expect(filtered).not.toContain("data-check-id=");
     for (const id of ["runner", "ssh"]) {
-      const href = "/checks?by=group&amp;check=" + id + "&amp;group=group%3AWeb&amp;history=failures&amp;q=web&#43;site&amp;status=up";
+      const href = "/checks/" + id + "?by=group&amp;group=group%3AWeb&amp;history=failures&amp;q=web&#43;site&amp;status=up";
       expect(filtered).toContain("data-focus='guest:" + id + "' href='" + href + "'");
     }
     expect(page).toContain("runner</a> stopped");
@@ -491,7 +489,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
         reject({ ...detail.latest, result: { ...result, reason } });
         reject({ ...detail.latest, reason: "local_unhealthy" });
       }
-      expect((await request(address, "/checks?check=" + result.check)).body).toContain(detail.latest.detail);
+      expect((await request(address, "/checks/" + result.check)).body).toContain(detail.latest.detail);
     }
     const { incidents } = await read("/incidents");
     expect(incidents).toHaveLength(3);
@@ -501,7 +499,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       expect(incident.detail).toContain(incident.check_id === "verify" ? "uncertain" : unavailable ? "timeout" : "exit-code");
       const timeline = await read("/incidents/" + incident.id + "/transitions");
       expect(timeline.transitions[0].detail).toBe(incident.detail);
-      const page = await request(address, "/incidents?incident=" + incident.id);
+      const page = await request(address, "/incidents/" + incident.id);
       expect(page.body).toContain(unavailable ? "Collector unavailable" : "Local check failed");
     }
   });

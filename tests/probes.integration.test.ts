@@ -115,7 +115,7 @@ it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () 
     expect(checksPage.status).toBe(200);
     expect(checksPage.body).toContain("Check https_tls");
     expect(checksPage.body).toContain("Check tcp_closed");
-    const detail = await request(address, "/checks?check=exact_200", { headers: adminHeaders });
+    const detail = await request(address, "/checks/exact_200", { headers: adminHeaders });
     expect(detail.body).toContain("Check exact_200");
     expect(detail.body).not.toContain("Check tcp_closed");
   }, { timeout: 25_000, env: { SSL_CERT_FILE: certPath } });

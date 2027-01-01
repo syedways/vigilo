@@ -116,7 +116,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 <section class='stack incident-history' data-owner='detail:{{.Selected}}'>
   <h2 data-parent='{{.Detail.Parent}}'>#{{.Selected}} {{.SelectedLabel}}</h2>
   <p class='detail-id'>
-    {{if .Removed}}Removed check <code>{{.Detail.CheckId}}</code>{{else}}<a id='incident-check-{{.Selected}}' href='/checks?check={{.Detail.CheckId}}'>Check <code>{{.Detail.CheckId}}</code></a>{{end}}
+    {{if .Removed}}Removed check <code>{{.Detail.CheckId}}</code>{{else}}<a id='incident-check-{{.Selected}}' href='/checks/{{.Detail.CheckId}}'>Check <code>{{.Detail.CheckId}}</code></a>{{end}}
     <span>Source {{if eq .Detail.Source \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/reporting/sources?source={{.Detail.Source}}'>{{.Detail.Source}}</a>{{end}}</span>
   </p>
   <p class='monitor-links'>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
@@ -406,7 +406,6 @@ fn build_page_query(q: PageQueryState) -> string {
   if q.check != "" { query.Set("check", q.check) }
   if q.state != "" { query.Set("state", q.state) }
   if q.cursor != "" { query.Set("cursor", q.cursor) }
-  if q.incident > 0 { query.Set("incident", strconv.FormatInt(q.incident, 10)) }
   if q.transition_cursor != "" {
     query.Set("transition_cursor", q.transition_cursor)
   }
@@ -419,7 +418,12 @@ fn build_page_query(q: PageQueryState) -> string {
 
 fn build_page_href(q: PageQueryState) -> string {
   let query = build_page_query(q)
-  if query == "" { "/incidents" } else { f"/incidents?{query}" }
+  let path = if q.incident > 0 {
+    f"/incidents/{q.incident}"
+  } else {
+    "/incidents"
+  }
+  if query == "" { path } else { f"{path}?{query}" }
 }
 
 fn section_labels(state: string) -> (string, string) {
@@ -606,11 +610,11 @@ fn incidents_page(
   dry_run: bool,
   silences: Slice<Silence>,
   ctx: context.Context,
+  selected_param: string,
   raw_query: string,
   now_ms: int64,
 ) -> Result<IncidentsPage, ApiError> {
   let mut check = ""
-  let mut selected_param = ""
   let mut state = ""
   let mut cursor = ""
   let mut transition_cursor = ""
@@ -619,7 +623,6 @@ fn incidents_page(
   for (param, value) in parse_params(raw_query)? {
     match param {
       "check" => check = value,
-      "incident" => selected_param = value,
       "state" => state = value,
       "cursor" => cursor = value,
       "transition_cursor" => transition_cursor = value,
@@ -757,6 +760,7 @@ fn serve_incidents(
   silences: Slice<Silence>,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
+  selected_param: string,
   raw_query: string,
 ) {
   let ctx = request.Context()
@@ -766,6 +770,7 @@ fn serve_incidents(
     handler.dry_run,
     silences,
     ctx,
+    selected_param,
     raw_query,
     now,
   ) {

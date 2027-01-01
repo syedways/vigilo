@@ -125,7 +125,7 @@ it("projects effective alert settings without altering reported observations", a
       const check = await read("/checks/" + id);
       expect(isDetail(check)).toBe(true);
       expect(check.alert_policy).toEqual(rule);
-      const html = (await request(address, "/checks?check=" + id)).body;
+      const html = (await request(address, "/checks/" + id)).body;
       expect(html).toContain("<dt>Alert policy</dt><dd>" + rule.name + "</dd>");
       if (id === "backup") {
         expect(check.job_timing.last_success_at_ms).toBeNull();
@@ -135,7 +135,7 @@ it("projects effective alert settings without altering reported observations", a
       } else {
         expect(check).not.toHaveProperty("job_timing");
         if (id === "service") {
-          expect(html).toContain("/resources?resource=service&amp;metric=memory_current_bytes");
+          expect(html).toContain("/resources/service?metric=memory_current_bytes");
           expect(html).toContain("<dd>101 B</dd>");
           expect(html).toContain("<dd>0 B</dd>");
         } else {
@@ -160,7 +160,7 @@ it("projects effective alert settings without altering reported observations", a
     using db = openServerDatabase(join(dir, "state.db"));
     expect(db.query("SELECT COUNT(*) AS n FROM probe_intervals WHERE check_name = 'host'").get()).toEqual({ n: 0 });
     expect(contact.latest).toMatchObject({ source: "server", outcome: "up", result: null, duration_ms: 0 });
-    const page = (await request(address, "/checks?check=host")).body;
+    const page = (await request(address, "/checks/host")).body;
     expect(page).toContain("data-field='duration'>—</td>");
     const hostHistory = await read("/checks/host/history");
     expect(page).toContain("data-owner='sample:host:" + hostHistory.samples[0].id + "'");

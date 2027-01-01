@@ -658,7 +658,7 @@ Use HTTPS for any request carrying a secret.
 | `server.notifications.<id>.topic_file` / `topic_credential` | Required for `ntfy` | Single-line ntfy topic (`a-z`, `A-Z`, `0-9`, `-`, `_`) loaded via file or systemd credential. |
 | `server.notifications.<id>.token_file` / `token_credential` | None | Optional bearer token for authenticated self-hosted ntfy servers. |
 | `server.notifications.<id>.priority` | `3` | Optional ntfy priority from `1` to `5`. |
-| `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo sets the path to `/incidents` when empty or `/` and appends `?incident=<id>`. |
+| `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo appends `/incidents/<id>` to an origin. For a custom path, it appends only `/<id>`. |
 | `server.notifications.<id>.url` | Required for `webhook` | HTTP or HTTPS URL without credentials or a fragment. |
 | `server.notifications.<id>.method` | Required for `webhook` | Choose `"GET"`, `"POST"`, or `"PUT"`. |
 | `server.notifications.<id>.headers` | `{}` | Optional single-line non-secret HTTP headers. Rejects `authorization`, `cookie`, `set-cookie`, `host`, `content-length`, `transfer-encoding`, `x-vigilo-event-id`, and `x-vigilo-test`. `POST` and `PUT` also reject `content-type`. |

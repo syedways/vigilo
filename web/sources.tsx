@@ -44,7 +44,7 @@ const timestamps = Object.entries({
 });
 const columns = ["Check", "Outcome", ...timestamps.map(([label]) => label)];
 
-function createRow(id: string, prefix: () => string) {
+function createRow(id: string, checkQuery: () => string) {
   const link = <a data-focus={"report:" + id}>{id}</a>;
   const collector = <small class="collector" />;
   const kind = <dd />;
@@ -97,7 +97,7 @@ function createRow(id: string, prefix: () => string) {
   let previous: ExpectedCheck | undefined;
   return (check: ExpectedCheck) => {
     const { latest, missing, stale } = check;
-    link.setAttribute("href", prefix() + id);
+    link.setAttribute("href", "/checks/" + id + checkQuery());
     if (!previous) {
       kind.textContent = check.collector ?? "Job";
       collector.textContent = " " + kind.textContent;
@@ -148,7 +148,7 @@ function createRow(id: string, prefix: () => string) {
 
 type Group = ReturnType<typeof reportGroups>[number];
 
-function sourceSection(id: string, expanded: Set<string>, prefix: () => string) {
+function sourceSection(id: string, expanded: Set<string>, checkQuery: () => string) {
   const heading = (
     <h2 id={"reports-for-" + id} data-owner={"source:" + id}>
       {id}
@@ -161,7 +161,7 @@ function sourceSection(id: string, expanded: Set<string>, prefix: () => string) 
     columns,
     id,
     (check) => check.id,
-    (name) => createRow(name, prefix),
+    (name) => createRow(name, checkQuery),
     expanded,
     heading.id,
   );
@@ -256,7 +256,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       <span>Last report</span>
     </div>
   );
-  let prefix = "";
+  let checkQuery = "";
   function render(filtered = false) {
     if (!sources || !host) return;
     const { visible, restore } = rememberReports(!mounted && main ? main : host, "#source-search");
@@ -265,7 +265,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     if (state.query) filters.set("q", state.query);
     if (state.source) filters.set("source", state.source);
     if (state.filter !== "all") filters.set("status", state.filter);
-    prefix = `/checks?${filters}&check=`;
+    checkQuery = `?${filters}`;
     const shown = matches.reduce((sum, group) => sum + group.rows.length, 0);
     reportTotals(
       doc,
@@ -290,7 +290,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         next.set(id, empty);
         return empty;
       }
-      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded, () => prefix);
+      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded, () => checkQuery);
       next.set(id, view);
       // Keep the operator's disclosures during polling, including the first read.
       let open = !known || known instanceof Element || filtered ? group.exact || matches.length <= 4 : undefined;

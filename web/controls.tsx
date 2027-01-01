@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
-import { currentSearch } from "./live";
+import { currentHref, currentSearch } from "./live";
 import type { Tone } from "./model";
 export { rowToggle } from "./disclosure";
 
@@ -23,6 +23,10 @@ export function setCount(node: HTMLElement, n: number, tone?: string) {
   setText(node, String(n));
   if (n && tone) node.dataset.tone = tone;
   else delete node.dataset.tone;
+}
+
+export function detailId(doc: Document) {
+  return new URL(currentHref(doc)).pathname.split("/")[2] ?? "";
 }
 
 export function viewParams(doc: Document) {

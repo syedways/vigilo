@@ -564,9 +564,9 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(hosts().querySelector("summary"));
     expect(ui.get(".metrics a[href*=attention]").textContent).toBe("1 failed");
     const failed = ui.get('[data-group="attention"] a');
-    expect(failed.getAttribute("href")).toBe("/checks?check=probe-00");
+    expect(failed.getAttribute("href")).toBe("/checks/probe-00");
     const timeline = ui.get("article a");
-    expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
+    expect(timeline.getAttribute("href")).toBe("/incidents/4");
     expect(timeline.textContent).toContain("Probe 0");
     expect(ui.get("article").textContent).toContain("Timed out");
     expect(ui.get("article time").title).toBe(localTime(1000));
@@ -1030,9 +1030,9 @@ describe("Overview", () => {
     const live = ui.start(overview(() => inventory));
     await live.refresh();
     const target = new URL(ui.get<HTMLAnchorElement>('tr[data-check-id="db"] a').href);
-    expect(target.pathname).toBe("/checks");
+    expect(target.pathname).toBe("/checks/db");
     expect(Object.fromEntries(target.searchParams)).toEqual({
-      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db", check: "db",
+      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db",
     });
     const search = ui.get<HTMLInputElement>("#check-search");
     search.value = "absent";

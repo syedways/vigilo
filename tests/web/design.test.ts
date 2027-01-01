@@ -39,3 +39,14 @@ it("uses the documented names and canonical destinations for every dashboard tab
   }
   expect(guide).toContain("**Reporting**");
 });
+
+it("shares the collection controller only for well-formed detail paths", () => {
+  expect(routeFor("/checks")?.styles).toEqual(["inventory"]);
+  expect(routeFor("/checks/backup_1-eu")).toMatchObject({ path: "/checks", styles: ["charts"] });
+  expect(routeFor("/resources/disk-1")).toEqual(routeFor("/resources"));
+  expect(routeFor("/incidents/42")).toEqual(routeFor("/incidents"));
+  for (const path of [
+    "/checks/", "/checks/A", "/checks/%61", "/resources/nas/disk",
+    "/incidents/0", "/incidents/01", "/incidents/disk", "/reporting/sources/nas",
+  ]) expect(routeFor(path), path).toBeUndefined();
+});

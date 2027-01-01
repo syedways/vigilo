@@ -244,7 +244,7 @@ export function groupRenderer(
           <td {...observation} data-field="outcome" class="outcome" data-label="Status">
             {pill(checkOutcomeLabel(check, state.server?.in_startup_grace), checkOutcomeTone(check))}
             {check.open && (
-              <a data-focus={"open:" + check.id} href={"/incidents?incident=" + check.open}>
+              <a data-focus={"open:" + check.id} href={"/incidents/" + check.open}>
                 Open #{check.open}
               </a>
             )}
