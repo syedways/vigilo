@@ -845,6 +845,11 @@ describe("Embedded dashboard in Chromium", () => {
       await route.fulfill({ response, json });
     });
     await visit(page, "/incidents?check=media-volume&state=recovered");
+    const form = page.locator("form.toolbar");
+    const background = (control: Element) => getComputedStyle(control).backgroundColor;
+    expect(await form.getByRole("button", { name: "Apply" }).evaluate(background)).not.toBe(
+      await form.getByRole("link", { name: "Clear filters" }).evaluate(background),
+    );
     const row = page.locator(".incident-row");
     expect(await row.getByText("1 pending").isVisible()).toBe(true);
     expect(await row.getByText(/^Duration /).isVisible()).toBe(true);

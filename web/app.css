@@ -130,7 +130,7 @@
   :is(summary, button, select) {
     cursor: pointer;
   }
-  :is(input, select, button, form.toolbar a) {
+  :where(input, select, button, form.toolbar a) {
     @apply min-h-9.5 max-w-full min-w-0 rounded-lg bg-panel px-3 py-[.45rem];
     font: inherit;
     letter-spacing: inherit;
@@ -140,7 +140,7 @@
   input::placeholder {
     @apply text-soft opacity-100;
   }
-  :is(button:not([type="submit"]), select, form.toolbar a):hover {
+  :where(button:not([type="submit"]), select, form.toolbar a):hover {
     @apply border-brand text-brand;
   }
   button[type="submit"] {

@@ -188,18 +188,25 @@ function result(item: Result) {
   );
 }
 
-function actionStatus(item: Action) {
+function actionHeader(item: Action, name: string, kind: string, event?: string) {
   return (
-    <>
-      <span class="pill" data-tone={actionTone(item.status)}>
-        {label(item.status)}
-      </span>
-      {item.suppression_reason && " (" + label(item.suppression_reason) + ")"}
+    <div>
+      <div class="flow gap-x-2 gap-y-1">
+        <strong>{name}</strong>
+        <span>
+          {label(kind)}
+          {event && " · " + label(event)}
+        </span>
+        <span class="pill" data-tone={actionTone(item.status)}>
+          {label(item.status)}
+        </span>
+        {item.suppression_reason && "(" + label(item.suppression_reason) + ")"}
+      </div>
       <div class="card-label">
         <div data-field="created">Created {time(item.created_at_ms)}</div>
         {item.completed_at_ms != null && <div data-field="completed">Completed {time(item.completed_at_ms)}</div>}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -565,10 +572,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               data-owner={"notification:" + n.id}
               data-notification={notificationKey(n)}
               data-attention={n.status === "failed" || (n.attempt_count > 0 && n.status !== "sent")}>
-              <div>
-                <strong>{n.destination}</strong> · {label(n.destination_kind)} · {label(n.event_kind)} ·{" "}
-                {actionStatus(n)}
-              </div>
+              {actionHeader(n, n.destination, n.destination_kind, n.event_kind)}
               {n.next_attempt_at_ms != null && (
                 <div data-field="next-attempt">Next attempt {time(n.next_attempt_at_ms)}</div>
               )}
@@ -588,7 +592,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               data-owner={"automation:" + a.id}
               class="event"
               data-attention={["failed", "uncertain", "abandoned"].includes(a.status)}>
-              <strong>{a.automation}</strong> · {label(a.kind)} · {actionStatus(a)}
+              {actionHeader(a, a.automation, a.kind)}
               {a.attempted_at_ms != null && <div data-field="attempted">Attempted {time(a.attempted_at_ms)}</div>}
               {result(a)}
             </article>

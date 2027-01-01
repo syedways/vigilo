@@ -329,7 +329,8 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             </small>
           )}
           <small class="incident-extra">
-            Check {item.check_id} · Source {sourceName(item.source)}
+            <span>Check {item.check_id}</span>
+            <span>Source {sourceName(item.source)}</span>
           </small>
           <button {...rowToggle(String(item.id), incidentTitle(item))} />
         </article>

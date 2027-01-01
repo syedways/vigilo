@@ -65,7 +65,8 @@
     .history-header {
       @apply justify-start gap-x-2 gap-y-0;
     }
-    .history-header small {
+    .history-header small,
+    small.incident-extra {
       @apply flex basis-full flex-wrap gap-x-3;
       span {
         max-width: 100%;

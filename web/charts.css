@@ -162,9 +162,11 @@
   .detail-badges {
     @apply w-full gap-x-3 gap-y-1 text-label;
   }
-  .detail-badges > :not(.pill) + span:not(.flow) {
-    border-left: var(--border);
-    padding-left: 0.75rem;
+  @variant wide {
+    .detail-badges > :not(.pill) + span:not(.flow) {
+      border-left: var(--border);
+      padding-left: 0.75rem;
+    }
   }
   .detail-badges .flow {
     @apply ml-auto gap-3 tablet:ml-0 tablet:basis-full tablet:pt-1;
