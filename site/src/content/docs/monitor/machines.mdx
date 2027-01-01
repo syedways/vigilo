@@ -98,3 +98,24 @@ If you increase `heartbeat_interval`, allow for several attempts in
 `offline_after`. For example, pair `2m` with `5m`. Only a heartbeat
 updates machine contact. A machine can be online while a
 [backup report is missing](/operate/missing-reports/).
+
+## Alert on missing heartbeats
+
+`offline_after` controls the status in **Agent check-ins**. Registering
+the machine alone won't open an incident. To alert on missed heartbeats,
+add an [agent check with a `silent_after` policy](/reference/server/#job-age-and-agent-silence)
+to the server configuration.
+
+For example, with `offline_after = "90s"` and `silent_after = "3m"`,
+`web-01` goes **Offline** more than 90 seconds after its last heartbeat.
+The first evaluation after three minutes of silence counts a failure.
+A machine that has never checked in stays **Never seen**. In that case,
+Vigilo measures silence from the time the server registered the agent
+check, even if you added the machine earlier.
+
+Open **Checks** and select the agent check to see **Heartbeat evaluations**.
+The [incident thresholds](/concepts/incidents/) determine how many
+consecutive failures open an incident.
+
+To measure CPU, memory, or disk usage on the same machine, configure
+a [resource collector](/monitor/resources/) with its own source token.

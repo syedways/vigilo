@@ -259,8 +259,10 @@ IDs stay local. To deliver a batch, register each ID and its collector on
 the server. `vigilo config export source.toml` prints these expectations.
 
 A successful read has outcome `healthy` and reason `measured`,
-even when available space is zero. If a required input is missing or the
-reporter can't read it, the outcome is `unavailable` with `null` evidence.
+even when available space is zero. To [alert on low space](/monitor/resources/#set-a-low-space-alert),
+apply a [measurement threshold](/reference/server/#measurement-thresholds)
+on the server. If a required input is missing or the reporter can't
+read it, the outcome is `unavailable` with `null` evidence.
 Vigilo omits unsupported optional measurements. See the
 [reported fields and units](/reference/agent-protocol/#resource-observations).
 

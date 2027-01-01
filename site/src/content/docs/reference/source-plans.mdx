@@ -46,10 +46,10 @@ vigilo collect --source nas --config source.toml
 - `show` lists the four check IDs and their timing in milliseconds. It assumes
   default server policy. Run it on the server configuration to see effective values.
 - `export` prints check tables for the server. It leaves the job and timers alone.
-- `collect` runs the three built-in checks once and prints a JSON array. Each
-  result has its own observation time. The command doesn't run the backup or
-  send the observations. Use the [reporting CLI](/reference/reporting-cli/)
-  to queue or deliver them.
+- `collect` runs the three built-in checks once and prints a JSON array.
+  Results from the same query share an observation time. This command
+  leaves the backup alone and keeps results local. Use the
+  [reporting CLI](/reference/reporting-cli/#deliver-the-observations) to queue or deliver them.
 
 ## Register the source
 
@@ -230,10 +230,10 @@ and configure [notification routes](/notify/first-notification/) on the server.
   For [Btrfs quotas](/reference/local-checks/#optional-btrfs-quotas), use
   `btrfs_qgroup` in TOML or `btrfsQgroup` in Nix.
 - For built-in checks, set `interval` (default `2m`)
-  and `report_within` (default `5m`) on the source. Use a positive whole
-  number followed by `s`, `m` or `h`. Allow extra time for timer accuracy,
-  collection and delivery. A source can collect up to 64 built-in checks
-  including runners.
+  and `report_within` (default `5m`) on the source. The reporting deadline
+  must exceed the interval. Use a positive whole number followed by
+  `s`, `m`, or `h`. Allow extra time for timer accuracy, collection, and delivery.
+  A source can collect up to 64 built-in checks including runners.
 - Each [job](/monitor/jobs/) needs a concrete service, its own interval and
   at least one of `report_within` and `success_within`. The job owner
   controls its schedule.

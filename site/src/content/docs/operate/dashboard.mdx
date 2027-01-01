@@ -192,7 +192,7 @@ ID before comparing an older outage with a similarly named check.
 
 ## Compare resource usage
 
-Open **Resources** to compare [Linux resource checks](/reference/local-checks/#linux-resource-readings).
+Open **Resources** to compare [Linux resource checks](/monitor/resources/).
 When several sources report, **Group by source** puts sources with
 issues first and expands them. Open any other source to see its readings.
 Each affected resource counts once, even if its last report is both stale
@@ -228,11 +228,13 @@ Select the resource to check free inodes, quota usage, and mount mode.
 For a guest, the readings describe its runner on the host. Follow the
 linked service checks to see whether the guest answered a probe.
 
-Select a reading to open its history. Choose a time window and use the
-arrow keys on the slider to inspect one interval at a time. Expand the
-table below the slider for exact values. A gap in a chart can mean an
-unsupported sensor, a late report, or a counter reset. Choose **Back to
-results** to return to the filtered resource list.
+Select a reading to see the last value in each interval. **24 hours**
+shows five-minute intervals by default. Choose **1 hour** for one-minute
+intervals or **7 days** for hourly intervals. Use the arrow keys on the
+slider to inspect one interval at a time. Expand the table below it for
+exact values. A gap can mean an unsupported sensor, a late report, or
+a counter reset. Choose **Back to results** to return to the filtered
+resource list.
 
 Select a smaller chart to switch measurements. Expand **more series**
 to inspect constant capacity limits or cumulative counters. Expand

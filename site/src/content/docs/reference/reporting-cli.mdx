@@ -91,8 +91,15 @@ use `set -o pipefail` when any failed step should fail the job.
 
 ## Run local checks
 
-Use `--config PATH` to run all [declared checks](/reference/local-checks/#collection-files)
-once. `--source` must match the source in the file. This mode ignores standard
+Use `--config PATH` to run the built-in checks in a
+[collection file](/reference/local-checks/#collection-files) or
+[source plan](/reference/source-plans/) once. The file must include at
+least one built-in check. `collect` skips jobs and scripts. It prints the
+results locally by default, even when the plan includes a server URL and
+token. Pass [queue and delivery options](#deliver-the-observations) on
+the command line to save or send the batch.
+
+`--source` must match the source in the file. This mode ignores standard
 input and cannot be combined with `--flush` or `--retry-exhausted`.
 
 For example, check that a snapshot marker is a regular file updated within
