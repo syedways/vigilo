@@ -349,7 +349,7 @@ body:not(:has(.skeleton)) .landscape {
   padding-block: 0.6rem;
 }
 main.wrap {
-  @apply min-h-[calc(100svh-10rem)] text-[.92rem] focus:outline-none;
+  @apply min-h-[calc(100svh-18rem)] text-[.92rem] focus:outline-none low:min-h-0;
 }
 .landscape {
   @apply relative isolate mt-[clamp(2.5rem,5vw,4.4rem)] pb-[clamp(6rem,10vw,8rem)] phone:pb-20 low:mt-6 low:pb-3;

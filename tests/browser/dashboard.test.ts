@@ -215,6 +215,20 @@ describe("Embedded dashboard in Chromium", () => {
     expect(failure.message).toContain("sample page error");
   }, timeout);
 
+  it("reserves space for Overview loading without pushing the footer below a short incident list", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 1366, height: 900 });
+    await duringRead(page, "**/api/v1/status?view=summary", () => page.goto("/"), async () => {
+      expect(await page.locator(".skeleton").isVisible()).toBe(true);
+      expect(await page.locator(".server-meta").evaluate(el => el.getBoundingClientRect().top >= innerHeight)).toBe(true);
+    });
+    await page.locator('[data-state="live"]').waitFor();
+
+    await visit(page, "/incidents?check=media-volume");
+    expect(await page.locator("#incident-list .incident-row").count()).toBe(1);
+    const footer = page.locator("body > footer");
+    expect((await footer.boundingBox())!.y).toBeLessThan(900);
+  }, timeout);
+
   it("keeps agent and resource links side by side on a phone with missing readings", async ({ resources: { page } }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await visit(page, "/");
