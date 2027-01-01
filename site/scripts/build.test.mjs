@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -13,6 +13,18 @@ const pages = {
   operation: read("api/status/retrieve/index.html"),
 };
 const links = (html) => html.match(/<link\b[^>]*>/g) ?? [];
+
+test("README documentation links reach published files and anchors", () => {
+  const readme = readFileSync(join(site, "../README.md"), "utf8");
+  const urls = new Set(readme.match(/https:\/\/vigilo\.syed\.page\/[^\s)"'<>]*/g));
+  assert.ok(urls.size > 0, "no documentation links found in README.md");
+  for (const url of urls) {
+    const { pathname, hash } = new URL(url);
+    const file = pathname.endsWith("/") ? pathname + "index.html" : pathname;
+    assert.ok(statSync(join(client, file), { throwIfNoEntry: false })?.isFile(), url);
+    if (hash) assert.ok(read(file).includes(` id="${decodeURIComponent(hash.slice(1))}"`), url);
+  }
+});
 
 test("published API schemas and linked examples retain the source bytes", () => {
   const spec = readFileSync(join(site, "public/openapi.json"));

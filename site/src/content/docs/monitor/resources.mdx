@@ -16,19 +16,7 @@ followed [Monitor your first website](/start/first-website/), put it
 beside the `monitor/` directory. The plan checks the host and the root
 filesystem. To measure another volume, replace `/` with its exact mountpoint.
 
-```toml title="source.toml"
-[source]
-id = "nas"
-
-[checks.machine]
-resource = "host"
-
-[checks.capacity]
-resource = "filesystem"
-path = "/"
-failure_threshold = 1
-recovery_threshold = 1
-```
+<Render file="examples/resource-source" />
 
 Run these commands as the user who will collect the readings.
 
@@ -61,16 +49,7 @@ tables and their settings into `monitor/vigilo.toml`. Skip the parent
 `[server.checks.nas-capacity]`. Append these tables, replacing the token
 path with the absolute path to the file you just created.
 
-```toml
-[server.sources.nas]
-token_file = "/absolute/path/to/monitor/nas.token"
-
-[server.alert_policies.headroom]
-measurement = "available_bytes"
-below = 10737418240
-clear_at = 12884901888
-sustain = "5m"
-```
+<Render file="examples/resource-alert" />
 
 The first reading below 10 GiB starts a timer. If every reading stays
 below 10 GiB, the first one at least five minutes later opens an incident.
