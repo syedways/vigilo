@@ -3,6 +3,7 @@
 import { clearFilters, setCount, setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import { currentSearch } from "./live";
+import { viewFilters } from "./origin";
 import { rememberInventory } from "./row-focus";
 import { type GroupActions, groupRenderer } from "./groups";
 import { recentResults } from "./trends";
@@ -55,10 +56,10 @@ export function inventory(
     search = viewParams(doc);
     if (!actions.select) {
       // Only carry inventory settings into Checks.
-      search = new URLSearchParams([...search].filter(([key]) => ["q", "status", "group", "by", "sort"].includes(key)));
+      search = viewFilters(search);
     } else {
-      actions.onRender?.(new URLSearchParams(search));
-      search.delete("from");
+      actions.onRender?.(search);
+      if (!state.selection?.id) search.delete("from");
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
       if (state.selection?.id) return;

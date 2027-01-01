@@ -103,7 +103,7 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(ui.live.dataset.state).toBe("live");
     expect(host.textContent).toContain("copy exit 23");
-    expect(ui.get('a[data-focus="report:backup"]').getAttribute("href")).toBe("/checks?check=backup&from=sources");
+    expect(ui.get('a[data-focus="report:backup"]').getAttribute("href")).toBe("/checks?from=sources&check=backup");
   });
 
   it("retains check ownership across removals and rejects a whole conflicting refresh", async () => {
@@ -179,6 +179,23 @@ describe("Live Sources", () => {
     }
     ui.triggerPopState("/reporting/sources?q=nas&status=missing");
     expect(ui.main.querySelector('[data-source="nas"]')).toBeNull();
+    ui.triggerPopState("/reporting/sources?source=nas");
+    expect(ui.main.querySelectorAll("section")).toHaveLength(1);
+    expect(ui.get("summary h2").textContent).toBe("nas");
+    expect(ui.get(".toolbar").textContent).toContain("Source nas");
+    const link = ui.get("details a");
+    const query = ui.get<HTMLInputElement>("#source-search");
+    query.value = "backup ";
+    query.dispatchEvent(new Event("input"));
+    expect(ui.get("details a")).toBe(link);
+    expect(link.getAttribute("href")).toBe("/checks?from=sources&q=backup+&source=nas&check=backup");
+    ui.triggerPopState("/reporting/sources?source=nas-10&status=missing");
+    expect(ui.get("details a").getAttribute("href")).toBe("/checks?from=sources&source=nas-10&status=missing&check=backup-10");
+    ui.triggerPopState("/reporting/sources?source=na");
+    expect(ui.main.textContent).toContain("No sources match");
+    ui.get<HTMLButtonElement>(".toolbar > button").click();
+    expect(location.search).toBe("");
+    expect(ui.main.querySelectorAll("section")).toHaveLength(13);
   });
 
   it("releases a selected countdown when the same deadline becomes overdue", async () => {
@@ -362,6 +379,7 @@ describe("Live Sources", () => {
     expect(names()).toEqual(["copy", "verify"]);
     ui.triggerPopState("/reporting/sources?status=failures&q=ver");
     expect(names()).toEqual(["verify"]);
+    expect(ui.get("summary .warnings").textContent).toContain("All checks · 2 failed");
   });
 
   it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {
@@ -420,7 +438,7 @@ describe("Live Sources", () => {
       expect(totals()).toBe("2 sources · 1 expected check");
       const emptySource = ui.get('[data-source="unused"]');
       expect(emptySource.textContent).toContain("No expected checks");
-      expect(emptySource.textContent).not.toContain("Last delivery");
+      expect(emptySource.textContent).not.toContain("Last report");
       await live.refresh();
       expect(ui.get('[data-source="unused"]')).toBe(emptySource);
       const search = ui.get<HTMLInputElement>("input");

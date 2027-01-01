@@ -44,7 +44,8 @@ const timestamps = Object.entries({
 });
 const columns = ["Check", "Outcome", ...timestamps.map(([label]) => label)];
 
-function createRow(id: string) {
+function createRow(id: string, prefix: () => string) {
+  const link = <a data-focus={"report:" + id}>{id}</a>;
   const collector = <small class="collector" />;
   const kind = <dd />;
   const outcome = <span class="pill" />;
@@ -67,9 +68,7 @@ function createRow(id: string) {
     <tbody data-check-id={id} data-owner={"check:" + id}>
       <tr>
         <th scope="row" data-label="Check">
-          <a data-focus={"report:" + id} href={"/checks?check=" + encodeURIComponent(id) + "&from=sources"}>
-            {id}
-          </a>
+          {link}
           <button {...rowToggle(id, id, drawer)} />
           {collector}
           {warnings}
@@ -98,6 +97,7 @@ function createRow(id: string) {
   let previous: ExpectedCheck | undefined;
   return (check: ExpectedCheck) => {
     const { latest, missing, stale } = check;
+    link.setAttribute("href", prefix() + id);
     if (!previous) {
       kind.textContent = check.collector ?? "Job";
       collector.textContent = " " + kind.textContent;
@@ -148,7 +148,7 @@ function createRow(id: string) {
 
 type Group = ReturnType<typeof reportGroups>[number];
 
-function sourceSection(id: string, expanded: Set<string>) {
+function sourceSection(id: string, expanded: Set<string>, prefix: () => string) {
   const heading = (
     <h2 id={"reports-for-" + id} data-owner={"source:" + id}>
       {id}
@@ -157,7 +157,14 @@ function sourceSection(id: string, expanded: Set<string>) {
   const count = <span class="source-count" />;
   const delivery = <span data-owner={"delivery:" + id} />;
   const warnings = <span class="warnings" />;
-  const table = reportTable<ExpectedCheck>(columns, id, (check) => check.id, createRow, expanded, heading.id);
+  const table = reportTable<ExpectedCheck>(
+    columns,
+    id,
+    (check) => check.id,
+    (name) => createRow(name, prefix),
+    expanded,
+    heading.id,
+  );
   const container = (
     <section data-source={id}>
       <details>
@@ -187,7 +194,7 @@ function sourceSection(id: string, expanded: Set<string>) {
     if (open !== undefined) details.open = open;
     const received = source.last_report_at_ms;
     if (received !== previous?.source.last_report_at_ms) {
-      delivery.replaceChildren(<span class="source-context">Last delivery · </span>, age(received, "Never seen"));
+      delivery.replaceChildren(<span class="source-context">Last report · </span>, age(received, "Never seen"));
     }
     const total = source.checks.length;
     if (total !== previous?.source.checks.length || rows.length !== previous.rows.length) {
@@ -199,12 +206,14 @@ function sourceSection(id: string, expanded: Set<string>) {
     const { failures, missing, stale } = counts;
     if (
       !previous ||
+      (total !== rows.length) !== (previous.source.checks.length !== previous.rows.length) ||
       failures !== previous.counts.failures ||
       missing !== previous.counts.missing ||
       stale !== previous.counts.stale
     )
       warnings.replaceChildren(
         <>
+          {rows.length !== total && failures + missing + stale > 0 && "All checks · "}
           {failures > 0 && <span data-tone="bad">{failures} failed</span>}
           {missing > 0 && <span data-tone="warn">{missing} missing</span>}
           {stale > 0 && (
@@ -244,13 +253,19 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       <span>Source</span>
       <span>Checks</span>
       <span>Needs attention</span>
-      <span>Last delivery</span>
+      <span>Last report</span>
     </div>
   );
+  let prefix = "";
   function render(filtered = false) {
     if (!sources || !host) return;
     const { visible, restore } = rememberReports(host, "#source-search");
-    const matches = reportGroups(sources, state.query, state.filter);
+    const matches = reportGroups(sources, state.query, state.filter, state.source);
+    const filters = new URLSearchParams({ from: "sources" });
+    if (state.query) filters.set("q", state.query);
+    if (state.source) filters.set("source", state.source);
+    if (state.filter !== "all") filters.set("status", state.filter);
+    prefix = `/checks?${filters}&check=`;
     const shown = matches.reduce((sum, group) => sum + group.rows.length, 0);
     reportTotals(
       doc,
@@ -275,7 +290,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         next.set(id, empty);
         return empty;
       }
-      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded);
+      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded, () => prefix);
       next.set(id, view);
       // Keep the operator's disclosures during polling, including the first read.
       let open = !known || known instanceof Element || filtered ? group.exact || matches.length <= 4 : undefined;
@@ -330,6 +345,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     doc,
     {
       id: "source-search",
+      sources: true,
       label: "Search sources and checks",
       placeholder: "Source or check ID",
       groupLabel: "Filter checks by failure, missing report or overdue success (totals for all checks)",

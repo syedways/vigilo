@@ -127,7 +127,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     const detail = await request(address, `/incidents?incident=${firstIncidentId}`, adminAuth);
     expect(detail.status).toBe(200);
     expect(detail.body).toContain("href='/checks?check=api'>Check");
-    expect(detail.body).toContain("href='/reporting/sources?q=runner'>runner</a>");
+    expect(detail.body).toContain("href='/reporting/sources?source=runner'>runner</a>");
     const missing = await request(address, "/incidents?check=ap", adminAuth);
     expect(missing.status).toBe(200);
     expect(missing.body).toContain("value='ap'");

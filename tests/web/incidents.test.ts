@@ -1375,7 +1375,7 @@ describe("Incidents dashboard", () => {
       </article>
       <h2 data-parent="4:backup:host:1000">#4 Backup</h2>
       <a id="incident-check-4" href="/checks?check=backup">Find check</a>
-      <a id="incident-source-4" href="/reporting/sources?q=host">Source</a>`);
+      <a id="incident-source-4" href="/reporting/sources?source=host">Source</a>`);
     const incidents = elevenIncidents();
     const parent = incidents[0]!;
     const alerts = incidents.map((_, i) => ({

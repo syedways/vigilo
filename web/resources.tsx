@@ -1,7 +1,8 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
-import { clearFilters, DataTable, setFilter, viewParams } from "./controls";
+import { clearFilters, DataTable, setFilter, sourceHref, viewParams } from "./controls";
+import { viewFilters } from "./origin";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
@@ -248,6 +249,7 @@ function detailView(
   link: Link,
   inspection: Inspection | undefined,
   inspected: Set<string>,
+  checkPrefix: string,
   remember: (value?: Inspection) => void,
 ) {
   const series = order.flatMap((key) => data.series.filter((s) => s.metric === key));
@@ -296,16 +298,16 @@ function detailView(
         {row.observed_at_ms !== null && time(row.observed_at_ms)}
       </p>
       <p>
-        <a href={"/checks?check=" + row.id} data-focus="resource-check">
+        <a href={checkPrefix + row.id} data-focus="resource-check">
           Check diagnostics
         </a>
         {" · "}
-        <a href={"/reporting/sources?q=" + row.source} data-focus="resource-sources">
+        <a href={sourceHref(row.source)} data-focus="resource-sources">
           View source
         </a>
         {row.services.map((service) => [
           " · ",
-          <a data-focus={"service:" + service} href={"/checks?check=" + service}>
+          <a data-focus={"service:" + service} href={checkPrefix + service}>
             Service {service}
           </a>,
         ])}
@@ -354,12 +356,16 @@ function detailView(
             ))}
         </div>
       )}
+      <a href="#resource-results" data-focus="resource-results">
+        Back to results
+      </a>
     </section>
   );
 }
 
 function comparison(
   rows: Resource[],
+  checkPrefix: string,
   link: Link,
   id: string,
   size: WindowSize,
@@ -392,7 +398,7 @@ function comparison(
                 )}
                 {row.services.map((service) => (
                   <div>
-                    <a data-focus={"row-service:" + service} href={"/checks?check=" + service}>
+                    <a data-focus={"row-service:" + service} href={checkPrefix + service}>
                       {service}
                     </a>
                   </div>
@@ -404,10 +410,7 @@ function comparison(
             </td>
             <td data-version={row.observed_at_ms}>
               {(row.warning || gap(row)) && (
-                <a
-                  data-focus={"check:" + row.id}
-                  href={"/checks?check=" + row.id}
-                  class={row.warning && "resource-warning"}>
+                <a data-focus={"check:" + row.id} href={checkPrefix + row.id} class={row.warning && "resource-warning"}>
                   {row.stale && row.warning && "Last report · "}
                   {row.warning || "Check diagnostics"}
                 </a>
@@ -453,7 +456,6 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     restoreControls();
     if (snapshot) render(snapshot, "filter");
   });
-  clear.textContent = "Clear";
   clear.setAttribute("aria-label", "Clear filters");
   const summary = (
     <div class="resource-count text-label text-muted">
@@ -462,7 +464,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     </div>
   );
   const toolbar = (
-    <div class="toolbar flow">
+    <div id="resource-results" tabindex="-1" class="toolbar flow">
       {search}
       <label>
         <span>Scope </span>
@@ -530,7 +532,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     );
   };
 
-  function renderList(state: Snapshot, inspected: Set<string>) {
+  function renderList(state: Snapshot, inspected: Set<string>, checkPrefix: string) {
     const query = search.value.trim().toLowerCase();
     const order = named(sortOptions, sort.value) ? sort.value : "source";
     clear.toggleAttribute("hidden", !scope.value && !search.value);
@@ -542,41 +544,56 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         ),
     );
     rows.sort((a, b) => compare(order, a, b));
-    const groups = new Map<string, Resource[]>();
+    const groups = new Map<string, { items: Resource[]; total: number; issues: number; withoutCounters: number }>();
     if (order === "source") {
-      // Insertion order puts the source with the most urgent row first.
+      // Rank by visible urgency, but surface every issue in each matching source.
       for (const row of rows) {
         const group = groups.get(row.source);
-        if (group) group.push(row);
-        else groups.set(row.source, [row]);
+        if (group) group.items.push(row);
+        else groups.set(row.source, { items: [row], total: 0, issues: 0, withoutCounters: 0 });
+      }
+      for (const row of state.list.resources) {
+        const group = groups.get(row.source);
+        if (!group) continue;
+        group.total++;
+        const rank = priority(row);
+        if (rank < 2) group.issues++;
+        if (rank === 2) group.withoutCounters++;
       }
     }
     const total = state.list.resources.length;
-    const gaps = rows.filter(gap).length;
+    let gaps = 0;
+    let absent = 0;
+    for (const row of rows) {
+      const status = gap(row);
+      if (status === "No counters") absent++;
+      else if (status) gaps++;
+    }
     count.textContent = [
       (rows.length === total ? "" : rows.length + " of ") + countLabel(total, "resource"),
       groups.size > 1 && countLabel(groups.size, "source"),
       gaps && countLabel(gaps, "gap"),
+      absent && absent + " without counters",
     ]
       .filter(Boolean)
       .join(" · ");
     if (rows.length) {
       const table = (items: Resource[], group?: string) =>
-        comparison(items, link, state.id, state.size, order, scope.value, group);
+        comparison(items, checkPrefix, link, state.id, state.size, order, scope.value, group);
       const body =
-        groups.size < 2
+        !groups.size || (groups.size === 1 && rows.length === total)
           ? table(rows)
-          : Array.from(groups, ([source, items]) => {
+          : Array.from(groups, ([source, { items, total, issues, withoutCounters }]) => {
               const key = "source:" + source;
-              const issues = items.filter((row) => priority(row) < 2).length;
-              const withoutCounters = items.filter((row) => gap(row) === "No counters").length;
               const open =
                 (choices.get(key) ?? Boolean(query || scope.value || issues)) ||
                 items.some((row) => inspected.has("resource:" + row.id));
               return (
                 <details data-owner={key} open={open} data-open={open}>
                   <summary data-focus={key}>
-                    <strong id={key}>{source}</strong> · {countLabel(items.length, "resource")}
+                    <strong id={key}>{source}</strong> · {items.length !== total && items.length + " of "}
+                    {countLabel(total, "resource")}
+                    {items.length !== total && issues + withoutCounters > 0 && " · Entire source"}
                     {issues > 0 && <span class="resource-warning"> · {countLabel(issues, "issue")}</span>}
                     {withoutCounters > 0 && " · " + withoutCounters + " without counters"}
                   </summary>
@@ -636,6 +653,10 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       left: el.scrollLeft,
       top: el.scrollTop,
     }));
+    const filters = viewFilters(viewParams(doc), "resources");
+    filters.set("from", "resources");
+    filters.sort();
+    const checkPrefix = `/checks?${filters}&check=`;
     if (!toolbar.isConnected) host.replaceChildren(detailHost, toolbar, summary, results);
     if (updateDetail) {
       if (state.detail && row) {
@@ -649,6 +670,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
             link,
             inspection,
             inspected,
+            checkPrefix,
             (i) => {
               inspection = i;
             },
@@ -661,7 +683,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       } else detailHost.replaceChildren();
       if (!state.detail?.series.length) inspection = undefined;
     }
-    if (updateList) renderList(state, inspected);
+    if (updateList) renderList(state, inspected, checkPrefix);
     listKey = list;
     detailKey = detail;
     restore(

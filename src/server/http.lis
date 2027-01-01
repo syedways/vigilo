@@ -604,12 +604,18 @@ impl Handler {
       },
       "/reporting/sources" => {
         if allow_method(response, request.Method, "GET") {
-          serve_sources(self, response, request)
+          serve_sources(self, response, request, url.Query())
         }
       },
       "/reporting/agents" => {
         if allow_method(response, request.Method, "GET") {
-          serve_agents(self.agents_page, self.agents, response, request)
+          serve_agents(
+            self.agents_page,
+            self.agents,
+            response,
+            request,
+            url.Query(),
+          )
         }
       },
       "/healthz" | "/readyz" => {

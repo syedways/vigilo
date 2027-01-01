@@ -566,7 +566,7 @@ describe("Checks dashboard", () => {
     expect(outcomes.textContent).toContain("Reported success");
     outcomes.open = true;
     const link = ui.get('[data-focus="policy-link"]');
-    expect(link.getAttribute("href")).toBe("/reporting/sources?q=backup");
+    expect(link.getAttribute("href")).toBe("/reporting/sources?source=host");
     const chart = ui.get(".charts-grid");
     link.focus();
     for (const [now, late] of [[185999, ""], [186000, "Overdue"], [3786000, "1h overdue"]] as const) {
@@ -1443,7 +1443,7 @@ describe("Checks dashboard", () => {
     expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
     expect(panel.querySelector("details.chart-alt")?.textContent).toContain("Job failed: 1");
     expect(panel.querySelector('[data-field="Run ID"]')?.textContent).toBe("1");
-    expect(panel.querySelector('[data-focus="source"]')?.getAttribute("href")).toBe("/reporting/sources?q=storage");
+    expect(panel.querySelector('[data-focus="source"]')?.getAttribute("href")).toBe("/reporting/sources?source=storage");
     expect([...panel.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["Time", "Result", "Reason", "Run ID", "Evidence", "Detail"]);
     expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
     expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
@@ -1814,8 +1814,11 @@ describe("Checks dashboard", () => {
     expect(selection.toString()).toBe("");
   });
 
-  it("shows Back to source reports when opened from Source reports and clears from on removal", async () => {
-    using ui = createDomHarness("checks", "http://localhost/checks?check=backup&from=sources");
+  it.each([
+    ["sources", "source=host&status=missing&q=host+name", "/reporting/sources?q=host+name&source=host&status=missing", "Back to source reports"],
+    ["resources", "scope=host&resource=box&window=1h", "/resources?resource=box&scope=host&window=1h", "Back to resources"],
+  ])("restores %s filters and drops the scope on removal", async (from, params, destination, label) => {
+    using ui = createDomHarness("checks", `http://localhost/checks?check=backup&from=${from}&${params}&ignored=1`);
     ui.root.insertAdjacentHTML(
       "afterbegin",
       `<div class="page-title" data-page="Checks"><div class="crumb" hidden><a></a></div><h1>Checks</h1></div>`,
@@ -1833,8 +1836,8 @@ describe("Checks dashboard", () => {
     const links = [...document.querySelectorAll<HTMLAnchorElement>(".crumb a, .list-return a")];
     expect(links).toHaveLength(2);
     for (const link of links) {
-      expect(link.textContent).toBe("Back to source reports");
-      expect(link.getAttribute("href")).toBe("/reporting/sources");
+      expect(link.textContent).toBe(label);
+      expect(link.getAttribute("href")).toBe(destination);
     }
     present = false;
     await live.refresh();

@@ -3,7 +3,7 @@
 /** @jsxFrag Fragment */
 import { axisTime, localTime, relativeTime, time } from "./time";
 import { inspectedRows, rememberView } from "./selection";
-import { DataTable, limitList, pill, rowToggle, sourceLink, ToggleGroup } from "./controls";
+import { DataTable, limitList, pill, rowToggle, sourceHref, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
 import type { Incident } from "./incident";
 import type { Gauge } from "./report";
@@ -530,7 +530,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
         : timedFact("Last contact", contact.last_contact_ms, contact.captured_at_ms, "age");
   } else if (timing) {
     heading = "Job reports";
-    link = "/reporting/sources?q=" + id;
+    link = sourceHref(detail.source);
     action = "View source";
     facts = [
       timing.last_success_at_ms === null

@@ -66,6 +66,7 @@ const it = test.extend<{
     const config = await writeConfig(dir.path, {
       auth: "none", storage: { path: join(dir.path, "state.db") },
       sources: { storage: await tokenFile(dir.path, "storage", token) },
+      agents: { archive: await tokenFile(dir.path, "archive", randomBytes(32).toString("hex")) },
       checks: {
         drive: { ...job, collector: "disk" },
         sensor: { ...job, collector: "temperature" },
@@ -214,6 +215,20 @@ describe("Embedded dashboard in Chromium", () => {
     expect(failure.message).toContain("sample page error");
   }, timeout);
 
+  it("keeps agent and resource links side by side on a phone with missing readings", async ({ resources: { page } }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await visit(page, "/");
+    const links = page.locator('.metrics :is(a[href="/reporting/agents"], a[href="/resources"])');
+    const boxes = await links.evaluateAll(items => items.map(item => {
+      const { top, right, bottom, left, height } = item.getBoundingClientRect();
+      return { top, right, bottom, left, height };
+    }));
+    expect(boxes).toHaveLength(2);
+    expect(boxes[0]!.top).toBe(boxes[1]!.top);
+    expect(boxes.every(box => box.height >= 44 && box.bottom <= 812)).toBe(true);
+    expect(boxes[0]!.right).toBeLessThan(boxes[1]!.left);
+  }, timeout);
+
   it("fits the filters and the ranked readings above the fold, with direct access to the chart", async ({ resources: { page } }) => {
     await visit(page, "/resources?scope=filesystem&sort=available_percent");
     const row = page.locator('[data-resource="data"]');
@@ -258,6 +273,27 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
   }, timeout);
 
+  it("keeps a scoped reporting link through hydration and a trip to Checks", async ({ resources: { page } }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    const query = "q=sens&source=storage&status=failures";
+    const link = page.locator('[data-focus="report:sensor"]');
+    await duringRead(page, "**/api/v1/sources", () => page.goto("/reporting/sources?" + query), async () => {
+      expect(await page.locator("[data-check-id]").count()).toBe(1);
+      expect(await link.getAttribute("href")).toBe("/checks?from=sources&" + query + "&check=sensor");
+      await link.focus();
+    });
+    await page.locator('[data-state="live"]').waitFor();
+    expect(await link.evaluate(focused)).toBe(true);
+    await page.keyboard.press("Enter");
+    await page.locator(".crumb").getByRole("link", { name: "Back to source reports" }).press("Enter");
+    await page.getByRole("searchbox", { name: "Search sources and checks" }).waitFor();
+    expect(new URL(page.url()).search).toBe("?" + query);
+    expect(await page.locator("[data-check-id]").count()).toBe(1);
+    await page.getByRole("button", { name: "Clear filters" }).tap();
+    expect(await page.locator("[data-check-id]").count()).toBe(4);
+    expect(new URL(page.url()).search).toBe("");
+  }, timeout);
+
   it("keeps the full server timestamp inside its resource cell before hydration", async ({ resources: { page } }) => {
     await page.setViewportSize({ width: 768, height: 844 });
     await duringRead(page, "**/assets/resources.js?*", () => page.goto("/resources", { waitUntil: "commit" }), async () => {
@@ -289,10 +325,15 @@ describe("Embedded dashboard in Chromium", () => {
       await page.locator('[data-resource="spare"]').getByText("No reading", { exact: true }).waitFor();
       const sensor = page.locator('[data-resource="sensor"]');
       await sensor.getByText("Unavailable", { exact: true }).waitFor();
-      expect(await sensor.getByRole("link", { name: "Collector query failed" }).getAttribute("href")).toBe("/checks?check=sensor");
+      expect(await sensor.getByRole("link", { name: "Collector query failed" }).getAttribute("href")).toBe("/checks?from=resources&check=sensor");
       await sensor.getByRole("link", { name: "sensor", exact: true }).press("Enter");
       await page.getByText("No measurements in this window.").waitFor();
       expect(await page.getByRole("slider").count()).toBe(0);
+      await page.getByRole("link", { name: "Back to results" }).press("Enter");
+      await page.locator("#resource-results:focus").waitFor();
+      expect(new URL(page.url()).searchParams.get("resource")).toBe("sensor");
+      await page.keyboard.press("Tab");
+      expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
       await page.getByRole("link", { name: "All resources" }).press("Enter");
       await page.locator(".resource-detail").waitFor({ state: "detached" });
       expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);

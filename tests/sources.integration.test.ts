@@ -49,7 +49,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
       success_within_ms: null, latest: null, failure_threshold: 1, recovery_threshold: 1 });
     expect(isDetail(pending)).toBe(true);
     const fallback = (await request(address, "/checks?check=backup", admin)).body;
-    for (const setting of ["Source</dt><dd>storage", "Report within</dt><dd>8h", "Failure threshold</dt><dd>1", "Interval</dt><dd>6h"]) {
+    for (const setting of ["Source</dt><dd><a data-focus='source' href='/reporting/sources?source=storage'>storage</a>", "Report within</dt><dd>8h", "Failure threshold</dt><dd>1", "Interval</dt><dd>6h"]) {
       expect(fallback).toContain(setting);
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
@@ -60,6 +60,16 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(reportingRedirect.headers.get("location")).toBe("/reporting/sources?q=storage");
     expect((await request(address, "/sources", admin)).status).toBe(404);
     expect((await request(address, "/agents", admin)).status).toBe(404);
+    const scoped = (await request(address, "/reporting/sources?source=storage&q=back&ignored=unsafe", admin)).body;
+    expect(scoped).toContain("href='/checks?from=sources&amp;q=back&amp;source=storage&amp;check=backup'");
+    expect(scoped).toContain("Clear filters");
+    const missing = (await request(address, "/reporting/sources?source=stor", admin)).body;
+    expect(missing).toContain("No sources match the active filter.");
+    expect(missing).not.toContain("data-check-id='backup'");
+    const filtered = (await request(address, "/checks?check=backup&from=sources&q=back&source=storage&ignored=unsafe", admin)).body;
+    expect(filtered).toContain("href='/reporting/sources?q=back&amp;source=storage'>Back to source reports");
+    const resource = (await request(address, "/checks?check=backup&from=resources&window=1h&resource=disk&q=free", admin)).body;
+    expect(resource).toContain("href='/resources?q=free&amp;resource=disk&amp;window=1h'>Back to resources");
     const fromSources = (await request(address, "/checks?check=backup&from=sources", admin)).body;
     expect(fromSources).toContain("<a href='/reporting/sources'>Back to source reports</a>");
     expect(await post(result)).toBe(204);

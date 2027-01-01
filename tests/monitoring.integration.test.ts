@@ -130,7 +130,7 @@ it("projects effective alert settings without altering reported observations", a
       if (id === "backup") {
         expect(check.job_timing.last_success_at_ms).toBeNull();
         expect(check.job_timing.success_due_at_ms - check.job_timing.report_due_at_ms).toBe(93_600_000 - 180_000);
-        expect(html).toContain("/reporting/sources?q=backup");
+        expect(html).toContain("/reporting/sources?source=host");
         expect(html).toContain(new Date(check.job_timing.success_due_at_ms).toISOString());
       } else {
         expect(check).not.toHaveProperty("job_timing");
