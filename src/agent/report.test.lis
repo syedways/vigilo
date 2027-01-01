@@ -65,12 +65,12 @@ fn run_validates_reporting_before_reading_the_token() {
 fn report_preserves_transport_error_without_leaking_endpoint_or_token() {
   let (ctx, cancel) = context.WithCancel(context.Background())
   cancel()
-  let client = http.Client { .. }
+  let mut transport = http.Transport { .. }
   let endpoint = "http://127.0.0.1/api/v1/report/heartbeat"
   let sample = strings.Repeat("a", 64)
   let assert Err(err) = report(
     ctx,
-    &client,
+    &transport,
     endpoint,
     sample,
     ReportRoute.Heartbeat,
