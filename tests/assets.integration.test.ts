@@ -1,10 +1,11 @@
 import { $ } from "bun";
 import { describe, expect, it } from "bun:test";
 import { renameSync } from "node:fs";
-import { readdir, readFile, rename, unlink, utimes } from "node:fs/promises";
+import { chmod, open, readdir, readFile, rename, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import { refreshDemoBinary } from "../tools/dev-build";
 import { refreshWebAssets } from "../tools/dev-web";
 import { historyFor, isAgentList, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
@@ -157,6 +158,138 @@ describe("Embedded dashboard assets", () => {
 
     await refreshWebAssets(dir.path, build);
     expect(await Bun.file(asset).text()).toBe("expected");
+  });
+
+  const nativeGo = { GOARCH: "amd64", GOFLAGS: "", GOWORK: "" };
+
+  it("reuses only the demo binary built from the current sources and embedded files", async () => {
+    await using dir = await temporaryDirectory();
+    const inputs = [
+      "src/main.lis", "src/server/status.lis", "lisette.toml", "manifest.go", "go.mod",
+      "assets/assets.go", "assets/dist/app.js", "assets/lookout/fav.svg", ".mise/mise.lock",
+    ];
+    for (const input of inputs) await Bun.write(join(dir.path, input), "original");
+    const binary = join(dir.path, "target/.lisette/bin/vigilo");
+    let builds = 0;
+    const refresh = (settings = nativeGo) => refreshDemoBinary(dir.path, settings, async () => {
+      await Bun.write(binary, String(++builds));
+      await chmod(binary, 0o700);
+    });
+    expect(await refresh()).toBe(binary);
+    await refresh();
+    expect(builds).toBe(1);
+    await refresh({ ...nativeGo, GOARCH: "arm64" });
+    await refresh();
+    expect(builds).toBe(3);
+    for (const input of inputs) {
+      const before = builds;
+      const file = join(dir.path, input);
+      await Bun.write(file, "changed");
+      await utimes(file, 0, 0);
+      await refresh();
+      expect(builds, input).toBe(before + 1);
+    }
+    const before = builds;
+    await Bun.write(binary, "foreign build");
+    await refresh();
+    await chmod(binary, 0o600);
+    await refresh();
+    await unlink(binary);
+    await refresh();
+    expect(builds).toBe(before + 3);
+    await unlink(binary);
+    await symlink(join(dir.path, "manifest.go"), binary);
+    await expect(refresh()).rejects.toThrow("regular file");
+    expect(await Bun.file(join(dir.path, "manifest.go")).text()).toBe("changed");
+  });
+
+  it("rebuilds when Go can load inputs from outside the checkout", async () => {
+    await using dir = await temporaryDirectory();
+    await Bun.write(join(dir.path, "lisette.toml"), "original");
+    const binary = join(dir.path, "target/.lisette/bin/vigilo");
+    for (const setting of [{ GOWORK: "/other/go.work" }, { GOFLAGS: "-overlay=patch.json" }]) {
+      let external = "first";
+      const refresh = () => refreshDemoBinary(dir.path, { ...nativeGo, ...setting }, async () => {
+        await Bun.write(binary, external);
+        await chmod(binary, 0o700);
+      });
+      await refresh();
+      external = "second";
+      await refresh();
+      expect(await Bun.file(binary).text()).toBe("second");
+    }
+  });
+
+  it("retries a failed demo build and an edit undone during compilation", async () => {
+    await using dir = await temporaryDirectory();
+    const source = join(dir.path, "lisette.toml");
+    const binary = join(dir.path, "target/.lisette/bin/vigilo");
+    await Bun.write(source, "original");
+    await expect(refreshDemoBinary(dir.path, nativeGo, async () => {
+      await Bun.write(binary, "partial");
+      await chmod(binary, 0o700);
+      throw new Error("build failed");
+    })).rejects.toThrow("build failed");
+    await refreshDemoBinary(dir.path, nativeGo, async () => {
+      await Bun.write(source, "transient");
+      await Bun.write(binary, "transient");
+      await Bun.write(source, "original");
+    });
+    expect(await Bun.file(binary).text()).toBe("transient");
+    await refreshDemoBinary(dir.path, nativeGo, async () => { await Bun.write(binary, "original"); });
+    expect(await Bun.file(binary).text()).toBe("original");
+  });
+
+  const buildCommand = (out: string) => [process.execPath, "run", "tools/build-web.ts", "--out-dir", out];
+
+  async function failedBuild(root: string, tailwind: string) {
+    await writeFile(join(root, "tailwindcss"), `#!/bin/sh\n${tailwind}\n`, { mode: 0o700 });
+    const result = Bun.spawnSync(buildCommand(join(root, "dist")), { env: { PATH: root }, timeout: 3_000 });
+    expect(result.exitCode).not.toBe(0);
+    return result.stderr.toString();
+  }
+
+  it("preserves the previous assets on a late Tailwind failure and replaces them on retry", async () => {
+    await using fixture = await temporaryDirectory();
+    const out = join(fixture.path, "dist");
+    for (const file of releaseOrder) await Bun.write(join(out, file), `previous ${file}`);
+    const error = await failedBuild(fixture.path, `
+case "$*" in
+  *resources.css*) echo "forced Tailwind failure" >&2; exit 1 ;;
+esac
+echo 'new styles'
+`);
+    expect(error).toContain("forced Tailwind failure");
+    expect((await readdir(out)).sort()).toEqual(releaseOrder.toSorted());
+    for (const file of releaseOrder) expect(await Bun.file(join(out, file)).text(), file).toBe(`previous ${file}`);
+
+    // keep a reader of the old file and one already up-to-date stylesheet.
+    await using previous = await open(join(out, "app.js"), "r");
+    const current = join(out, "app.css");
+    await Bun.write(current, Bun.file("assets/dist/app.css"));
+    await utimes(current, 0, 0);
+
+    const retry = Bun.spawnSync(buildCommand(out), { timeout: 8_000 });
+    expect(retry.exitCode, retry.stderr.toString()).toBe(0);
+    expect(await previous.readFile("utf8")).toBe("previous app.js");
+    expect((await stat(current)).mtimeMs).toBe(0);
+    expect((await readdir(out)).sort()).toEqual(releaseOrder.toSorted());
+    for (const file of releaseOrder) {
+      const expected = await readFile(join("assets/dist", file));
+      expect((await readFile(join(out, file))).equals(expected), file).toBe(true);
+    }
+  }, testTimeoutMs);
+
+  it("cleans up staged assets when a destination cannot be replaced", async () => {
+    await using fixture = await temporaryDirectory();
+    const out = join(fixture.path, "dist");
+    const existing = join(out, "app.css", "keep");
+    await Bun.write(existing, "original");
+
+    const error = await failedBuild(fixture.path, "echo 'new styles'");
+    expect(error).toContain("app.css");
+    expect(await Bun.file(existing).text()).toBe("original");
+    expect((await readdir(out)).filter(name => !releaseOrder.includes(name))).toEqual([]);
   });
 
   it("matches checked-in assets to tools/build-web.ts and enforces size budgets", async () => {
