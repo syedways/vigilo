@@ -1,6 +1,7 @@
 ---
 import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
 import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
+import FilterClear from "./FilterClear.astro";
 import { ShortcutsToggle } from "@/components/ui/shortcuts";
 ---
 
@@ -16,7 +17,8 @@ import { ShortcutsToggle } from "@/components/ui/shortcuts";
           aria-haspopup="listbox"
           aria-autocomplete="list"
           aria-controls="search-listbox"
-          type="text"
+          type="search"
+          aria-label="Search documentation"
           placeholder="Search documentation…"
           class="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           autocomplete="off"
@@ -24,8 +26,9 @@ import { ShortcutsToggle } from "@/components/ui/shortcuts";
           autocorrect="off"
           autocapitalize="none"
         />
+        <FilterClear label="Clear search" />
         <DialogClose class="rounded border border-border bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-          Esc
+          Close
         </DialogClose>
       </div>
 
@@ -41,7 +44,7 @@ import { ShortcutsToggle } from "@/components/ui/shortcuts";
     <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5 text-xs text-muted-foreground">
       <span>↑↓ navigate</span>
       <span>↵ select</span>
-      <span>Esc close</span>
+      <span>Esc clear or close</span>
       <ShortcutsToggle class="ms-auto" />
     </div>
   </DialogContent>

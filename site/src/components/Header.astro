@@ -30,9 +30,9 @@ const action = [
         </a>
       )}
       <ThemeToggle />
-      <button data-slot="button" data-variant="ghost" type="button" aria-label="Open navigation" class:list={[action, "p-0 size-8 md:hidden"]}
+      <button data-slot="button" data-variant="ghost" type="button" aria-label="Open navigation" class:list={[action, "p-0 size-8", showSidebar ? "md:hidden" : "min-[45rem]:hidden"]}
         data-menu-btn={showSidebar || undefined} popovertarget={showSidebar ? undefined : "sections-menu"}>
-        <Icon name="ph:list" class="h-3.5 w-3.5" />
+        <Icon name="ph:list" class="size-5" />
       </button>
     </div>
     {!showSidebar && <div popover="auto" id="sections-menu"><Sections drawer /></div>}
@@ -47,6 +47,8 @@ const action = [
     width: min(var(--site-width), 92%); height: var(--nb-header-height); margin: auto;
     border-bottom: 1px solid var(--nb-border); gap: clamp(1.875rem, 4vw, 3.625rem);
   }
+  .bar > a { min-width: 0; }
+  .bar :global(.wordmark) { max-width: 100%; }
   .tools { margin-inline-start: auto; gap: 1.5rem; }
   .tools .repo { font-size: inherit; letter-spacing: inherit; font-weight: 500; padding: 0; gap: .5rem; }
   .tools :global(button:not([data-search-trigger])) { width: 2.375rem; height: 2.375rem; color: var(--nb-foreground); }
@@ -61,9 +63,14 @@ const action = [
     .bar { --wordmark-width: 7.25rem; gap: 2rem; font-size: .95rem; }
     .tools .repo span { display: none; }
   }
-  @media (max-width: 54.375rem) { .tools { gap: .5rem; } }
+  @media (max-width: 54.375rem) {
+    .bar { gap: 1rem; }
+    .tools { gap: .5rem; flex-shrink: 0; }
+  }
   @media (max-width: 40.625rem) {
     .bar { --wordmark-width: 6.625rem; width: 92%; gap: .25rem; }
+    .tools { gap: .25rem; }
+    .tools :global(button:not([data-search-trigger])) { width: var(--header-control); height: var(--header-control); }
     .tools .repo { display: none; }
   }
 </style>

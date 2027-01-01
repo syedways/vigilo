@@ -96,7 +96,7 @@ const showFilter = countLinks(sidebar) >= 12;
                   <div data-slot="page-header">
                     <div class="ridge">
                       <Breadcrumbs items={breadcrumbs.slice(0, -1)} endsAtCurrentPage={false} class="pb-2" />
-                      <h1 class="text-foreground mb-0 [overflow-wrap:anywhere] [text-wrap:balance]" style={`font-size:var(--nb-h1-size);line-height:var(--nb-h1-leading);font-weight:var(--nb-h1-weight);letter-spacing:var(--nb-h1-tracking)`}>{title}</h1>
+                      <h1>{title}</h1>
                       {draft && <Badge text="Draft" variant="warning" size="medium" />}
                     </div>
                     {description && (
@@ -107,7 +107,7 @@ const showFilter = countLinks(sidebar) >= 12;
                     </PageActions>
                   </div>
                   {hasHeadings && (
-                    <div class="border-border bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky top-(--nb-header-height) z-20 mt-3 mb-6 border-y py-2 backdrop-blur xl:hidden">
+                    <div class="border-border bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky top-(--nb-header-height) z-20 mt-2 mb-4 border-y py-1.5 backdrop-blur xl:hidden">
                       <MobileTOC headings={headings} />
                     </div>
                   )}
@@ -189,12 +189,11 @@ const showFilter = countLinks(sidebar) >= 12;
 
                 // The drawer restores its scroll when it opens.
                 if (!matchMedia("(min-width: 54.4375rem)").matches) return;
-                const saved = typeof state?.scroll === "number";
-                if (saved) sidebar.scrollTop = state.scroll;
+                if (typeof state?.scroll === "number") sidebar.scrollTop = state.scroll;
                 if (!active) return;
                 const box = sidebar.getBoundingClientRect();
                 const item = active.getBoundingClientRect();
-                if (!saved || item.top < box.top || item.bottom > box.bottom) {
+                if (item.top < box.top + 16 || item.bottom > box.bottom - 16) {
                   sidebar.scrollTop += item.top - box.top - box.height / 2 + item.height / 2;
                 }
               } catch (_) {}

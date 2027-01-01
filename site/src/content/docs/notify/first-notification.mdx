@@ -47,8 +47,7 @@ Compare the two POSTs in the Python terminal with the incident for
 | Three consecutive 503s | `"event":"open"` with the incident ID |
 | Two consecutive 200s | `"event":"recover"` with the same incident ID and a new event ID |
 
-Choose **All states**, select **Apply filters**, then select the incident
-number. Under **Notifications**, expand each attempt count. Expect HTTP
+Choose **All states**, select **Apply**, then open the incident by number. Under **Notifications**, expand each attempt count. Expect HTTP
 204 for both events. If only the synthetic test arrived, check that the
 receiver logged three 503s and that `checks` names the exact check ID.
 Opening port 9090 in a browser can consume one of the failing responses.

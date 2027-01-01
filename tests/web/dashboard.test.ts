@@ -214,14 +214,14 @@ describe("Live timers", () => {
     const link = ui.get(".open-incidents article a");
     link.focus();
     expect(ui.tz.textContent).toBe("Times in " + localTimeZone);
-    expect(opened.textContent).toBe("1 second ago");
+    expect(opened.textContent).toBe("1s ago");
     expect(get(".pill", ui.live).title).toBe("Updated " + localTime(incident.opened_at_ms));
     ui.setVisibility("hidden");
     jest.advanceTimersByTime(59_000);
-    expect(opened.textContent).toBe("1 second ago");
+    expect(opened.textContent).toBe("1s ago");
 
     ui.setVisibility("visible");
-    expect(opened.textContent).toBe("1 minute ago");
+    expect(opened.textContent).toBe("1m ago");
     expect(get(".pill", ui.live).textContent).toBe("Stale");
     expect(ui.banner.textContent).toBe(
       `Waiting for fresh data. Last updated 1 minute ago (${shortTime(incident.opened_at_ms)}).`,
@@ -254,9 +254,9 @@ describe("Live timers", () => {
     ui.setVisibility("visible");
     ui.setVisibility("visible");
     expect(jest.getTimerCount()).toBe(1);
-    expect(ui.get(".open-incidents article time").textContent).toBe("10 seconds ago");
+    expect(ui.get(".open-incidents article time").textContent).toBe("10s ago");
     jest.advanceTimersByTime(5_000);
-    expect(ui.get(".open-incidents article time").textContent).toBe("15 seconds ago");
+    expect(ui.get(".open-incidents article time").textContent).toBe("15s ago");
     expect(get(".pill", ui.live).textContent).toBe("Paused");
     expect(fetch).not.toHaveBeenCalled();
     pause.click();
@@ -286,6 +286,7 @@ describe("Overview", () => {
     const live = ui.start(async path => monitor && path === readinessPath ? jsonResponse(ready) : read(path));
     await live.refresh();
     if (kind !== "check") expect(ui.get("#check-search").closest("[hidden]")).not.toBeNull();
+    if (selector.includes("Inventory result window")) ui.get('[aria-controls="check-view"]').click();
     const control = ui.get(selector);
     control.focus();
     expect(document.activeElement).toBe(control);
@@ -361,12 +362,13 @@ describe("Overview", () => {
     await nextTurn();
     const link = get('a[href="/resources"]');
     expect(link.hidden).toBe(false);
-    expect(link.textContent).toContain("1 of 3");
+    expect(link.textContent).toContain("1 / 3");
+    expect(link.querySelector("strong")?.dataset.tone).toBe("warn");
     expect(link.textContent).toContain("Without fresh readings");
     expect(link.textContent).not.toContain("17.4%");
     for (resources of [{ ...measured, total: 4 }, { ...measured, current: 4 }, { ...measured, least_free_percent: 101 }, { ...measured, current: 0 }]) {
       await handle.refresh();
-      expect(link.textContent).toContain("1 of 3");
+      expect(link.textContent).toContain("1 / 3");
       expect(ui.banner.hidden).toBe(false);
     }
     link.focus();
@@ -377,7 +379,7 @@ describe("Overview", () => {
     resources = { ...measured, current: 0, highest_load_1m: null, least_free_percent: null };
     await handle.refresh();
     expect(link.hidden).toBe(false);
-    expect(link.textContent).toContain("3 of 3");
+    expect(link.textContent).toContain("3 / 3");
     link.focus();
     resources = undefined;
     await handle.refresh();
@@ -484,7 +486,20 @@ describe("Overview", () => {
       "Hosts 23 of 23 healthy", "Ungrouped 23 of 23 healthy",
     ]);
     expect(ui.main.querySelector("details[open]")).toBeNull();
+    const all = ui.get<HTMLButtonElement>('[data-group="up"] button[data-focus="all-groups"]');
+    expect(all.textContent).toBe("Expand all");
+    all.focus();
+    all.click();
+    expect(Array.from(groups(), group => group.open)).toEqual([true, true]);
+    expect(hosts().querySelectorAll("tbody tr:not([hidden])")).toHaveLength(10);
+    expect(all.textContent).toBe("Collapse all");
+    await live.refresh();
+    expect(document.activeElement).toBe(all);
+    all.click();
+    expect(Array.from(groups(), group => group.open)).toEqual([false, false]);
     hosts().open = true;
+    hosts().dispatchEvent(new Event("toggle"));
+    expect(all.textContent).toBe("Expand all");
     get("summary", hosts()).focus();
     checks = [{ ...probe(0), latest: { ...up, outcome: "down", reason: "timeout" } }, ...healthy.slice(1)];
     incidents = [{ ...incident, check_id: "probe-00", source: "server", check_name: "Probe 0", reason: "timeout" }];
@@ -508,7 +523,11 @@ describe("Overview", () => {
     expect(get("summary", ungrouped()).textContent).toContain("22 of 23 healthy");
     ui.triggerPopState("/?status=up");
     expect(ui.get('[data-config-group="__ungrouped__"] .group-health').textContent).toBe("22 of 23 healthy");
+    ui.triggerPopState("/?group=group%3AHosts");
+    expect(groups()).toHaveLength(1);
+    expect(all.hidden).toBe(true);
     ui.triggerPopState("/");
+    expect(all.hidden).toBe(false);
     timeline.focus();
     await live.refresh();
     expect(document.activeElement).toBe(ui.main.querySelector("article a"));
@@ -543,7 +562,7 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(warning.textContent).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
+    expect(warning.textContent.replaceAll("\u00a0", " ")).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
     expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
@@ -567,7 +586,7 @@ describe("Overview", () => {
     const other = { ...check, id: "web", name: "Web", group: null, latest: null };
     const live = ui.start(overview(() => ({ checks: [check, other] })));
     await live.refresh();
-    const search = ui.get("#check-search");
+    const search = ui.get<HTMLInputElement>("#check-search");
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
     get(".group summary", ui.main).focus();
     check.latest = { ...sample, outcome: "down", reason: "timeout" };
@@ -575,12 +594,28 @@ describe("Overview", () => {
     expect(ui.main.querySelector(".group summary")).toBeNull();
     expect(document.activeElement).toBe(search);
     expect(select.hidden).toBe(false);
+    ui.get('[aria-controls="check-view"]').click();
     select.focus();
     check.group = null;
     await live.refresh();
     expect(select.hidden).toBe(true);
     expect(document.activeElement).toBe(search);
     expect(Array.from(ui.main.querySelectorAll("thead th"), cell => cell.textContent)).not.toContain("Group");
+
+    check.group = "Hosts";
+    await live.refresh();
+    select.value = "group:Hosts";
+    select.dispatchEvent(new Event("change"));
+    search.value = "db";
+    search.dispatchEvent(new Event("input"));
+    const clear = ui.get<HTMLButtonElement>(".result-tools button");
+    expect(clear.hidden).toBe(false);
+    clear.focus();
+    check.group = null;
+    await live.refresh();
+    expect(clear.hidden).toBe(true);
+    expect(document.activeElement).toBe(search);
+    expect(window.location.search).toBe("?q=db");
   });
 
   it("rejects probe incidents for current and removed agent contacts until recovery", async () => {
@@ -909,9 +944,9 @@ describe("Overview", () => {
     expect(ui.get(".server-meta").textContent).toContain("Server uptime");
     expect(ui.get('a[href="/agents"] strong').textContent).toBe("1 / 2");
     expect(ui.get('a[href="/agents"] span:last-child').textContent).toBe("1 never seen");
-    const cells = (id: string) => Array.from(ui.get(`tr[data-check-id="${id}"]`).children, cell => cell.textContent);
+    const cells = (id: string) => Array.from(ui.get(`tr[data-check-id="${id}"]`).children, cell => cell.querySelector(":scope > a")?.textContent ?? cell.textContent);
     expect(cells("db").slice(0, 5)).toEqual(["Primary DB", "Storage", "TCP", "Down", "Connection failed"]);
-    expect(cells("api")).toEqual(["Public API Open target", "HTTP", "Up", "—", "200", "12 ms"]);
+    expect(cells("api")).toEqual(["Public API", "HTTP", "Up", "—", "200", "12 ms"]);
 
     const lastUpdate = get(".pill", ui.live).title;
     expect(lastUpdate).toStartWith("Updated ");
@@ -931,7 +966,8 @@ describe("Overview", () => {
     checks = inventory.checks;
     await live.refresh();
     expect(document.activeElement?.textContent).toBe("Public API");
-    expect(ui.get('tr[data-check-id="api"] th').textContent).toBe("Public API");
+    expect(ui.get('tr[data-check-id="api"] th a').textContent).toBe("Public API");
+    expect(ui.get('tr[data-check-id="api"] .check-id').textContent).toBe("api");
     expect(ui.main.querySelectorAll('section[data-group="attention"] tr[data-check-id]')).toHaveLength(2);
   });
 
@@ -948,13 +984,13 @@ describe("Overview", () => {
     search.value = "absent";
     search.dispatchEvent(new Event("input"));
     expect(ui.main.querySelector("tr[data-check-id]")).toBeNull();
-    const clear = ui.get<HTMLButtonElement>(".toolbar > button");
+    const clear = ui.get<HTMLButtonElement>(".result-tools button");
     expect(clear.textContent).toBe("Clear filters");
     clear.click();
     expect(window.location.search).toBe("?by=group&sort=name&history=failures&other=bad");
     expect(document.activeElement).toBe(ui.get("#check-search"));
     expect(ui.main.querySelectorAll("tr[data-check-id]")).toHaveLength(inventory.checks.length);
-    expect(ui.get<HTMLButtonElement>(".toolbar > button").hidden).toBe(true);
+    expect(ui.get<HTMLButtonElement>(".result-tools button").hidden).toBe(true);
   });
 
   it("filters checks by search, health and group while preserving focus and URL state", async () => {
@@ -969,6 +1005,13 @@ describe("Overview", () => {
     };
     query("storage");
     expect(rows()).toEqual(["db"]);
+    expect(ui.get('.result-tools [role="status"]').textContent).toBe("1 of 3 checks");
+    expect(ui.get<HTMLButtonElement>(".result-tools button").hidden).toBe(true);
+    const view = ui.get('[aria-controls="check-view"]');
+    expect(ui.get("#check-view").hidden).toBe(true);
+    view.click();
+    expect(view.getAttribute("aria-expanded")).toBe("true");
+    expect(ui.get("#check-view").hidden).toBe(false);
     search.focus();
     search.setSelectionRange(1, 4);
     await live.refresh();
@@ -980,12 +1023,14 @@ describe("Overview", () => {
     query("");
 
     const buttons = Array.from(ui.main.querySelectorAll<HTMLButtonElement>(".filter-group button"));
-    const button = (label: string) => buttons.find(b => b.textContent === label)!;
-    button("Healthy").click();
-    expect(button("Healthy").getAttribute("aria-pressed")).toBe("true");
+    const button = (key: string) => buttons.find(b => b.dataset.focus === key)!;
+    expect(["all", "attention", "pending", "up"].map(key => button(key).textContent))
+      .toEqual(["All 3", "Attention 2", "Pending 1", "Healthy 0"]);
+    button("up").click();
+    expect(button("up").getAttribute("aria-pressed")).toBe("true");
     expect(window.location.search).toBe("?status=up");
     expect(ui.get('[data-vigilo-groups] [role="status"]').textContent).toBe("No checks match the active filter.");
-    button("All").click();
+    button("all").click();
 
     const select = ui.get<HTMLSelectElement>("#check-group-filter");
     expect(select.hidden).toBe(false);
@@ -993,8 +1038,8 @@ describe("Overview", () => {
     expect(Array.from(select.options, option => option.value)).toEqual(["all", ...keys]);
     expect(Array.from(select.options, option => option.textContent)).toEqual(["All groups", "Storage", "Web", "Ungrouped"]);
     ui.get('tr[data-check-id="api"] a').focus();
-    button("By group").click();
-    expect(button("By group").getAttribute("aria-pressed")).toBe("true");
+    button("group").click();
+    expect(button("group").getAttribute("aria-pressed")).toBe("true");
     expect(document.activeElement?.textContent).toBe("Public API");
     const groups = ui.main.querySelectorAll<HTMLElement>("section[data-config-group]");
     expect(Array.from(groups, group => group.dataset.configGroup)).toEqual(keys);
@@ -1016,8 +1061,8 @@ describe("Overview", () => {
     expect(selectGroup("__ungrouped__")).toEqual(["queue"]);
     expect(selectGroup("all")).toEqual(["db", "api", "queue"]);
     expect(window.location.search).toBe("?by=group");
-    button("By status").click();
-    expect(button("By status").getAttribute("aria-pressed")).toBe("true");
+    button("status").click();
+    expect(button("status").getAttribute("aria-pressed")).toBe("true");
     expect(window.location.search).toBe("");
   });
 

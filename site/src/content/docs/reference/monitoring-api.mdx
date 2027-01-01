@@ -148,8 +148,11 @@ If `incidents` is empty, omit `state` to include recovered incidents.
    report can advance the receipt time without replacing the current result.
    Retrying the same run leaves the receipt time unchanged.
    The source's `last_report_at_ms` is the latest receipt across all its
-   configured checks. Compare the deadlines with the configured
-   `report_within_ms` and `success_within_ms` windows. If the server clock
+   configured checks. Read `missing` with `report_due_at_ms` and `stale`
+   with `success_due_at_ms`. Both flags can be true for the
+   [same check](/operate/missing-reports/#check-the-deadlines). Check
+   `last_success_at_ms` for the last qualifying success. A null deadline
+   means that window is unset. If the server clock
    moves backwards, deadline evaluation uses the later of the current
    time and the last committed `processed_at_ms` for this registration.
    Re-enabling a local check resets that clock and preserves the

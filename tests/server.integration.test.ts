@@ -137,6 +137,7 @@ describe("Server integration", () => {
       const checks = await request(address, "/checks");
       expect(checks.status).toBe(200);
       expect(checks.body).toContain("No checks configured.");
+      expect((await request(address, "/checks?check=unknown")).status).toBe(404);
     }, { signal: "SIGINT" });
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
@@ -335,11 +336,18 @@ describe("Server integration", () => {
       expect(await history(address)).toEqual(expect.arrayContaining([...beforeRestart, fresh]));
       const overview = await request(address, "/", { headers });
       expect(overview.body).toContain("href='/checks'");
+      const list = await request(address, "/checks", { headers });
+      expect(list.body).toContain("data-check-id='site'");
+      expect(list.body).toContain("<td data-field='kind'>HTTP</td>");
+      expect(list.body).not.toContain("data-check-settings");
       const checks = await request(address, "/checks?check=site", { headers });
       expect(checks.status).toBe(200);
       expect(checks.headers.get("content-type")).toBe("text/html; charset=utf-8");
       expect(checks.body).toContain("<h2>History for site</h2>");
-      expect(checks.body).toContain("<td data-field='kind'>HTTP</td>");
+      expect(checks.body).toContain("data-check-settings='site'");
+      expect(checks.body).not.toContain("data-check-id=");
+      expect(checks.body).toContain("href='/incidents?check=site'");
+      expect(checks.body).toContain("<span data-field='kind'>HTTP</span>");
       expect(checks.body).toContain("<td>Up</td>");
       expect(checks.body).toContain("<td>Down</td>");
       expect(checks.body).toContain("<td>Unexpected response</td>");
@@ -463,7 +471,8 @@ describe("Server integration", () => {
       expect(await read("/checks/mixed/incident")).toMatchObject({ state: "firing", reason: "certificate_unverified" });
       const page = (await request(address, "/checks?check=https_site")).body;
       const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
-      expect(page).toContain(`<time datetime='${expiryIso}'>${expiryIso} UTC</time>`);
+      const expiryText = expiryIso.slice(0, 19).replace("T", " ");
+      expect(page).toContain(`<time datetime='${expiryIso}'>${expiryText} UTC</time>`);
     }, { env: { SSL_CERT_FILE: certPath } });
 
     const untrustedConfig = await writeConfig(fixture.path, {
@@ -503,7 +512,7 @@ describe("Server integration", () => {
         outcome: "down", reason: "connect", status_code: null, detail: "connection refused",
       });
       const page = (await request(address, "/checks?check=tcp_closed")).body;
-      expect(page).toContain("<td data-field='kind'>TCP</td>");
+      expect(page).toContain("<span data-field='kind'>TCP</span>");
       expect(page).toContain("<td>Connection failed</td>");
       expect(page).toContain("<td data-field='detail'>connection refused</td>");
     });
@@ -614,7 +623,8 @@ describe("Server integration", () => {
 
       const page = (await request(address, "/checks?check=site")).body;
       expect(page).toContain("Renamed Site");
-      expect(page).toContain("<td>edge</td>");
+      expect(page).toContain("<code class='detail-id'>site</code>");
+      expect(page).toContain("<span>edge</span>");
       expect(page).toContain("<h2>History for Renamed Site</h2>");
       expect(page).toContain("href='https://status.example.test/site'");
     });

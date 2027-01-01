@@ -46,21 +46,24 @@ export function pageTitle(doc: Document, _subtitle: string, detail?: { title: st
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (!band) return;
   const heading = band.querySelector("h1")!;
-  const crumb = band.querySelector<HTMLElement>(".crumb")!;
   // Navigation and access loss both discard the previous inventory count.
   band.querySelector("[role=status]")?.replaceChildren();
-  const title = detail?.title ?? band.dataset.page!;
+  const page = band.dataset.page!;
+  const title = detail?.title ?? page;
   band.toggleAttribute("data-long", title.length > 36);
   if (heading.textContent !== title) {
     heading.textContent = title;
     doc.title = title + " (Vigilo)";
   }
-  if (!detail && crumb.contains(doc.activeElement)) doc.querySelector<HTMLElement>("main")?.focus();
-  crumb.hidden = !detail;
-  const link = crumb.querySelector("a")!;
-  if (link.textContent !== band.dataset.page) link.textContent = band.dataset.page!;
-  if (detail) link.href = detail.back;
-  else link.removeAttribute("href");
+  const label = detail ? "Back to " + page.toLowerCase() : page;
+  for (const back of doc.querySelectorAll<HTMLElement>(".crumb, .list-return")) {
+    if (!detail && back.contains(doc.activeElement)) doc.querySelector("main")?.focus();
+    back.hidden = !detail;
+    const link = back.querySelector("a")!;
+    if (link.textContent !== label) link.textContent = label;
+    if (detail) link.href = detail.back;
+    else link.removeAttribute("href");
+  }
 }
 
 export function countLabel(count: number, noun: string) {

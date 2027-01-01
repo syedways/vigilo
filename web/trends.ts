@@ -1,6 +1,6 @@
 import { readTrend } from "./check-api";
 import type { BeforeCommit, Loader } from "./live";
-import { type Inventory, type Bindings, type CheckInfo, type HistorySample, bindHistory } from "./model";
+import { type Bindings, type CheckInfo, type HistorySample, bindHistory } from "./model";
 import { round1, scoredSamples } from "./history";
 
 // Keep only drawing data, never a second copy of the diagnostic history.
@@ -33,12 +33,7 @@ type Context = { loader: Loader; beforeCommit: BeforeCommit; known: Bindings };
 
 // A delayed report or retention can change history without moving the latest
 // observation. Refresh visible windows independently, keeping older work first.
-export function recentResults(
-  host: Element,
-  state: Inventory,
-  render: () => void,
-  update: (ids: ReadonlySet<string>) => void,
-) {
+export function recentResults(host: Element, render: () => void, update: (ids: ReadonlySet<string>) => void) {
   let limit = 0;
   let context: Context | undefined;
   let poll = 0;
@@ -73,8 +68,6 @@ export function recentResults(
   }
 
   function read({ id }: CheckInfo): Trend | null | undefined {
-    const selected = state.selection;
-    if (selected?.id === id && selected.samples) return trend(selected.samples.slice(0, limit));
     const entry = cache.get(id);
     return entry?.value && entry.poll !== poll ? { ...entry.value, previous: true } : entry?.value;
   }
@@ -120,7 +113,7 @@ export function recentResults(
     const visible = new Set<string>();
     for (const row of host.querySelectorAll<HTMLElement>("tr[data-check-id]:not([hidden])")) {
       const id = row.dataset.checkId!;
-      if (id !== state.selection?.id && !row.closest("details:not([open])")) visible.add(id);
+      if (!row.closest("details:not([open])")) visible.add(id);
     }
     for (const id of cache.keys()) {
       if (!visible.has(id)) {

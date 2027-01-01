@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
+import { localTime } from "../../web/time";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, isDetail, isStatus } from "../../web/model";
 import {
@@ -71,8 +72,11 @@ describe("Checks dashboard", () => {
     toggle().click();
     expect(window.location.search).toBe("");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const sampled = () => ui.get('[data-check-id="db"] [data-field="sample"]').textContent;
+    expect(sampled()).toBe("No results yet");
     check.latest = timeout(8);
     await live.refresh();
+    expect(sampled()).toBe("Latest check · " + localTime(8));
     expect(document.activeElement).toBe(toggle());
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(ui.get('[data-check-id="replica"] .row-toggle').getAttribute("aria-expanded")).toBe("false");
@@ -135,7 +139,11 @@ describe("Checks dashboard", () => {
     await nextTurn();
     expect(location.search).toBe("?check=a");
     expect(ui.get(".check-detail h2").textContent).toBe("First");
-    expect(ui.get('[data-group="up"] tr[data-check-id="a"] a').getAttribute("aria-current")).toBe("true");
+    expect(ui.get(".detail-badges").textContent).toContain("Up");
+    expect(link.isConnected).toBe(false);
+    ui.triggerPopState("/checks");
+    await nextTurn();
+    expect(document.activeElement).toBe(ui.get('[data-group="up"] tr[data-check-id="a"] a'));
   });
 
   it.each(["pointercancel", "blur", "outside", "denied", "hidden"])("settles a held refresh on %s", async event => {
@@ -241,6 +249,29 @@ describe("Checks dashboard", () => {
     if (group) expect(ui.get("tbody tr").textContent).toContain("Hosts");
   });
 
+  it("keeps settings and the failure breakdown open as new results arrive", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=a");
+    const samples = [timeout(8)];
+    const live = startHistory(ui, async () => historyPage(saved(samples, samples.length)));
+    await live.refresh();
+    const settings = () => ui.get<HTMLDetailsElement>(".settings");
+    const breakdown = () => ui.get<HTMLDetailsElement>(".chart-alt");
+    expect(settings().open).toBe(false);
+    expect(ui.main.querySelector('[data-vigilo-history] [data-label="Detail"]')).toBeNull();
+    expect(ui.get('[href="#check-history"]').textContent).toBe("History");
+    expect(ui.get("#check-history").getAttribute("tabindex")).toBe("-1");
+    settings().open = true;
+    breakdown().open = true;
+    ui.get("#settings").focus();
+    samples.unshift({ ...timeout(9), detail: "read timed out" });
+    await live.refresh();
+    expect(ui.get('[data-vigilo-history] td[data-label="Detail"]').textContent).toBe("read timed out");
+    expect(ui.get(".chart-summary").textContent).toContain("0 of 2 passed");
+    expect(settings().open).toBe(true);
+    expect(breakdown().open).toBe(true);
+    expect(document.activeElement).toBe(ui.get("#settings"));
+  });
+
   it("uses the configured certificate lead time for the TLS badge", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=web");
     const now = 1_700_000_000_000;
@@ -332,7 +363,6 @@ describe("Checks dashboard", () => {
     expect(ui.live.textContent).toContain("Live");
     const panel = ui.get(".check-detail");
     const duration = initial === "agent" ? "—" : "0 ms";
-    expect(ui.get('[data-check-id="contact"] [data-field="duration"]').textContent).toBe(duration);
     const history = ui.main.querySelector('[data-vigilo-history] tbody [data-field="duration"]');
     if (initial === "agent") expect(history).toBeNull();
     else expect(history?.textContent).toBe(duration);
@@ -360,6 +390,9 @@ describe("Checks dashboard", () => {
     kind = initial;
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
+    ui.triggerPopState("/checks");
+    await nextTurn();
+    expect(ui.get('[data-check-id="contact"] [data-field="duration"]').textContent).toBe(duration);
   });
 
   it("shows current contact age with overdue and unknown heartbeat evaluations", async () => {
@@ -519,20 +552,26 @@ describe("Checks dashboard", () => {
     await live.refresh();
     const panel = ui.get("[data-policy-trend]");
     expect(panel.querySelector('[data-field="Last success"]')?.textContent).toContain("10s");
-    expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("Overdue");
-    expect(panel.querySelector('[data-field="Report due"]')?.textContent).not.toContain("Overdue");
-    expect(panel.textContent).toContain("Reported success");
+    expect(panel.querySelector('[data-field="Success due"]')?.textContent).toContain("7s overdue");
+    expect(panel.querySelector('[data-field="Report due"] [data-policy-clock]')?.textContent).toBe("");
+    expect(ui.get(".check-detail").textContent).not.toContain("Report or success overdue");
+    expect(ui.get(".detail-badges").textContent).toContain("Reported");
+    const outcomes = ui.get<HTMLDetailsElement>("[data-policy-trend] details");
+    expect(outcomes.open).toBe(false);
+    expect(outcomes.textContent).toContain("Reported success");
+    outcomes.open = true;
     const link = ui.get('[data-focus="policy-link"]');
     expect(link.getAttribute("href")).toBe("/sources?q=backup");
     const chart = ui.get(".charts-grid");
     link.focus();
-    for (const now of [185999, 186000]) {
+    for (const [now, late] of [[185999, ""], [186000, "Overdue"], [3786000, "1h overdue"]] as const) {
       job_timing.captured_at_ms = now;
       await live.refresh();
-      expect(ui.get('[data-field="Report due"]').textContent.includes("Overdue")).toBe(now >= 186000);
+      expect(ui.get('[data-field="Report due"] [data-policy-clock]').textContent).toBe(late);
       expect(ui.get('[data-focus="policy-link"]')).toBe(link);
       expect(document.activeElement).toBe(link);
       expect(ui.get(".charts-grid")).toBe(chart);
+      expect(outcomes.open).toBe(true);
     }
     job_timing.last_success_at_ms = 6000;
     job_timing.success_due_at_ms = 9000;
@@ -542,7 +581,8 @@ describe("Checks dashboard", () => {
   });
 
   it.each(["all", "failures"])("keeps %s group and history disclosures independent", async filter => {
-    using ui = createDomHarness("checks", "http://localhost/checks?check=group&by=group&history=" + filter);
+    const list = "/checks?by=group&history=" + filter;
+    using ui = createDomHarness("checks", "http://localhost" + list);
     const checks = Array.from({ length: 11 }, (_, i) => ({
       ...tcp(i ? "probe-" + (i + 10) : "group", "Probe " + i), group: filter,
     }));
@@ -553,14 +593,14 @@ describe("Checks dashboard", () => {
       return historyPage(samples);
     });
     await live.refresh();
-    const buttons = ui.main.querySelectorAll<HTMLButtonElement>(".show-more");
-    expect(buttons).toHaveLength(2);
-    const group = buttons.item(0);
-    const history = buttons.item(1);
-    expect(group.id).not.toBe(history.id);
-    expect(group.dataset.focus).not.toBe(history.dataset.focus);
+    const group = ui.get(".show-more");
     group.click();
-    expect(Array.from(buttons, button => button.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    await clickAndWait(ui.get('[data-check-id="group"] a'));
+    expect(group.isConnected).toBe(false);
+    expect(ui.get(".history-section .show-more").getAttribute("aria-expanded")).toBe("false");
+    ui.triggerPopState(list);
+    await nextTurn();
+    expect(ui.get(".show-more").getAttribute("aria-expanded")).toBe("true");
   });
 
   it.each(["collapse", "filter", "selection"])("respects a later %s choice while older results load", async choice => {
@@ -777,11 +817,12 @@ describe("Checks dashboard", () => {
     expect(moved().hidden).toBe(false);
   });
 
-  it("switches pending checks on Back without replacing server evidence before validation", async () => {
+  it("discards the previous check on Back while the newly selected check loads", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=b&q=b");
     const checks = [tcp("a"), tcp("b")];
     let previous: AbortSignal | null | undefined;
     const previousPanel = ui.get("[data-check-settings]");
+    ui.get(".table-scroll").remove();
     previousPanel.dataset.checkSettings = "b";
     previousPanel.innerHTML = '<div class="table-scroll" data-focus="samples" tabindex="0"></div>';
     const old = ui.get(".table-scroll", previousPanel);
@@ -795,10 +836,15 @@ describe("Checks dashboard", () => {
     });
     ui.triggerPopState("/checks?check=a&q=a&history=failures");
     expect(previous?.aborted).toBe(true);
-    expect(ui.main.querySelector("[data-check-settings]")).not.toBeNull();
+    expect(previousPanel.isConnected).toBe(false);
+    expect(ui.main.textContent).toContain("Loading checks");
     await nextTurn();
     expect(ui.main.querySelector(".check-detail h2")?.textContent).toBe("a");
     expect(ui.main.querySelector('[data-focus="samples"]')?.scrollLeft).toBe(0);
+    expect(ui.main.querySelector("#check-search, tr[data-check-id]")).toBeNull();
+    expect(ui.get(".history-header button[aria-pressed=true]").textContent).toBe("Failures only");
+    ui.triggerPopState("/checks?q=a");
+    await nextTurn();
     expect(ui.main.querySelector<HTMLInputElement>("#check-search")?.value).toBe("a");
     expect(ui.main.querySelectorAll("tr[data-check-id]")).toHaveLength(1);
   });
@@ -850,7 +896,9 @@ describe("Checks dashboard", () => {
     const panel = ui.get(".check-detail");
     expect(panel.querySelector("h2")?.textContent).toBe("First");
     expect(window.location.href).toBe(currentLink.href);
-    expect(currentLink.getAttribute("aria-current")).toBe("true");
+    expect(currentLink.isConnected).toBe(false);
+    expect(ui.main.querySelector("#check-search, [data-vigilo-groups], a[href='#check-search']")).toBeNull();
+    expect(ui.get('[data-focus="target"]').getAttribute("href")).toBe(first.link);
     expect(window.location.search).toBe("?group=group%3AWeb&sort=name&check=a");
     expect(document.activeElement).toBe(ui.main.querySelector("[data-vigilo-detail]"));
     const before = [requests.length, history.length];
@@ -861,11 +909,12 @@ describe("Checks dashboard", () => {
     expect(ui.live.textContent).toContain("Disconnected");
     expect(ui.main.querySelector(".check-detail")).toBe(panel);
     info = server;
-    ui.triggerPopState("/checks?sort=name");
+    ui.triggerPopState("/checks?group=group%3AWeb&sort=name");
     await nextTurn();
     expect(ui.main.querySelector(".check-detail")).toBeNull();
     expect(ui.get<HTMLSelectElement>('[aria-label^="Sort checks"]').value).toBe("name");
-    expect(currentLink.hasAttribute("aria-current")).toBe(false);
+    expect(document.activeElement).toBe(ui.get('[data-check-id="a"] a'));
+    expect(ui.get('[data-check-id="a"] .row-toggle').getAttribute("aria-expanded")).toBe("true");
   });
 
   it("offers retry after a paused navigation is interrupted", async () => {
@@ -1073,6 +1122,20 @@ describe("Checks dashboard", () => {
     expect(rows()).toHaveLength(2);
   });
 
+  it("never uses a malformed check selection as an API path", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=..&q=api");
+    const paths = new Set<string>();
+    const live = ui.start(async path => {
+      paths.add(path);
+      return status([tcp("api")]);
+    });
+    await live.refresh();
+    expect([...paths]).toEqual([statusPath]);
+    expect(location.search).toBe("?q=api");
+    expect(ui.get<HTMLInputElement>("#check-search").value).toBe("api");
+    expect(ui.main.querySelector(".check-detail")).toBeNull();
+  });
+
   it("drops the selection and pending page only when the inventory and both reads confirm removal", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a&sort=name&history=failures#main-content");
     const a = tcp("a", "First");
@@ -1188,7 +1251,7 @@ describe("Checks dashboard", () => {
         ...web, ...probeSettings, guest: { ...guest, ...patch },
         latest: { ...latest, tls_expires_at_ms: null, result: null, detail: "refused" },
       });
-      return historyPage();
+      return historyPage(Array.from({ length: 16 }, () => timeout(1)));
     });
     const serverPanel = ui.get("[data-check-settings]");
     serverPanel.innerHTML = '<a href="?check=web" data-focus="guest:web">Website</a>';
@@ -1219,11 +1282,12 @@ describe("Checks dashboard", () => {
     expect(panel().textContent).toContain("Website Down");
     expect(selected.toString()).toBe("");
     expect(link().getAttribute("href")).toBe("/checks?check=runner");
-    const filter = ui.get<HTMLInputElement>("#check-search");
-    filter.value = "web site";
-    filter.dispatchEvent(new Event("input"));
-    expect(link().getAttribute("href")).toBe("/checks?check=runner&q=web+site");
-    expect(panel().querySelectorAll("a")[1]?.getAttribute("href")).toBe("/checks?check=web&q=web+site");
+    ui.triggerPopState("/checks?check=web&q=web+site&history=failures");
+    const chart = ui.get<HTMLSelectElement>('[data-focus="window"]');
+    chart.value = "15";
+    chart.dispatchEvent(new Event("change"));
+    expect(link().getAttribute("href")).toBe("/checks?check=runner&q=web+site&history=failures");
+    expect(panel().querySelectorAll("a")[1]?.getAttribute("href")).toBe("/checks?check=web&q=web+site&history=failures");
     link().focus();
     patch = { state: "missing" };
     await live.refresh();
@@ -1247,8 +1311,8 @@ describe("Checks dashboard", () => {
     }
   });
 
-  it("keeps the focused group and detail when a refresh has malformed metadata or evidence", async () => {
-    using ui = createDomHarness("checks", "http://localhost/checks?check=db");
+  it("keeps the group and focused detail when a refresh has malformed metadata or evidence", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=db&group=group%3AHosts");
     const latest = { source: "server", checked_at_ms: 1, duration_ms: 2, outcome: "down", reason: "timeout", status_code: null };
     const probe = { ...tcp("db", "DB"), group: "Hosts", latest };
     let metadata = {};
@@ -1272,10 +1336,8 @@ describe("Checks dashboard", () => {
     expect(ui.live.textContent).toContain("Live");
     const panel = ui.get(".check-detail");
     expect(panel.textContent).toContain(detail);
-    const select = ui.get<HTMLSelectElement>("#check-group-filter");
-    select.value = "group:Hosts";
-    select.dispatchEvent(new Event("change"));
-    select.focus();
+    const link = ui.get('[data-focus="incidents"]');
+    link.focus();
     for ([metadata, detail] of [
       [{}, http],
       [{ group: "" }, "timeout"], [{ group: "g".repeat(65) }, "timeout"], [{ link: "" }, "timeout"],
@@ -1284,15 +1346,20 @@ describe("Checks dashboard", () => {
       await live.refresh();
       expect(ui.live.textContent).toContain("Disconnected");
       expect(ui.main.querySelector(".check-detail")).toBe(panel);
-      expect(select.hidden).toBe(false);
-      expect(document.activeElement).toBe(select);
-      expect(select.value).toBe("group:Hosts");
+      expect(document.activeElement).toBe(link);
+      expect(ui.get(".detail-badges").textContent).toContain("Hosts");
+      expect(location.search).toContain("group=group%3AHosts");
     }
     metadata = { group: null };
     detail = "probe timed out";
     await live.refresh();
     expect(ui.live.textContent).toContain("Live");
-    expect(select.hidden).toBe(true);
+    expect(ui.get(".detail-badges").textContent).not.toContain("Hosts");
+    expect(document.activeElement).toBe(ui.get('[data-focus="incidents"]'));
+    ui.triggerPopState("/checks?group=group%3AHosts");
+    await nextTurn();
+    expect(ui.get("#check-group-filter").hidden).toBe(true);
+    expect(location.search).toBe("");
   });
 
   it("searches for retained incident checks without fetching removed detail", async () => {
@@ -1375,10 +1442,6 @@ describe("Checks dashboard", () => {
     expect([...panel.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["Time", "Result", "Reason", "Run ID", "Evidence", "Detail"]);
     expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
     expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
-    const row = ui.get('tr[data-check-id="backup"]');
-    ui.get(".row-toggle", row).click();
-    expect(ui.get('[data-label="Source"]', row).textContent).toBe("storage");
-    expect(row.textContent).not.toContain("0 ms");
 
     for (mismatch of [
       { source: "other" }, { depends_on: ["unknown"] }, { name: "other" }, { group: "other" }, { link: "https://other.example/" },
@@ -1419,6 +1482,12 @@ describe("Checks dashboard", () => {
     await live.refresh();
     expect(ui.main.querySelector(".charts-grid")).toBeNull();
     expect(ui.main.querySelector("[data-vigilo-history] tbody")?.textContent).toContain("Skipped");
+    ui.triggerPopState("/checks");
+    await nextTurn();
+    const row = ui.get('tr[data-check-id="backup"]');
+    ui.get(".row-toggle", row).click();
+    expect(ui.get('[data-label="Source"]', row).textContent).toBe("storage");
+    expect(row.textContent).not.toContain("0 ms");
   });
 
   it("binds history to the selected source before fallback, refresh and pagination", async () => {
@@ -1718,7 +1787,7 @@ describe("Checks dashboard", () => {
       await live.refresh();
       expect(selection.toString()).toBe("Shared name");
       expect(link().getAttribute("aria-label")).toBe("Shared name (a)");
-      expect(link().nextElementSibling?.textContent).toBe("a");
+      expect(link().closest("th")?.querySelector(".check-id:not(.check-extra)")?.textContent).toBe("a");
       expect(link().contains(selection.anchorNode)).toBe(true);
     }
     for (const index of [0, 1, 2, 3]) {

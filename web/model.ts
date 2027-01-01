@@ -966,6 +966,8 @@ export function formatUptime(ms: number, includeMillis = false): string {
 export function formatDurationMs(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
   if (safe < 1000) return `${safe} ms`;
+  if (safe % 3600000 === 0) return safe / 3600000 + "h";
+  if (safe % 60000 === 0) return safe / 60000 + "m";
   if (safe % 1000) return `${safe / 1000}s`;
   return formatUptime(safe);
 }

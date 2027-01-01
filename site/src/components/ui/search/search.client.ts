@@ -2,6 +2,7 @@ import { mount, onShortcut } from "@cloudflare/nimbus-docs/client";
 import { shortcuts } from "@/lib/shortcuts";
 import type { SearchProvider, SearchResult } from "@cloudflare/nimbus-docs/types";
 import { provider } from "./providers/pagefind";
+import { clearOnEscape } from "./clear-on-escape";
 
 export interface SearchConfig {
   input: HTMLInputElement;
@@ -89,7 +90,7 @@ export function initSearch(config: SearchConfig): SearchInstance {
   // arrow keys reach every link and each option's name is its own title.
   function buildResult(result: SearchResult): HTMLElement[] {
     const option = resultOption(
-      resultLink(result.title, result.url, "block truncate text-sm font-medium text-foreground no-underline focus-visible:outline-none"),
+      resultLink(result.title, result.url, "block [overflow-wrap:anywhere] text-sm font-medium text-foreground no-underline focus-visible:outline-none"),
       "rounded-lg px-2 py-2 transition-colors cursor-pointer hover:bg-accent data-[highlighted]:bg-accent",
     );
 
@@ -105,7 +106,7 @@ export function initSearch(config: SearchConfig): SearchInstance {
     // Pagefind's first sub-result is often the page itself: skip it.
     const subs = (result.subResults ?? []).filter((sub) => sub.url !== result.url).slice(0, 3).map((sub) =>
       resultOption(
-        resultLink(sub.title, sub.url, "block truncate text-xs text-muted-foreground no-underline"),
+        resultLink(sub.title, sub.url, "block [overflow-wrap:anywhere] text-xs text-muted-foreground no-underline"),
         "ms-4 border-s border-border rounded-e-lg ps-3 py-1 transition-colors cursor-pointer hover:bg-accent hover:text-foreground data-[highlighted]:bg-accent",
       ),
     );
@@ -166,19 +167,18 @@ export function initSearch(config: SearchConfig): SearchInstance {
   function handleInput(): void {
     activeController?.abort();
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      const query = input.value.trim();
-      if (!query) {
-        clearResults();
-        emptyState.style.display = "";
-        emptyState.textContent = "Type to search…";
-        return;
-      }
-      void runSearch(query);
-    }, 150);
+    const query = input.value.trim();
+    if (!query) {
+      clearResults();
+      emptyState.style.display = "";
+      emptyState.textContent = "Type to search…";
+      return;
+    }
+    debounceTimer = setTimeout(() => void runSearch(query), 150);
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") return clearOnEscape(event);
     const options = getOptions();
     if (event.key === "ArrowDown") {
       event.preventDefault();

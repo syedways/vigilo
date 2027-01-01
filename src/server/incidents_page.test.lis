@@ -300,33 +300,49 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   handler.dry_run = true
   seed_incident_actions(db)?
 
-  let (code, body) = get_page(handler, "/incidents")
-  assert code == http.StatusOK
-  assert body.contains("Public API")
-  let row = |owner: string| {
-    let (_, start, found) = strings.Cut(body, f"<tr data-owner='{owner}'")
+  let (list_code, list) = get_page(handler, "/incidents")
+  assert list_code == http.StatusOK
+  assert list.contains("Public API")
+  assert list.contains("Maintenance window")
+  assert list.contains("Expired")
+  assert list.contains("Dry-run mode")
+  assert !list.contains("data-owner='detail:")
+  assert !list.contains("data-owner='notification:")
+  let row = |page: string, owner: string| {
+    let (_, start, found) = strings.Cut(page, f"<tr data-owner='{owner}'")
     assert found
     let (cells, _, closed) = strings.Cut(start, "</tr>")
     assert closed
     cells
   }
-  let incident = row("incident:4")
+  let incident = row(list, "incident:4")
   assert incident.contains("data-parent='4:api:server:1000'")
+  assert incident.contains("Source Vigilo server")
   assert !incident.contains("<td>Open</td>")
+  let counts = "<span data-tone='warn'>1 pending</span>, <span data-tone='bad'>99 failed</span>, 1 dry run, 100 automation ok, 1 automation dry run"
+  assert incident.contains(counts)
+
+  let (code, body) = get_page(handler, "/incidents?incident=4")
+  assert code == http.StatusOK
+  assert body.contains("data-owner='detail:4'")
+  assert !body.contains("data-owner='incident:")
+  assert !body.contains("Maintenance window")
   assert body.contains("Dry-run mode")
-  assert body.contains(
-    "1 pending, 99 failed, 1 dry run, 100 automation ok, 1 automation dry run",
-  )
+  assert body.contains(counts)
   assert body.contains("<a href='#notifications'>Notifications</a>")
   assert body.contains(
     "<h3 id='notifications' tabindex='-1'>Notifications</h3>",
   )
   let notification_id = storage.INCIDENTS_LIMIT + 1
-  let notification = row(f"notification:{notification_id}")
+  let notification = row(body, f"notification:{notification_id}")
   assert notification.contains(
     f"data-notification='4:api:notification-{notification_id}:ntfy_alerts:ntfy:open:1000:5'",
   )
   assert notification.contains("<th scope='row'>ntfy_alerts</th>")
+  assert notification.contains(
+    "<span class='pill' data-tone='warn'>Pending</span>",
+  )
+  assert body.contains("<span class='pill' data-tone='bad'>Failed</span>")
   assert body.contains("<details>")
   assert body.contains(
     f"<summary id='attempts-{notification_id}'>2/5<span class='sr-only'> attempts for ntfy_alerts on open, notification #{notification_id}</span></summary>",
@@ -335,12 +351,13 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
   assert first_attempt < second_attempt
   for number in [1, 2] {
-    let attempt = row(f"attempt:{notification_id}:{number}")
+    let attempt = row(body, f"attempt:{notification_id}:{number}")
+    assert attempt.contains("Retryable error")
     assert attempt.contains("<td>503</td>")
     assert strings.Count(attempt, "http_status") == 1
     assert !attempt.contains("HTTP 503")
   }
-  assert row(f"attempt:{notification_id}:2").contains("upstream busy")
+  assert row(body, f"attempt:{notification_id}:2").contains("upstream busy")
   assert body.contains("Older notifications")
   assert body.contains("<a href='#automations'>Automations</a>")
   assert body.contains("<h3 id='automations' tabindex='-1'>Automations</h3>")
@@ -348,8 +365,6 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert body.contains("Older automations")
   assert body.contains("Suppressed by gw; Silenced by maint")
   assert body.contains("Pending → Open")
-  assert body.contains("Maintenance window")
-  assert body.contains("Expired")
 
   let n_cur = cursor_for("notifications:list", 2)
   let a_cur = cursor_for("automations:list", 3)
@@ -359,6 +374,8 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   )
   assert page_code == http.StatusOK
   assert page_body.contains("older_dest")
+  assert page_body.contains(counts)
+  assert !page_body.contains("data-owner='incident:")
   let reset_notifications = incident_link(page_body, "Latest notifications")?
   assert reset_notifications.Get("incident") == "4"
   assert reset_notifications.Get("automation_cursor") == a_cur
@@ -389,6 +406,19 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert !latest.Has("notif_cursor")
 
   for bad in [
+    f"/incidents?transition_cursor={t_cur}",
+    f"/incidents?notif_cursor={n_cur}",
+    f"/incidents?automation_cursor={a_cur}",
+    f"/incidents?incident=4&transition_cursor={n_cur}",
+    f"/incidents?incident=4&notif_cursor={a_cur}",
+    f"/incidents?incident=4&automation_cursor={t_cur}",
+    f"/incidents?incident=4&cursor={n_cur}",
+    f"/incidents?incident=3&transition_cursor={t_cur}",
+  ] {
+    let (bad_code, _) = get_page(handler, bad)
+    assert bad_code == http.StatusBadRequest
+  }
+  for bad in [
     "/incidents?incident=99",
     "/incidents?incident=abc",
     "/incidents?incident=0",
@@ -400,14 +430,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
 }
 
 #[test]
-fn incidents_page_reads_visible_and_filtered_incidents_from_one_snapshot(
+fn incident_list_and_detail_each_read_one_snapshot(
   t: TestContext,
 ) -> Result<(), error> {
-  assert_recovery_snapshot(t, "firing")?
-  assert_recovery_snapshot(t, "recovered")
+  assert_recovery_snapshot(t, "/incidents")?
+  assert_recovery_snapshot(t, "/incidents?state=recovered&incident=4")
 }
 
-fn assert_recovery_snapshot(t: TestContext, state: string) -> Result<(), error> {
+fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
   let dir = os.MkdirTemp("", "vigilo-recovery-")?
   defer {
     let _ = os.RemoveAll(dir)
@@ -421,20 +451,19 @@ fn assert_recovery_snapshot(t: TestContext, state: string) -> Result<(), error> 
   let mut history = test_history(db)
   history.db = RecoveringDatabase { Database: db, writer }
   handler.history = Some(history)
-  let (during_code, pinned) = get_page(
-    handler,
-    f"/incidents?state={state}&incident=4",
-  )
+  let (during_code, pinned) = get_page(handler, path)
   assert during_code == http.StatusOK
-  if state == "firing" {
-    assert pinned.contains("1 pending, 99 failed, 1 dry run")
-  } else {
-    // Outside the filtered list, the heading needs a separate read by ID.
-    assert pinned.contains("No incidents on this page.")
-    assert pinned.contains(
-      "<h2 data-parent='4:api:server:1000'>#4 Public API Open</h2>",
-    )
+  assert pinned.contains("1 pending")
+  assert pinned.contains("99 failed")
+  assert pinned.contains("1 dry run")
+  if path == "/incidents" {
+    assert pinned.contains("Open incidents")
+    assert !pinned.contains("Recovered incidents")
+    return Ok(())
   }
+  assert pinned.contains(
+    "<h2 data-parent='4:api:server:1000'>#4 Public API Open</h2>",
+  )
   assert pinned.contains(">2/5<span class='sr-only'> attempts")
   assert pinned.contains("<td>#2</td>")
   assert !pinned.contains("<td>#3</td>")
@@ -445,7 +474,9 @@ fn assert_recovery_snapshot(t: TestContext, state: string) -> Result<(), error> 
     "/incidents?state=firing&incident=4",
   )
   assert after_code == http.StatusOK
-  assert recovered.contains("No incidents on this page.")
+  assert !recovered.contains("No incidents on this page.")
+  assert recovered.contains("1 sent")
+  assert !recovered.contains("1 pending")
   assert recovered.contains(
     "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
   )
@@ -483,7 +514,8 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert found && open.contains("<h2 id='incidents-firing'>Open incidents</h2>")
   assert open.contains("<table aria-labelledby='incidents-firing'>")
   assert recovered.contains("<table aria-labelledby='incidents-recovered'>")
-  assert open.contains("href='/incidents?incident=1' aria-current='true'")
+  assert recovered.contains("<div>Duration 1s</div>")
+  assert open.contains("href='/incidents?incident=1'>#1</a>")
   assert strings.Count(recovered, ">#105</a>") == 1
   assert !body.contains("<th scope='col'>State</th>")
   assert !body.contains("Latest incidents")
@@ -504,6 +536,20 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert selected.Get("cursor") == cursor
   assert selected.Get("incident") == "50"
   assert selected.Get("state") == "recovered"
+  assert selected.Get("check") == "api"
+  let (detail_code, detail) = get_page(
+    handler,
+    f"/incidents?{selected.Encode()}",
+  )
+  assert detail_code == http.StatusOK
+  assert detail.contains("data-owner='detail:50'")
+  assert !detail.contains("Latest incidents")
+  assert !detail.contains("data-owner='incident:")
+  let back = incident_link(detail, "Back to incidents")?
+  assert back.Get("cursor") == cursor
+  assert back.Get("state") == "recovered"
+  assert back.Get("check") == "api"
+  assert !back.Has("incident")
 
   let (mixed_code, mixed) = get_page(handler, f"/incidents?cursor={cursor}")
   assert mixed_code == http.StatusOK
@@ -512,8 +558,17 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
   assert mixed.contains("<td>Open</td>")
   assert mixed.contains("<td>Recovered</td>")
 
+  let (empty_code, empty_params) = get_page(
+    handler,
+    "/incidents?incident=&transition_cursor=&notif_cursor=&automation_cursor=",
+  )
+  assert empty_code == http.StatusOK
+  assert empty_params.contains("data-owner='incident:1'")
   for bad in [
     "/incidents?state=bogus",
+    "/incidents?state=bogus&incident=1",
+    "/incidents?check=bad%20id&incident=1",
+    "/incidents?incident=1&incident=2",
     "/incidents?cursor=zz",
     "/incidents?transition_cursor=zz",
     "/incidents?notif_cursor=zz",
@@ -523,5 +578,32 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     let (bad_code, _) = get_page(handler, bad)
     assert bad_code == http.StatusBadRequest
   }
+  Ok(())
+}
+
+#[test]
+fn incident_pages_only_read_the_requested_records() -> Result<(), error> {
+  let dir = os.MkdirTemp("", "vigilo-incident-views-")?
+  defer {
+    let _ = os.RemoveAll(dir)
+  }
+  let mut db = open_test_db(dir)?
+  defer db.Close()
+  let handler = incidents_handler(disabled_snapshot([]), db)?
+  let _ = db.Exec(
+    "INSERT INTO incidents (id,check_name,source,state,opened_at_ms,last_evidence_at_ms,consecutive_failures,consecutive_successes)
+    VALUES (1,'api','server','firing',1000,1000,1,0),
+           (2,'other','server','firing',1000,'invalid',1,0)",
+  )?
+  let (unavailable, _) = get_page(handler, "/incidents")
+  assert unavailable == http.StatusServiceUnavailable
+  let (direct, body) = get_page(handler, "/incidents?incident=1")
+  assert direct == http.StatusOK && body.contains("data-owner='detail:1'")
+
+  let _ = db.Exec("DROP TABLE incident_transitions")?
+  let (broken_history, _) = get_page(handler, "/incidents?incident=1")
+  assert broken_history == http.StatusServiceUnavailable
+  let (filtered, list) = get_page(handler, "/incidents?check=api")
+  assert filtered == http.StatusOK && list.contains("data-owner='incident:1'")
   Ok(())
 }

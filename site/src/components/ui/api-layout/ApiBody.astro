@@ -127,7 +127,7 @@ const deprecationHtml = page.deprecated
     own, so a long one never pushes the endpoint down; on one column the request
     sample (the `sample` slot, with Try it) comes next, on the first screen. From
     82rem the sample sits beside the header instead (ApiLayout). */}
-<div data-slot="page-header" class="flex flex-col gap-4">
+<div data-slot="page-header" class="flex flex-col gap-3">
   <div class="ridge">
     <Breadcrumbs items={page.breadcrumbs} endsAtCurrentPage={false} class="pb-2" data-pagefind-ignore />
     <h1>{title}</h1>
@@ -151,7 +151,7 @@ const deprecationHtml = page.deprecated
               href={withBase("/reference/monitoring-api/", import.meta.env.BASE_URL)}
             >
               <Icon name="ph:key" class="w-3.5 h-3.5" />
-              API guide &amp; examples
+              API guide
             </a>
             <span aria-hidden="true" data-slot="page-actions-separator" class="hidden select-none text-muted-foreground/40 sm:inline">|</span>
             <a
@@ -160,7 +160,7 @@ const deprecationHtml = page.deprecated
               download
             >
               <Icon name="ph:download-simple" class="w-3.5 h-3.5" />
-              Download OpenAPI spec
+              Download OpenAPI
             </a>
           </>
         )}
@@ -171,13 +171,26 @@ const deprecationHtml = page.deprecated
 </div>
 
 {!homeChunk && page.descriptionHtml && (
-  <div class="nb-md nb-md-intro mt-4 text-muted-foreground [overflow-wrap:anywhere]" set:html={page.descriptionHtml} />
+  page.kind === "api" ? (
+    <div class="mt-3">
+      <p class="text-muted-foreground">
+        This read-only API is in preview. In password mode, use a scoped reader token or admin credentials.
+        Readiness diagnostics require admin credentials.
+      </p>
+      <details>
+        <summary class="cursor-pointer py-2 font-medium text-brand">Authentication and usage</summary>
+        <div class="nb-md nb-md-intro text-muted-foreground [overflow-wrap:anywhere]" set:html={page.descriptionHtml} />
+      </details>
+    </div>
+  ) : (
+    <div class="nb-md nb-md-intro mt-4 text-muted-foreground [overflow-wrap:anywhere]" set:html={page.descriptionHtml} />
+  )
 )}
 
 <slot name="sample" />
 
 {/* Section headings with an id get a "#" link that copies their URL. */}
-<div class="mt-8 flex flex-col gap-8" data-nb-heading-anchors>
+<div class:list={["flex flex-col gap-8", page.kind === "api" ? "mt-2" : "mt-6"]} data-nb-heading-anchors>
   {page.kind === "operation" && (
     <>
       {authFieldList.length > 0 && (
@@ -486,7 +499,7 @@ const deprecationHtml = page.deprecated
   /* The page's own description reads as prose, with more room than a field's.
      Last, so it wins over the rules above at the same specificity. */
   .nb-md-intro {
-    line-height: 1.7;
+    line-height: 1.6;
   }
   .nb-md-intro p {
     margin-top: 0.75rem;

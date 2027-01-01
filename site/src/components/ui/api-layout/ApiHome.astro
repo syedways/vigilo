@@ -12,6 +12,7 @@
  * so it finds endpoints that haven't loaded. Coming back to the page restores
  * the parts that were loaded and the scroll position.
  */
+import FilterClear from "@/components/ui/search/FilterClear.astro";
 import ApiHomeChunk from "./ApiHomeChunk.astro";
 import ApiOperationList from "./ApiOperationList.astro";
 import { apiIndexRows, withBase } from "@cloudflare/nimbus-docs/runtime";
@@ -49,11 +50,11 @@ if (rows.length > 0 && !home) {
     data-later={JSON.stringify(later)}
   >
     <div class="nb-ix-bar" hidden={!home.listHref}>
-      <label class="nb-ix-filter">
+      <div class="nb-ix-filter">
         <svg viewBox="0 0 256 256" aria-hidden="true"><circle cx="116" cy="116" r="72" fill="none" stroke="currentColor" stroke-width="20" /><path d="M168 168l52 52" stroke="currentColor" stroke-width="20" stroke-linecap="round" /></svg>
-        <span class="sr-only">Filter endpoints</span>
-        <input type="search" placeholder={`Filter ${home.total} endpoints`} autocomplete="off" spellcheck="false" data-nb-ix-input />
-      </label>
+        <input type="search" aria-label="Filter endpoints" placeholder={`Filter ${home.total} endpoints`} autocomplete="off" spellcheck="false" data-nb-ix-input />
+        <FilterClear />
+      </div>
     </div>
 
     <div data-nb-ix-feed>
@@ -68,8 +69,8 @@ if (rows.length > 0 && !home) {
 
     {/* Filter results are built in the browser; search indexes the page's own list. */}
     <div data-nb-ix-results hidden data-pagefind-ignore>
+      <p class="nb-ix-note" aria-hidden="true" data-nb-ix-note></p>
       <div data-nb-ix-results-list></div>
-      <p class="nb-ix-note" hidden data-nb-ix-note></p>
       <button type="button" class="nb-ix-retry" hidden data-nb-ix-retry>Retry</button>
     </div>
     <p class="sr-only" aria-live="polite" data-nb-ix-status></p>
@@ -85,6 +86,7 @@ if (rows.length > 0 && !home) {
 
 <script>
   import { navigate } from "astro:transitions/client";
+  import { clearOnEscape } from "@/components/ui/search/clear-on-escape";
   import { homePartTarget, loadNavList, matchNavList, type NavListRow } from "@cloudflare/nimbus-docs/client";
 
   type Later = { href: string; label: string };
@@ -111,6 +113,7 @@ if (rows.length > 0 && !home) {
 
     const input = root.querySelector<HTMLInputElement>("[data-nb-ix-input]")!;
     const feed = root.querySelector<HTMLElement>("[data-nb-ix-feed]")!;
+    const toc = root.closest("[data-api-layout]")?.querySelector<HTMLElement>("[data-nb-toc]");
     const more = root.querySelector<HTMLAnchorElement>("[data-nb-ix-more]");
     const moreLabel = root.querySelector<HTMLElement>("[data-nb-ix-more-label]");
     const results = root.querySelector<HTMLElement>("[data-nb-ix-results]")!;
@@ -176,10 +179,16 @@ if (rows.length > 0 && !home) {
         if (loaded === before) break;
       }
     };
-    const pendingId = (href: string | null) => {
-      if (!href?.startsWith("#") || loaded >= later.length) return null;
-      const id = decodeURIComponent(href.slice(1));
-      return id && !document.getElementById(id) ? id : null;
+    const fragmentId = () => {
+      try {
+        return decodeURIComponent(location.hash.slice(1));
+      } catch {
+        return "";
+      }
+    };
+    const clearFilter = () => {
+      input.value = "";
+      void apply();
     };
     document.addEventListener(
       "click",
@@ -194,10 +203,7 @@ if (rows.length > 0 && !home) {
         const hashOnly = (e.target as Element).closest("a")?.getAttribute("href")?.startsWith("#");
         if (!filtering && (here ? hashOnly : loaded >= later.length)) return;
         e.preventDefault();
-        if (filtering) {
-          input.value = "";
-          void apply();
-        }
+        if (filtering) clearFilter();
         // Load up to the heading (if it isn't here yet), then let the router
         // make the hash navigation, so Back and Forward keep working.
         void (here ? Promise.resolve() : reveal(id)).then(() => navigate(`#${encodeURIComponent(id)}`));
@@ -206,8 +212,18 @@ if (rows.length > 0 && !home) {
       // `data-astro-reload`, so the client router leaves them to this handler.
       { signal: leave.signal },
     );
-    const initial = pendingId(location.hash || null);
-    if (initial) void reveal(initial).then(() => document.getElementById(initial)?.scrollIntoView());
+    const initial = fragmentId();
+    if (initial && loaded < later.length && !document.getElementById(initial)) {
+      void reveal(initial).then(() => document.getElementById(initial)?.scrollIntoView());
+    }
+    // Back, Forward and an edited fragment bypass the table of contents.
+    // Only clear a search if the requested section is actually in this list.
+    window.addEventListener("hashchange", () => {
+      const target = document.getElementById(fragmentId());
+      if (!target || !feed.contains(target)) return;
+      if (feed.hidden) clearFilter();
+      target.scrollIntoView();
+    }, { signal: leave.signal });
 
     // ---- Back to the page: reload what was loaded, then the scroll ----
     const saved = (() => {
@@ -257,12 +273,11 @@ if (rows.length > 0 && !home) {
       [...root.querySelectorAll<HTMLTemplateElement>("template[data-nb-ix-row]")].map((t) => [t.dataset.nbIxRow!, t]),
     );
     const fallback = templates.values().next().value as HTMLTemplateElement | undefined;
-    const say = (text: string, showNote = true) => {
+    const say = (text: string) => {
       note.textContent = text;
-      note.hidden = !showNote;
       status.textContent = text;
     };
-    const render = (matches: NavListRow[]) => {
+    const render = (matches: NavListRow[], total: number) => {
       const shown = matches.slice(0, LIMIT);
       const ul = (fallback?.content.querySelector("ul")?.cloneNode(false) as HTMLUListElement | undefined) ?? document.createElement("ul");
       for (const { method, path, title, url, ancestors } of shown) {
@@ -284,13 +299,14 @@ if (rows.length > 0 && !home) {
       retry.hidden = true;
       if (matches.length === 0) say("No endpoints match.");
       else if (matches.length > LIMIT) say(`Showing ${LIMIT} of ${matches.length} endpoints.`);
-      else say(matches.length === 1 ? "1 endpoint" : `${matches.length} endpoints`, false);
+      else say(`${matches.length} of ${total} ${total === 1 ? "endpoint" : "endpoints"}`);
     };
     const terms = () => input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const apply = async () => {
       const current = terms();
       const filtering = current.length > 0;
       feed.hidden = filtering;
+      if (toc) toc.hidden = filtering;
       if (more) more.hidden = filtering;
       results.hidden = !filtering;
       if (!filtering) {
@@ -304,26 +320,23 @@ if (rows.length > 0 && !home) {
         say("Loading endpoints…");
       }
       const all = await getRows();
-      if (terms().join(" ") !== current.join(" ")) return;
+      if (leave.signal.aborted || terms().join(" ") !== current.join(" ")) return;
       if (!all) {
         list.replaceChildren();
         say("Couldn't load the endpoint list.");
         retry.hidden = false;
         return;
       }
-      render(matchNavList(all, current.join(" ")));
+      render(matchNavList(all, current.join(" ")), all.length);
     };
     retry.addEventListener("click", () => void apply());
     input.addEventListener("focus", () => void getRows(), { once: true });
     input.addEventListener("input", () => void apply());
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && input.value) {
-        e.preventDefault();
-        input.value = "";
-        void apply();
-      }
+      if (e.key === "Escape") return clearOnEscape(e);
       if (e.key === "Enter" && !results.hidden) list.querySelector<HTMLAnchorElement>("a")?.click();
     });
+    if (input.value) void apply();
   }
 
   init();
@@ -334,13 +347,12 @@ if (rows.length > 0 && !home) {
   .nb-ix {
     display: flex;
     flex-direction: column;
-    gap: 3rem;
+    gap: 1rem;
   }
   .nb-ix-bar {
     position: sticky;
     top: var(--nb-header-height);
     z-index: 5;
-    margin: 0 0 -1.5rem;
     padding: 0.5rem 0;
     background: color-mix(in srgb, var(--nb-background) 92%, transparent);
     backdrop-filter: blur(8px);
@@ -372,15 +384,13 @@ if (rows.length > 0 && !home) {
     border: 0;
     outline: 0;
     background: transparent;
-    font-size: 0.875rem;
+    font-size: 1rem;
     color: var(--nb-foreground);
   }
   .nb-ix-filter input::placeholder {
     color: var(--nb-muted-foreground);
   }
-  .nb-ix-filter input::-webkit-search-cancel-button {
-    display: none;
-  }
+  .nb-ix-note { padding-bottom: .5rem; }
   .nb-ix-more {
     align-self: flex-start;
     font-size: 0.875rem;

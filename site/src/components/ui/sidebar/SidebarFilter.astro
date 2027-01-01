@@ -2,15 +2,16 @@
 /** SidebarFilter — text input that filters the adjacent Sidebar. Its key
  *  (`filterSidebar` in src/lib/shortcuts.ts, "/" by default) focuses it. */
 import { shortcutLabel } from "@cloudflare/nimbus-docs/client";
+import FilterClear from "@/components/ui/search/FilterClear.astro";
 import { cn } from "@/lib/cn";
 import { shortcuts } from "@/lib/shortcuts";
 import type { HTMLAttributes } from "astro/types";
 
 interface Props extends HTMLAttributes<"div"> {
-  placeholder?: string;
+  label?: string;
 }
 
-const { class: className, placeholder = "Filter…", ...attrs } = Astro.props;
+const { class: className, label = "Filter docs", ...attrs } = Astro.props;
 const key = shortcuts.filterSidebar;
 ---
 
@@ -18,12 +19,13 @@ const key = shortcuts.filterSidebar;
   <input
     data-nb-sidebar-filter-input
     type="search"
-    placeholder={placeholder}
-    class:list={["peer w-full rounded-md border border-border bg-card py-1.5 ps-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring", key ? "pe-9 [&:not(:placeholder-shown)]:pe-2" : "pe-2"]}
-    aria-label="Filter navigation"
+    placeholder={label}
+    class="peer w-full rounded-md border border-border bg-card py-1.5 ps-3 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-ring pe-9"
+    aria-label={label}
     data-nb-shortcut-for={key || undefined}
     autocomplete="off"
   />
+  <FilterClear />
   {/* The key's hint. Hidden once the input is focused or has a value. */}
   {key && <kbd
     aria-hidden="true"
@@ -32,6 +34,7 @@ const key = shortcuts.filterSidebar;
     >{shortcutLabel(key)}</kbd
   >}
 </div>
+<p data-nb-nav-status role="status" class="px-2 pb-2 text-sm text-muted-foreground empty:p-0"></p>
 
 <style is:global>
   [data-nb-sidebar-hidden] { display: none; }

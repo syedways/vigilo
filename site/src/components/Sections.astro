@@ -41,5 +41,6 @@ const links = [
   .drawer { flex-wrap: wrap; gap: .25rem 1rem; padding: .875rem 1rem; border-bottom: 1px solid var(--nb-border); }
   .drawer a { padding-block: .375rem; font-size: .94rem; }
   @media (max-width: 66.25rem) { .sections:not(.drawer) { gap: 1.375rem; } }
-  @media (max-width: 54.375rem) { .sections:not(.drawer) { display: none; } }
+  @media (max-width: 54.375rem) { .sections:not(.drawer) { gap: 1rem; flex-shrink: 0; } }
+  @media (width < 45rem) { .sections:not(.drawer) { display: none; } }
 </style>

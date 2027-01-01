@@ -2,7 +2,7 @@
 
 @layer components {
   .settings > summary {
-    font: 700 1.4rem/1.3 var(--font-heading);
+    font: 700 1.08rem/1.4 var(--font-heading);
     color: var(--color-ink);
     letter-spacing: -0.04em;
 
@@ -11,9 +11,69 @@
       color: var(--color-soft);
     }
   }
-  .check-detail .latest + h3,
+  .settings {
+    @apply mt-4 pt-3;
+    border-top: var(--rule);
+  }
+  .check-detail dl > div {
+    @apply gap-y-1 py-2;
+  }
+  @media (width < 19rem) {
+    .check-detail dl > div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .check-detail dd {
+      text-align: left;
+    }
+  }
+  .latest > div:first-child {
+    border: 0;
+    padding-top: 0;
+  }
+  [data-availability] dd {
+    white-space: pre-line;
+  }
+  @media (width >= 19rem) {
+    :is([data-availability], [data-policy-trend]) [data-owner] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .check-detail {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  @media (width >= 46rem) {
+    .check-detail {
+      reading-flow: grid-rows;
+      grid-template-columns: minmax(19rem, 1fr) minmax(0, 1.7fr);
+    }
+    .job {
+      @apply col-span-full order-1;
+      & > dl {
+        @apply grid grid-flow-col auto-cols-fr gap-4;
+      }
+      & > dl > div {
+        display: block;
+        padding-bottom: 0;
+      }
+      & > dl dd {
+        text-align: left;
+      }
+    }
+    .history-section {
+      order: 2;
+    }
+  }
+  [data-policy-clock] {
+    display: inline-block;
+  }
+  [data-policy-clock="due"] {
+    font-weight: 600;
+    color: var(--color-warn);
+  }
+  .latest + :is(h3, section),
   [data-check-settings] h2:not(:first-child) {
-    margin-top: 1.5rem;
+    margin-top: 1rem;
   }
 
   [data-check-settings] dl {
@@ -47,26 +107,24 @@
   .skipped {
     color: var(--color-muted);
   }
-  .chart-readout {
-    @apply order-1 mt-3.5 min-h-[2.9em] text-label;
+  .chart-readout:not(:empty) {
+    @apply order-1 mt-3 text-label;
   }
   figure.panel {
     @apply flex flex-col;
   }
   .numbers {
-    @apply my-4 justify-between gap-1.5 phone:my-3.5;
+    @apply my-3 justify-between gap-1;
   }
   .numbers strong {
     @apply text-[1.68rem];
   }
-  .numbers .chart-summary {
-    @apply phone:text-small;
-  }
-  .avail-svg {
-    @apply h-[3.15rem] w-full overflow-visible;
-  }
+  .avail-svg,
   .chart-svg {
     @apply w-full overflow-visible;
+  }
+  .avail-svg {
+    height: 3.15rem;
   }
   .chart-svg line {
     stroke: var(--color-line);
@@ -83,7 +141,7 @@
     border: 2px solid var(--color-fail);
   }
   .bounds {
-    @apply justify-between gap-1 text-[.86rem] phone:text-[.8rem];
+    @apply justify-between gap-1 text-[.86rem];
     color: var(--color-soft);
   }
   .chart-alt {
@@ -96,34 +154,87 @@
   [data-focus="window"] {
     @apply text-label;
   }
-  .detail-header {
+  .detail-header,
+  .guest-details,
+  .history-section {
     @apply col-span-full;
   }
   .detail-badges {
-    @apply w-full text-label;
+    @apply w-full gap-x-3 gap-y-1 text-label;
   }
-  [data-find-check] {
-    @apply ml-auto;
+  @variant wide {
+    .detail-badges > :not(.pill) + span:not(.flow) {
+      border-left: var(--border);
+      padding-left: 0.75rem;
+    }
+  }
+  .detail-badges .flow {
+    @apply ml-auto gap-3 tablet:ml-0 tablet:basis-full tablet:pt-1;
   }
   .diag-callout {
-    @apply col-span-full grid gap-2.5;
+    @apply col-span-full grid gap-2 py-3;
   }
-  .guest-details {
-    @apply col-span-full;
+  @variant phone {
+    .numbers .chart-summary {
+      @apply text-small;
+    }
+    .bounds {
+      font-size: 0.8rem;
+    }
+    .detail-badges .flow {
+      @apply gap-2;
+    }
+    .history-section .filter-group {
+      flex: initial;
+    }
   }
   .guest-details dl {
     @apply max-w-[45rem];
   }
-  .skipped {
-    @apply mb-3.5;
+  .records td:is([data-label="Run ID"], [data-label="Evidence"]) {
+    font: 0.84rem/1.5 var(--font-mono);
   }
-  .check-detail {
-    @apply items-start;
+  @container (width < 36rem) {
+    #check-history [data-label="Reason"] {
+      @apply order-1 col-span-full pt-0 text-small whitespace-normal;
+    }
+    #check-history :is(th[data-label="Reason"], [data-blank]) {
+      display: none;
+    }
   }
-  .history-section {
-    @apply col-span-full;
+  @container (width >= 36rem) {
+    #check-history .records {
+      grid-template-columns: max-content max-content var(--reason, 1fr) var(--fields,) var(--detail,);
+      :is([data-label="Reason"], [data-label="Evidence"]) {
+        white-space: normal;
+      }
+      &:has(th[data-label="Evidence"]) {
+        --reason: fit-content(9rem);
+        --fields: 1fr;
+      }
+      &:has(th[data-label="Duration"]) {
+        --fields: max-content;
+      }
+      &:has(th[data-label^="HTTP"]) {
+        --fields: max-content max-content;
+      }
+    }
   }
-  .history-section .history-header {
-    @apply phone:*:flex-initial;
+  @container (width >= 58rem) {
+    #check-history .records {
+      &:has(th[data-label^="HTTP"]) {
+        --fields: repeat(3, max-content);
+      }
+      &:has(th[data-label="Evidence"]) {
+        --fields: fit-content(9rem) 1fr;
+      }
+      &:has(th[data-label="Detail"]) {
+        --reason: fit-content(9rem);
+        --detail: 1.3fr;
+      }
+      [data-label] {
+        white-space: pre-wrap;
+      }
+    }
   }
 }

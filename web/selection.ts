@@ -119,6 +119,16 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const selection = rememberSelection(root);
   const current = doc.activeElement;
   const active = current instanceof HTMLElement && root.contains(current) ? current : null;
+  // If a focused or selected row moves on a live update, keep the inspected
+  // field in view. Don't scroll back to a row the user already scrolled past.
+  function position() {
+    const range = doc.getSelection();
+    const anchor = range && !range.isCollapsed ? range.anchorNode : null;
+    const target = anchor ? (anchor instanceof Element ? anchor : anchor.parentElement) : doc.activeElement;
+    if (target && root.contains(target) && target.closest("summary,tr,.incident-row"))
+      return target.getBoundingClientRect();
+  }
+  const before = position();
   const key = active?.dataset.focus;
   const id = active?.id;
   // A timestamp alone may not identify a probe. Never reopen a different row on refresh.
@@ -139,6 +149,11 @@ export function rememberView(root: Element, fallback = "#check-search") {
         (doc.querySelector<HTMLElement>(fallback) ?? root.closest<HTMLElement>("[tabindex]"))?.focus();
     }
     selection?.();
+    if (!before || before.bottom <= 0 || before.top >= window.innerHeight) return;
+    // The first live snapshot replaces the server-rendered target.
+    const after = position();
+    if (after?.height && (after.top < 0 || after.bottom > window.innerHeight))
+      window.scrollBy(0, after.top - before.top);
   };
 }
 

@@ -58,6 +58,44 @@ test("error responses with variable messages document both required fields", () 
   }
 });
 
+test("the API index has one endpoint filter and individual pages retain navigation filters", () => {
+  assert.match(pages.api, /<input\b[^>]*data-nb-ix-input/);
+  assert.doesNotMatch(pages.api, /<input\b[^>]*data-nb-sidebar-filter-input/);
+  for (const page of [pages.guide, pages.operation]) {
+    assert.match(page, /<input\b[^>]*data-nb-sidebar-filter-input/);
+  }
+  for (const page of [pages.guide, pages.operation, pages.api]) {
+    assert.match(page, /<button\b[^>]*data-clear-filter[^>]*aria-label="Clear filter"/);
+  }
+});
+
+test("guide topic links reach every generated section in order", () => {
+  const html = read("guides/index.html");
+  const jumps = html.match(/<nav\b[^>]*aria-label="Guide topics"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(jumps, "missing topic navigation");
+  const sections = Array.from(html.matchAll(/<h2\b[^>]*id="([^"]+)"/g), ([, id]) => id);
+  assert.ok(sections.length > 0);
+  assert.deepEqual(Array.from(jumps.matchAll(/href="#([^"]+)"/g), ([, id]) => id), sections);
+});
+
+test("each dashboard screenshot is keyboard accessible and has a phone image in both themes", () => {
+  const gallery = pages.home.match(/<dialog\b[^>]*id="demo"[^>]*>([\s\S]*?)<\/dialog>/)?.[1];
+  assert.ok(gallery);
+  const slides = Array.from(gallery.matchAll(/<figure\b[^>]*>([\s\S]*?)<\/figure>/g));
+  assert.ok(slides.length > 1);
+  for (const [, slide] of slides) {
+    const frame = slide.match(/<div\b[^>]*role="region"[^>]*>/)?.[0];
+    assert.ok(frame);
+    assert.match(frame, /aria-label="[^"]+"/);
+    assert.match(frame, /tabindex="0"/);
+    const pictures = Array.from(slide.matchAll(/<picture\b[^>]*data-theme="([^"]+)"[^>]*>([\s\S]*?)<\/picture>/g));
+    assert.deepEqual(pictures.map(([, theme]) => theme).sort(), ["dark", "light"]);
+    for (const [, , picture] of pictures) {
+      assert.match(picture, /<source\b[^>]*media="\(max-width:[^"]+\)"[^>]*srcset="[^"]+"/);
+    }
+  }
+});
+
 test("the homepage inlines the same stylesheets that articles persist across navigation", () => {
   const { home } = pages;
   const sheets = new Set();

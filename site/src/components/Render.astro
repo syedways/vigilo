@@ -18,9 +18,11 @@ interface Props {
   file: string;
   /** Parameters passed to the partial as props. */
   params?: Record<string, unknown>;
+  /** Label for optional links to the partial's sections. */
+  indexLabel?: string;
 }
 
-const { file, params } = Astro.props;
+const { file, params, indexLabel } = Astro.props;
 const page = Astro.url.pathname;
 const partial = await getVisibleEntry("partials", file);
 
@@ -72,7 +74,7 @@ if (declaredParams) {
   }
 }
 
-const { Content } = await render(partial);
+const { Content, headings } = await render(partial);
 
 /** Levenshtein distance — inlined to keep this component dep-free. */
 function distance(a: string, b: string): number {
@@ -104,4 +106,11 @@ function closest(target: string, candidates: string[], maxDist = 3): string | nu
 }
 ---
 
+{indexLabel && (
+  <nav aria-label={indexLabel} data-pagefind-ignore class="flex flex-wrap gap-x-5 text-[.9375rem] font-medium text-brand">
+    {headings.filter(({ depth }) => depth === 2).map(({ slug, text }) => (
+      <a href={`#${slug}`} class="py-2 underline-offset-4 hover:underline">{text}</a>
+    ))}
+  </nav>
+)}
 <Content {...(params ?? {})} components={components} />

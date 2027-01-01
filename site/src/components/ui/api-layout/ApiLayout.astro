@@ -124,7 +124,7 @@ if (versionStatus?.isHidden || homePart) {
           the top, sticky. */}
       <main id="main-content" tabindex="-1" class={cn("min-w-0 flex-1", hasRail && "min-[82rem]:col-span-2 min-[82rem]:grid min-[82rem]:grid-cols-subgrid")} {...pagefindAttrs}>
         <div class={cn(
-          "pt-8 pb-12",
+          "pt-4 min-[40.6875rem]:pt-8 pb-12",
           hasRail && [
             "min-[82rem]:col-span-2 min-[82rem]:grid min-[82rem]:grid-cols-subgrid min-[82rem]:content-start min-[82rem]:pb-0",
             // Everything but the rail and previous/next stacks in the text column.
@@ -143,7 +143,7 @@ if (versionStatus?.isHidden || homePart) {
           )}
           <ApiBody page={page} home={home}>
             {hasRail && (
-              <div slot="sample" data-api-place="rail" data-pagefind-ignore class="mt-8 min-[82rem]:col-start-2 min-[82rem]:row-span-12 min-[82rem]:row-start-1 min-[82rem]:-mt-8 min-[82rem]:self-start min-[82rem]:sticky min-[82rem]:top-(--nb-header-height) min-[82rem]:h-[calc(100vh-var(--nb-header-height))] min-[82rem]:w-full min-[82rem]:flex min-[82rem]:flex-col min-[82rem]:overflow-y-auto min-[82rem]:pt-8 min-[82rem]:pb-8">
+              <div slot="sample" data-api-place="rail" data-pagefind-ignore class="mt-5 min-[82rem]:col-start-2 min-[82rem]:row-span-12 min-[82rem]:row-start-1 min-[82rem]:-mt-8 min-[82rem]:self-start min-[82rem]:sticky min-[82rem]:top-(--nb-header-height) min-[82rem]:h-[calc(100vh-var(--nb-header-height))] min-[82rem]:w-full min-[82rem]:flex min-[82rem]:flex-col min-[82rem]:overflow-y-auto min-[82rem]:pt-8 min-[82rem]:pb-8">
                 <ApiCodeRail
                   responses={page.responses}
                   samples={page.samples}
@@ -177,7 +177,7 @@ if (versionStatus?.isHidden || homePart) {
       aria-label="Sidebar"
       class="order-first sticky top-(--nb-header-height) hidden h-[calc(100vh-var(--nb-header-height))] flex-col bg-background relative md:col-start-1 md:row-start-1 md:flex"
     >
-      <ApiSidebarPanel nav={nav} version={version} />
+      <ApiSidebarPanel nav={nav} version={version} showFilter={!home?.listHref || homePart} />
     </aside>
   </div>
 </div>

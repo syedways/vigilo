@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { axisTime, localTime, time } from "./time";
+import { axisTime, localTime, relativeTime, time } from "./time";
 import { inspectedRows, rememberView } from "./selection";
 import { DataTable, limitList, rowToggle, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
@@ -40,17 +40,19 @@ import {
   summarizeSamples,
 } from "./history";
 
-function chartReadout(last: HistorySample, kind: CheckInfo["kind"]) {
+function chartReadout(kind: CheckInfo["kind"], last?: HistorySample) {
   const readout = <div class="chart-readout" aria-live="polite" />;
-  readout.textContent = "Latest in range · " + formatSampleSummary(last, kind);
+  if (last) readout.textContent = "Latest in range · " + formatSampleSummary(last, kind);
   return readout;
 }
 
 type SampleStats = ReturnType<typeof summarizeSamples>;
 type ChartProps = { stats: SampleStats; kind: CheckInfo["kind"] };
 
+const emptyHistory = "No results in the loaded history.";
+
 function historyTable(check: CheckInfo, samples: readonly HistorySample[], filter: HistoryFilter) {
-  if (!samples.length) return <p>No results in the loaded history.</p>;
+  if (!samples.length) return <p>{emptyHistory}</p>;
   if (filter === "failures") samples = samples.filter((s) => s.outcome === "down");
   if (!samples.length) return <p>No failed samples in the loaded history.</p>;
   const tones = { up: "ok", down: "bad", skipped: "warn" };
@@ -76,7 +78,7 @@ function historyTable(check: CheckInfo, samples: readonly HistorySample[], filte
     }
     fields.Duration = (sample) => probeDuration(check.kind, sample);
   }
-  fields.Detail = probeDetail;
+  if (samples.some(probeDetail)) fields.Detail = probeDetail;
   const columns = Object.entries(fields);
   function row(sample: HistorySample) {
     const owner = `sample:${check.id}:${sample.id}`;
@@ -245,12 +247,8 @@ export function availabilityRows(id: string, coverage: Availability) {
       <dd>
         <strong>{uptimeLabel(uptime_percent)}</strong>
       </dd>
-      <dd>
-        {elapsed(up_ms)} up · {elapsed(down_ms)} down
-      </dd>
-      <dd>
-        {elapsed(up_ms + down_ms)} covered · {elapsed(unknown_ms)} unknown
-      </dd>
+      <dd>{elapsed(up_ms) + " up\n" + elapsed(down_ms) + " down"}</dd>
+      <dd>{elapsed(up_ms + down_ms) + " covered\n" + elapsed(unknown_ms) + " unknown"}</dd>
     </div>
   ));
 }
@@ -277,7 +275,7 @@ function AvailabilityStrip({ stats, kind, limit, control }: ChartProps & { limit
   const step = width / slots.length;
   const barW = Math.min(38, round1(step - gap));
 
-  const readout = chartReadout(stats.chronological.at(-1)!, kind);
+  const readout = chartReadout(kind, stats.chronological.at(-1));
   const sub = countLabel + windowLabel + (stats.down ? ` · ${stats.down} failed` : "");
   const box = { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: "none" };
   return (
@@ -325,9 +323,9 @@ function LatencyChart({ stats, kind }: ChartProps) {
     ? `Successful probes · median ${successes.medianMs} ms · p95 ${successes.p95Ms} ms`
     : "No successful probes";
   const latest = stats.chronological.at(-1)!;
-  const readout = chartReadout(latest, kind);
+  const readout = chartReadout(kind);
   return (
-    <ChartCard title="Probe durations" sub={latency} kpi={`${latest.duration_ms} ms`}>
+    <ChartCard title="Probe durations" sub={latency} kpi={`Latest ${latest.duration_ms} ms`}>
       <svg class="chart-svg" height={height} role="group" aria-labelledby="latency">
         <title id="latency">{`Latency for ${stats.total} samples`}</title>
         <desc>{latency}. Outlined squares show failures.</desc>
@@ -345,19 +343,22 @@ function LatencyChart({ stats, kind }: ChartProps) {
             width={`calc(${responsiveWidth})`}
             viewBox={`${pad.left} 0 ${plotWidth} ${height}`}
             preserveAspectRatio="none"
-
             stroke-linejoin="round">
             <path d={series.linePath} vector-effect="non-scaling-stroke" />
           </svg>
         )}
         {series.points.map((pt, idx) => {
+          // Keep the percentage separate from the plot insets. Chromium can
+          // cache a mixed-unit x calculation on SVG rectangles across resize.
+          const fraction = (pt.x - pad.left) / plotWidth;
           const summary = formatSampleSummary(pt.sample, kind);
           return bindPoint(
             <rect
               class="chart-point"
               rx={pt.sample.outcome === "up" ? 4 : 0}
               data-tone={pt.sample.outcome === "up" ? "ok" : "bad"}
-              x={`calc(${pad.left - 4}px + ${(pt.x - pad.left) / plotWidth} * (${responsiveWidth}))`}
+              x={fraction * 100 + "%"}
+              transform={`translate(${pad.left - 4 - fraction * (pad.left + pad.right)} 0)`}
               y={round1(pt.y - 4)}
               width={8}
               height={8}
@@ -387,6 +388,15 @@ function LatencyChart({ stats, kind }: ChartProps) {
   );
 }
 
+function disclosure(id: string, title: string, content: Child) {
+  return (
+    <details class="chart-alt">
+      <summary id={id}>{title}</summary>
+      {content}
+    </details>
+  );
+}
+
 function availabilityLegend(stats: SampleStats, bars: number) {
   return (
     <>
@@ -402,18 +412,16 @@ function availabilityLegend(stats: SampleStats, bars: number) {
       {stats.total > bars && (
         <small>{`${bars} bars group ${stats.total} results. Medium bars contain mixed outcomes.`}</small>
       )}
-      {stats.reasonCounts.length > 0 ? (
-        <details class="chart-alt">
-          <summary id="breakdown" data-focus="breakdown">
-            Failure breakdown
-          </summary>
+      {stats.reasonCounts.length > 0 &&
+        disclosure(
+          "breakdown",
+          "Failure breakdown",
           <ul>
             {stats.reasonCounts.map((item) => (
               <li>{`${item.label}: ${item.count}`}</li>
             ))}
-          </ul>
-        </details>
-      ) : null}
+          </ul>,
+        )}
     </>
   );
 }
@@ -434,9 +442,9 @@ function buildDiagnostics(source: CheckInfo, detail: CheckDetail | undefined) {
     tone = "bad";
     const head = reasonLabel(latest.reason);
     const message = detail?.latest?.detail;
-    messages.push(message && source.kind !== "reported" ? message : [head, message].filter(Boolean).join(" "));
+    messages.push(message && source.kind !== "reported" ? message : [head, message].filter(Boolean).join(" · "));
   }
-  if (source.stale) {
+  if (source.stale && !detail?.job_timing) {
     messages.push(source.kind === "reported" ? "Report or success overdue." : "No recent result.");
   }
   return { messages, tone };
@@ -476,14 +484,19 @@ function span(ms: number) {
 }
 
 function clockText(kind: "age" | "due", stamp: number, captured: number) {
-  if (kind === "due") return captured >= stamp ? " · Overdue" : "";
-  return " · " + span(captured - stamp) + (captured >= stamp ? " ago" : "");
+  if (kind === "due") {
+    if (captured < stamp) return "";
+    const late = relativeTime(stamp, captured, true);
+    return late === "now" ? "Overdue" : late + " overdue";
+  }
+  return span(captured - stamp) + (captured >= stamp ? " ago" : "");
 }
 
 function timedFact(label: string, stamp: number, captured: number, kind: "age" | "due") {
   return detailRow(
     label,
     time(stamp),
+    " ",
     <span data-policy-clock={kind} data-stamp={stamp}>
       {clockText(kind, stamp, captured)}
     </span>,
@@ -550,34 +563,33 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
     }
     return sample.result ? "Reported " + sample.result.outcome : reasonLabel(sample.reason);
   };
+  const readings = samples.length > 0 && (
+    <dl>
+      {samples.slice(0, 5).map((sample, i) => {
+        const prior = samples[i + 1];
+        const gap =
+          prior &&
+          detail.kind !== "reported" &&
+          sample.checked_at_ms - prior.checked_at_ms > 2 * detail.interval_ms + detail.timeout_ms;
+        return (
+          <div data-owner={["trend", detail.id, sample.id].join(":")}>
+            <dt>{time(sample.checked_at_ms)}</dt>
+            <dd>{signal(sample) + (gap ? " · After gap" : "")}</dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
   return (
-    <section data-policy-trend="">
+    <section data-policy-trend="" class={timing && "job panel"}>
       <div class="history-header">
         <h3>{heading}</h3>
         <a data-focus="policy-link" href={link}>
           {action}
         </a>
       </div>
-      {facts && <dl class="detail-grid">{facts}</dl>}
-      {!samples.length ? (
-        <p>No observations.</p>
-      ) : (
-        <dl class="detail-grid">
-          {samples.slice(0, 5).map((sample, i) => {
-            const prior = samples[i + 1];
-            const gap =
-              prior &&
-              detail.kind !== "reported" &&
-              sample.checked_at_ms - prior.checked_at_ms > 2 * detail.interval_ms + detail.timeout_ms;
-            return (
-              <div data-owner={["trend", detail.id, sample.id].join(":")}>
-                <dt>{time(sample.checked_at_ms)}</dt>
-                <dd>{signal(sample) + (gap ? " · After gap" : "")}</dd>
-              </div>
-            );
-          })}
-        </dl>
-      )}
+      {facts && <dl>{facts}</dl>}
+      {!readings ? <p>No observations.</p> : timing ? disclosure("outcomes", "Recent outcomes", readings) : readings}
     </section>
   );
 }
@@ -624,7 +636,7 @@ export function CheckDetailPanel({
   const extUrl = safeHttpUrl(source.link);
   const latest = source.latest;
   const latestReport = detail?.latest?.result;
-  const report = latestReport ?? samples.find((s) => s.result)?.result;
+  const collector = (latestReport ?? samples.find((s) => s.result)?.result)?.collector;
   const evidence = latestReport && reportEvidence(latestReport);
   const observation = { "data-version": [latest?.source, latest?.checked_at_ms, latestReport?.run_id].join(":") };
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
@@ -670,34 +682,39 @@ export function CheckDetailPanel({
             {outcomeText}
           </span>
           {source.name !== source.id && <code class="detail-id">{source.id}</code>}
-          <span>{report ? (report.collector ?? "Job") : kindLabel(source.kind)}</span>
-          {source.group ? <span>{source.group}</span> : null}
-          <a data-focus="incidents" href={"/incidents?check=" + encodeURIComponent(source.id)}>
-            Incident history
-          </a>
-          {extUrl ? (
-            <a data-focus="target" href={extUrl} rel="noopener noreferrer">
-              Open target
+          <span>{kindLabel(source.kind)}</span>
+          {collector && <span>{collector}</span>}
+          {source.group && <span>{source.group}</span>}
+          <span class="flow">
+            {(samples.length > 0 || page) && (
+              <a href="#check-history" data-focus="jump">
+                History
+              </a>
+            )}
+            <a data-focus="incidents" href={"/incidents?check=" + encodeURIComponent(source.id)}>
+              Incidents
             </a>
-          ) : null}
-          <a href="#check-search" data-focus="find" data-find-check="">
-            Find a check
-          </a>
+            {extUrl && (
+              <a data-focus="target" href={extUrl} rel="noopener noreferrer">
+                Open target
+              </a>
+            )}
+          </span>
         </div>
       </div>
 
-      {messages.length > 0 ? (
+      {messages.length > 0 && (
         <div class="diag-callout" data-tone={tone} {...observation}>
           {messages.map((msg) => (
             <p>{msg}</p>
           ))}
         </div>
-      ) : null}
+      )}
 
       {guest && (
         <section class="guest-details panel">
           <h3>{`Guest ${guest.name} on ${guest.source}`}</h3>
-          <dl class="detail-grid">
+          <dl>
             {detailRow(
               "Runner",
               guestLink(guest.runner),
@@ -723,14 +740,39 @@ export function CheckDetailPanel({
       )}
     </>
   );
+  const trend = detail && policyTrend(detail, samples, contact);
+  const job = detail?.job_timing;
   const facts = (
     <aside class="detail-grid panel">
+      <dl class="latest" {...observation}>
+        {latest && detailRow("Latest check", time(latest.checked_at_ms))}
+        {probe && latest && detailRow("Duration", probeDuration(source.kind, latest))}
+        {latestReport && detailRow("Run ID", <code>{latestReport.run_id}</code>)}
+        {evidence && detailRow("Evidence", evidence)}
+        {latest?.status_code != null && detailRow("HTTP status", latest.status_code)}
+        {tls &&
+          detailRow(
+            "TLS expiry",
+            time(tls.expiresAtMs),
+            " ",
+            <span class="pill" data-tone={tls.tone}>
+              {tls.summary}
+            </span>,
+          )}
+        {detail && detailRow("Source", sourceLink(detail.source))}
+      </dl>
+
+      {detail?.availability && (
+        <>
+          <h3>Elapsed availability</h3>
+          <dl data-availability="">{availabilityRows(source.id, detail.availability)}</dl>
+        </>
+      )}
+      {!job && trend}
       {detail && (
-        <details class="settings" open>
-          <summary id="settings" data-focus="settings">
-            Check settings
-          </summary>
-          <dl class="detail-grid">
+        <details class="settings">
+          <summary id="settings">Check settings</summary>
+          <dl>
             {detailRow("Interval", formatDurationMs(detail.interval_ms))}
             {probe && detailRow("Timeout", formatDurationMs(detail.timeout_ms))}
             {alert && detailRow("Alert policy", alert.name)}
@@ -771,36 +813,11 @@ export function CheckDetailPanel({
           </dl>
         </details>
       )}
-      <dl class="latest" {...observation}>
-        {latest && detailRow("Latest check", time(latest.checked_at_ms))}
-        {probe && latest && detailRow("Duration", probeDuration(source.kind, latest))}
-        {latestReport && detailRow("Run ID", <code>{latestReport.run_id}</code>)}
-        {evidence && detailRow("Evidence", evidence)}
-        {latest?.status_code != null && detailRow("HTTP status", latest.status_code)}
-        {tls &&
-          detailRow(
-            "TLS expiry",
-            time(tls.expiresAtMs),
-            " ",
-            <span class="pill" data-tone={tls.tone}>
-              {tls.summary}
-            </span>,
-          )}
-        {detail && detailRow("Source", sourceLink(detail.source))}
-      </dl>
-
-      {detail?.availability && (
-        <>
-          <h3>Elapsed availability</h3>
-          <dl data-availability="">{availabilityRows(source.id, detail.availability)}</dl>
-        </>
-      )}
-      {detail && policyTrend(detail, samples, contact)}
     </aside>
   );
   const results = (
-    <div class="results">
-      {detail && !samples.length && !page && <p class="panel">No results in the loaded history.</p>}
+    <div class="results stack">
+      {detail && !samples.length && !page && <p class="panel">{emptyHistory}</p>}
       {windowed.length > stats.total && (
         <p class="skipped">{windowed.length - stats.total} skipped. Skipped results are excluded from the pass rate.</p>
       )}
@@ -821,11 +838,12 @@ export function CheckDetailPanel({
   return (
     <section data-owner={"detail:" + source.id} class="check-detail stack" aria-labelledby="check-name">
       {summary}
-      {results}
       {facts}
+      {job && trend}
+      {results}
 
       {(samples.length > 0 || page) && (
-        <div data-focus="history" class="history-section panel" tabindex="-1">
+        <div id="check-history" class="history-section panel" tabindex="-1">
           <div class="history-header">
             <h2>History</h2>
             <ToggleGroup<HistoryFilter>

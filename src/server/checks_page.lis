@@ -8,7 +8,7 @@ import "go:time"
 import "storage"
 
 const CHECKS_CONTENT = "{{define \"content\"}}
-{{if .Checks}}
+{{if and .Checks (not .Selected)}}
   <div class='table-scroll' tabindex='0'>
     <table>
       <thead>
@@ -24,7 +24,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         {{range .Checks}}
         <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'>
           <th scope='row'>
-            <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
+            <a href='{{.Href}}'>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
           {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
           <td data-field='kind'>{{.Kind}}</td>
@@ -35,8 +35,18 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </tbody>
     </table>
   </div>
-  {{if .Selected}}
+{{else if .Selected}}
   <section data-check-settings='{{.Selected}}' data-owner='detail:{{.Selected}}'>
+  {{with .Current}}
+  <div class='detail-badges'>
+    <strong data-field='outcome' data-version='{{.Version}}'>{{.Outcome}}</strong>
+    {{if ne .Id .Name}}<code class='detail-id'>{{.Id}}</code>{{end}}
+    <span data-field='kind'>{{.Kind}}</span>
+    {{if .Group}}<span>{{.Group}}</span>{{end}}
+    <a data-focus='incidents' href='/incidents?check={{.Id}}'>Incidents</a>
+    {{if .Link}}<a data-focus='target' href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
+  </div>
+  {{end}}
   {{if .Guest.Runner}}
   {{with .Guest}}
   <h2>Guest {{.Name}} on {{.Source}}</h2>
@@ -48,10 +58,12 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   </dl>
   {{end}}
   {{end}}
-  <h2>Settings for {{.SelectedName}}</h2>
-  <dl class='detail-grid'>
-    {{range .Settings}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
-  </dl>
+  <details class='settings'>
+    <summary id='settings'>Settings for {{.SelectedName}}</summary>
+    <dl class='detail-grid'>
+      {{range .Settings}}<div data-field='{{.Label}}'><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+    </dl>
+  </details>
   {{if .Availability}}
   <h2>Elapsed availability</h2>
   <dl data-availability>
@@ -59,8 +71,8 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     <div data-owner='availability:{{$.Selected}}:{{.Days}}'>
       <dt>{{.Window}}</dt>
       <dd><strong>{{.Uptime}}</strong></dd>
-      <dd>{{.Up}} up · {{.Down}} down</dd>
-      <dd>{{.Covered}} covered · {{.Unknown}} unknown</dd>
+      <dd>{{.Up}} up\n{{.Down}} down</dd>
+      <dd>{{.Covered}} covered\n{{.Unknown}} unknown</dd>
     </div>
     {{end}}
   </dl>
@@ -79,6 +91,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </dl>
     {{end}}
     {{if .Readings}}
+    {{if $.JobReports}}<details class='chart-alt'><summary id='outcomes'>Recent outcomes</summary>{{end}}
     <dl class='detail-grid'>
       {{range .Readings}}
       <div data-owner='trend:{{$.Selected}}:{{.Id}}'>
@@ -86,6 +99,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </div>
       {{end}}
     </dl>
+    {{if $.JobReports}}</details>{{end}}
     {{else}}<p>No observations.</p>{{end}}
   </section>
   {{end}}{{end}}
@@ -101,7 +115,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <th scope='col'>HTTP status</th>
             <th scope='col'>TLS expiry</th>
             <th scope='col'>Duration</th>
-            <th scope='col'>Detail</th>
+            {{if .HasDetail}}<th scope='col'>Detail</th>{{end}}
           </tr>
         </thead>
         <tbody>
@@ -113,7 +127,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
             <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
             <td>{{template \"stamp\" .TlsExpiresAt}}</td>
             <td data-field='duration'>{{.Duration}}</td>
-            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            {{if $.HasDetail}}<td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>{{end}}
           </tr>
           {{end}}
         </tbody>
@@ -121,7 +135,6 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </div>
   {{end}}
   </section>
-  {{end}}
 {{else}}
   <p>No checks configured.</p>
 {{end}}
@@ -133,10 +146,14 @@ pub struct ChecksPage {
   pub has_groups: bool,
   pub selected: string,
   pub selected_name: string,
+  pub current: CheckSummary,
+  pub back_href: string,
   pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
   pub availability: Slice<AvailabilityRow>,
   pub trend: PolicyTrend,
+  pub job_reports: bool,
+  pub has_detail: bool,
   pub samples: Slice<CheckReading>,
 }
 
@@ -297,12 +314,12 @@ fn serve_checks(
   params: url.Values,
 ) {
   let name = params.Get("check")
-  let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
-    render_page(page, response, ChecksPage { title: "Checks", .. })
+  if name != "" && !history.map_or(false, |h| h.checks.get(name).is_some()) {
+    http.NotFound(response, request)
     return
   }
-  if name != "" && history.checks.get(name).is_none() {
-    http.NotFound(response, request)
+  let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
+    render_page(page, response, ChecksPage { title: "Checks", .. })
     return
   }
   let Ok(data) = check_snapshot(history, request.Context(), name, time.Now) else {
@@ -337,12 +354,14 @@ fn probe_detail(
 
 fn check_href(id: string, params: url.Values) -> string {
   let mut query = url.Values(Map.new())
-  query.Set("check", id)
+  if id != "" { query.Set("check", id) }
   for key in ["by", "group", "history", "q", "sort", "status"] {
+    if id == "" && key == "history" { continue }
     let value = params.Get(key)
     if value != "" { query.Set(key, value) }
   }
-  f"/checks?{query.Encode()}"
+  let encoded = query.Encode()
+  if encoded == "" { "/checks" } else { f"/checks?{encoded}" }
 }
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
@@ -394,12 +413,17 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       .unwrap_or_else(|| probe_duration(snapshot.settings.kind, sample.Sample)),
     detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
+  let current = checks
+    .find(|check| check.id == snapshot.selected)
+    .unwrap_or(CheckSummary { .. })
   ChecksPage {
     title: "Checks",
     checks,
     has_groups: checks.any(|check| check.group != ""),
     selected: snapshot.selected,
-    selected_name: label(snapshot.settings.name, snapshot.selected),
+    selected_name: current.name,
+    current,
+    back_href: check_href("", params),
     guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {
       name: guest.name,
       source: guest.source,
@@ -416,6 +440,8 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       |summary| summary.windows.map(availability_row),
     ),
     trend: policy_trend(snapshot),
+    job_reports: snapshot.settings.job_timing.is_some(),
+    has_detail: readings.any(|sample| sample.detail != ""),
     samples: readings,
   }
 }

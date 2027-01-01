@@ -4,6 +4,16 @@ import { type Child, h } from "./dom";
 import { currentSearch } from "./live";
 export { rowToggle } from "./disclosure";
 
+export function setText(node: Element, text: string) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+export function setCount(node: HTMLElement, n: number, tone?: string) {
+  setText(node, String(n));
+  if (n && tone) node.dataset.tone = tone;
+  else delete node.dataset.tone;
+}
+
 export function viewParams(doc: Document) {
   return new URLSearchParams(currentSearch(doc));
 }
@@ -36,10 +46,15 @@ export function clearFilters(doc: Document, search: string, keys: string[], rest
   );
 }
 
+export function sourceName(source: string) {
+  return source === "server" ? "Vigilo server" : source;
+}
+
 // A check's source stays selectable when its latest observation changes.
 // Incidents restore focus by ID instead of the check's data-focus key.
 export function sourceLink(source: string, id?: string) {
-  if (source === "server") return id ? "Vigilo server" : <span data-version="">Vigilo server</span>;
+  const label = sourceName(source);
+  if (source === "server") return id ? label : <span data-version="">{label}</span>;
   const focus = id ? { id } : { "data-focus": "source", "data-version": "" };
   return (
     <a {...focus} href={"/sources?q=" + encodeURIComponent(source)}>
@@ -148,6 +163,14 @@ export function ToggleGroup<T extends string>(props: {
   );
 }
 
+export function tableHead(columns: string[]) {
+  return columns.map((title) => (
+    <th scope="col" data-label={title}>
+      {title}
+    </th>
+  ));
+}
+
 export function DataTable({
   columns,
   children,
@@ -162,13 +185,7 @@ export function DataTable({
   return (
     <table class={records ? "records" : undefined} aria-labelledby={labelledBy}>
       <thead>
-        <tr>
-          {columns.map((title) => (
-            <th scope="col" data-label={title}>
-              {title}
-            </th>
-          ))}
-        </tr>
+        <tr>{tableHead(columns)}</tr>
       </thead>
       <tbody>{children}</tbody>
     </table>

@@ -1,10 +1,12 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rowToggle } from "./controls";
+import { rowToggle, sourceName } from "./controls";
 import { rememberView } from "./selection";
-import { localizeTimes, relative, time } from "./time";
+import { localizeTimes, time } from "./time";
+import { age, relativeLabel } from "./tables";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
+import { healthyGroups } from "./groups";
 import { readSummary } from "./check-api";
 import { bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
 import { type Child, h } from "./dom";
@@ -60,7 +62,7 @@ function monitorFields(status: Readiness) {
     if (!actions) return unavailable();
     const { last_attempt_outcome: outcome, last_attempt_at_ms: at } = actions;
     if (outcome === null || at === null) return "None";
-    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", relative(at)];
+    return [pill(attemptOutcomeLabel(outcome), attemptOutcomeTone(outcome)), " ", age(at)];
   }
   const probes = overdue_probes.length
     ? [
@@ -82,15 +84,11 @@ function monitorFields(status: Readiness) {
   const fields = (
     <dl>
       {row("Storage", "storage", pill(storageLabel(storage), storageTone(storage)))}
-      {row("Last sample", "sampled", status.sampled_at_ms === null ? "—" : relative(status.sampled_at_ms))}
+      {row("Last sample", "sampled", age(status.sampled_at_ms))}
       {row("Active probes", "active-probes", String(status.active_probes))}
       {row("Overdue probes", "overdue-probes", probes)}
       {row("Report evaluation", "evaluation", evaluation)}
-      {row(
-        "Last evaluation",
-        "last-evaluation",
-        last_evaluation_at_ms === null ? "—" : relative(last_evaluation_at_ms),
-      )}
+      {row("Last evaluation", "last-evaluation", age(last_evaluation_at_ms))}
       {row(
         "Overdue reports",
         "overdue-reports",
@@ -105,7 +103,7 @@ function monitorFields(status: Readiness) {
         actions ? pill(pendingActionsLabel(actions), pending > 0 ? "warn" : undefined) : unavailable(),
       )}
       {row("Last delivery attempt", "last-attempt", lastAttempt())}
-      {row("Captured", "captured", relative(status.captured_at_ms))}
+      {row("Captured", "captured", age(status.captured_at_ms))}
     </dl>
   );
   if (!actions || (pending === 0 && actions.last_attempt_outcome === null)) return [fields];
@@ -127,7 +125,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
   let known = createBindings();
   let uptimeClock: UptimeClock | undefined;
-  const groups = inventory(doc, state);
+  const groups = inventory(doc, state, { healthy: healthyGroups() });
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
   let monitorToggled = false;
@@ -164,7 +162,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
-  const gaps = <strong />;
+  const gaps = <strong data-tone="warn" />;
   const resources = (
     <a href="/resources" hidden>
       <span>Resource gaps</span>
@@ -176,7 +174,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const missing = summary ? summary.total - summary.current : 0;
     if (!missing && doc.activeElement === resources) focusInventory();
     resources.toggleAttribute("hidden", !missing);
-    if (missing && summary) gaps.textContent = `${missing} of ${summary.total}`;
+    if (missing && summary) gaps.textContent = `${missing} / ${summary.total}`;
   }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
@@ -285,7 +283,11 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     );
     const issueText =
       reasons.length > 1
-        ? attention + (attention === 1 ? " needs" : " need") + " attention (" + reasons.join(", ") + ")"
+        ? attention +
+          (attention === 1 ? " needs" : " need") +
+          " attention (" +
+          reasons.join(", ").replaceAll(/(\d) /g, "$1\u00a0") +
+          ")"
         : reasons.join("");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
@@ -320,17 +322,16 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             <span>{reasonLabel(item.reason)}</span>
             {item.status_code && " HTTP " + item.status_code}
           </strong>
-          <div class="card-label">
-            <div>Opened {relative(item.opened_at_ms)}</div>
-          </div>
+          <span class="card-label">Opened {age(item.opened_at_ms)}</span>
           {item.consecutive_successes > 0 && (
             <small>
               Still open · {item.consecutive_successes} consecutive{" "}
               {item.consecutive_successes === 1 ? "success" : "successes"}
             </small>
           )}
-          <small>
-            Check {item.check_id} · Source {item.source}
+          <small class="incident-extra">
+            <span>Check {item.check_id}</span>
+            <span>Source {sourceName(item.source)}</span>
           </small>
           <button {...rowToggle(String(item.id), incidentTitle(item))} />
         </article>
@@ -359,6 +360,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   };
 
   return startLive(doc, fetchFn, {
+    relativeLabel,
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },

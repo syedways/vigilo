@@ -9,6 +9,7 @@ import {
   type NavListRow,
 } from "@cloudflare/nimbus-docs/client";
 import { methodLabel, methodVariant } from "./method";
+import { clearOnEscape } from "@/components/ui/search/clear-on-escape";
 
 const MAX_RESULTS = 100;
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -74,6 +75,7 @@ mount("[data-nb-nav-list]", (filter) => {
     try {
       rows = await loadNavList(url);
     } catch {
+      if (input.value.trim() !== query) return;
       reset();
       return say("Filter unavailable");
     }
@@ -81,22 +83,16 @@ mount("[data-nb-nav-list]", (filter) => {
     if (input.value.trim() === query) show(matchNavList(rows, query));
   };
 
-  const load = () =>
-    void loadNavList(url).catch(() => say("Filter unavailable"));
-  const onKeydown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return;
-    input.value = "";
-    reset();
-    input.blur();
-  };
+  // Only an active query should announce a failure. Typing retries a failed preload.
+  const load = () => void loadNavList(url).catch(() => {});
 
   input.addEventListener("focus", load);
   input.addEventListener("input", update);
-  input.addEventListener("keydown", onKeydown);
+  input.addEventListener("keydown", clearOnEscape);
   return () => {
     input.removeEventListener("focus", load);
     input.removeEventListener("input", update);
-    input.removeEventListener("keydown", onKeydown);
+    input.removeEventListener("keydown", clearOnEscape);
     reset();
   };
 });

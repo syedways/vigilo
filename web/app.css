@@ -7,7 +7,7 @@
 @source "./{live,controls}.tsx";
 @source "../src/server/ui.lis";
 /* These JS identifiers and events would generate every CSS filter property. */
-@source not inline("filter blur hidden visible");
+@source not inline("filter blur hidden visible sr-only");
 
 @font-face {
   font-family: Inter;
@@ -83,7 +83,7 @@
     @apply text-brand no-underline;
   }
   :is(a, summary):hover,
-  :is(p, dd, .detail-badges, [data-check-ext], .crumb) a,
+  :is(p, dd, .detail-badges, [data-check-ext], .crumb, .list-return) a,
   [aria-current="true"] {
     text-decoration: underline;
     text-underline-offset: 0.2em;
@@ -130,7 +130,7 @@
   :is(summary, button, select) {
     cursor: pointer;
   }
-  :is(input, select, button) {
+  :where(input, select, button, form.toolbar a) {
     @apply min-h-9.5 max-w-full min-w-0 rounded-lg bg-panel px-3 py-[.45rem];
     font: inherit;
     letter-spacing: inherit;
@@ -140,7 +140,7 @@
   input::placeholder {
     @apply text-soft opacity-100;
   }
-  :is(button:not([type="submit"]), select):hover {
+  :where(button:not([type="submit"]), select, form.toolbar a):hover {
     @apply border-brand text-brand;
   }
   button[type="submit"] {

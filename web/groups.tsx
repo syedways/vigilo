@@ -1,9 +1,9 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { arrange, DataTable, limitList, rowToggle } from "./controls";
+import { arrange, setText, DataTable, tableHead, limitList, rowToggle } from "./controls";
+import { localTime } from "./time";
 import { inspectedRows, rememberSelection } from "./selection";
-import { checkIcons } from "./icons";
 import { RESULT_WINDOWS } from "./history";
 import type { recentResults, Trend } from "./trends";
 import { Fragment, h } from "./dom";
@@ -46,7 +46,7 @@ function History({ trend }: { trend: Trend | null | undefined }) {
             preserveAspectRatio="none">
             <title>{label}</title>
             {trend.up && <path d={trend.up} />}
-            {trend.down && <path class="stroke-fail" d={trend.down} />}
+            {trend.down && <path stroke="var(--color-fail)" d={trend.down} />}
           </svg>
         ) : (
           label
@@ -63,7 +63,6 @@ function History({ trend }: { trend: Trend | null | undefined }) {
 }
 
 function resultSummary(visible: number, total: number) {
-  if (!total) return "No checks configured.";
   if (!visible) return "No checks match the active filter.";
   if (visible < total) return `${visible} of ${total} checks`;
   return total === 1 ? "1 check" : `${total} checks`;
@@ -71,11 +70,65 @@ function resultSummary(visible: number, total: number) {
 
 const headingId = (id: string) => "checks-" + encodeURIComponent(id);
 
+type GroupTable = (checks: CheckInfo[], key: string, create: () => JSX.Element) => JSX.Element;
+
+// Only Overview folds the healthy rows. Keep each disclosure and its table across polls.
+export function healthyGroups() {
+  const healthy = <section class="group" data-group="up" />;
+  const closed = () => !!healthy.querySelector("details:not([open])");
+  const toggle = (
+    <button
+      type="button"
+      data-focus="all-groups"
+      aria-describedby="healthy-heading"
+      onClick={() => {
+        const open = closed();
+        for (const group of healthy.querySelectorAll("details")) group.open = open;
+        updateToggle();
+      }}
+    />
+  );
+  const header = (
+    <div class="history-header">
+      <h2 id="healthy-heading">Healthy checks by group</h2>
+      {toggle}
+    </div>
+  );
+  function updateToggle() {
+    setText(toggle, closed() ? "Expand all" : "Collapse all");
+  }
+  healthy.addEventListener("toggle", updateToggle, true);
+  return (items: CheckInfo[], table: GroupTable) => {
+    const groups = configuredGroups(items).map((g) =>
+      table(g.checks, g.key, () => (
+        <details data-config-group={g.key}>
+          <summary data-focus={g.key}>
+            <span id={headingId(g.key)} data-owner={g.key}>
+              {g.label}
+            </span>{" "}
+            <span class="group-health" />
+          </summary>
+        </details>
+      )),
+    );
+    arrange(healthy, [header, ...groups]);
+    toggle.toggleAttribute("hidden", groups.length < 2);
+    updateToggle();
+    return healthy;
+  };
+}
+
+export interface GroupActions {
+  select?: (id: string, href: string) => void;
+  healthy?: ReturnType<typeof healthyGroups>;
+}
+
 export function groupRenderer(
   state: Inventory,
   recent: ReturnType<typeof recentResults>,
+  clear: JSX.Element,
   href: (id: string) => string,
-  select?: (id: string, href: string) => void,
+  { select, healthy }: GroupActions,
 ) {
   const expanded = new Set<string>();
   let layout = "";
@@ -83,28 +136,28 @@ export function groupRenderer(
   let rows = new Map<string, Row>();
   let tables = new Map<string, Table>();
   const count = <span role="status" />;
-  const note = <small>Pass rates exclude skipped results.</small>;
+  const note = <small />;
+  const windowSelect = (
+    <select
+      aria-label="Inventory result window"
+      onChange={(event: Event & { currentTarget: HTMLSelectElement }) =>
+        recent.choose(Number(event.currentTarget.value))
+      }>
+      <option value="0">Latest results</option>
+      {RESULT_WINDOWS.map((n) => (
+        <option value={n}>Last {n} results</option>
+      ))}
+    </select>
+  );
   const tools = (
     <div class="result-tools">
       {count}
+      {clear}
       {note}
-      <select
-        aria-label="Inventory result window"
-        onChange={(event: Event & { currentTarget: HTMLSelectElement }) =>
-          recent.choose(Number(event.currentTarget.value))
-        }>
-        <option value="0">Latest results</option>
-        {RESULT_WINDOWS.map((n) => (
-          <option value={n}>Last {n} results</option>
-        ))}
-      </select>
     </div>
   );
   const empty = (
     <section class="panel empty">
-      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-        <path d={checkIcons.forest} />
-      </svg>
       <h2 role="status">No checks configured.</h2>
       <p>
         Add a check to the server configuration to start monitoring.{" "}
@@ -117,26 +170,22 @@ export function groupRenderer(
 
   function createRow(check: CheckInfo) {
     const { id } = check;
-    const name = <span />;
-    const icon = <path />;
     const link = (
       <a
         onClick={(e) => {
           if (!select || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
           select(id, e.currentTarget.getAttribute("href")!);
-        }}>
-        {name}
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
-          {icon}
-        </svg>
-      </a>
+        }}></a>
     );
     const toggle = <button {...rowToggle(id, check.name)} />;
+    const sampled = <small class="check-extra" data-field="sample" />;
+    const facts = <span>{sampled}</span>;
     const identity = (
       <th scope="row" data-label="Check">
         {link}
         {toggle}
+        {facts}
       </th>
     );
     const kind = <td data-field="kind" data-label="Type" />;
@@ -149,9 +198,9 @@ export function groupRenderer(
     return {
       element,
       link,
-      name,
-      icon,
       identity,
+      facts,
+      sampled,
       toggle,
       kind,
       check,
@@ -162,10 +211,6 @@ export function groupRenderer(
       external: null as string | null,
       http: false,
     };
-  }
-
-  function setText(element: Element, text: string) {
-    if (element.textContent !== text) element.textContent = text;
   }
 
   // Trend requests finish independently. Keep the row, link and any open disclosure in place.
@@ -188,6 +233,10 @@ export function groupRenderer(
     const code = latest?.status_code;
     const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     if (row.reading !== reading) {
+      setText(type, kindLabel(kind) + (recent.limit && code ? " " + code : ""));
+      if (recent.limit && code) type.dataset.version = observation["data-version"];
+      else delete type.dataset.version;
+      setText(row.sampled, latest ? "Latest check · " + localTime(latest.checked_at_ms) : "No results yet");
       while (type.nextElementSibling) type.nextElementSibling.remove();
       element.append(
         <>
@@ -195,16 +244,11 @@ export function groupRenderer(
             <span class="pill" data-tone={checkOutcomeTone(check)}>
               {checkOutcomeLabel(check, state.server?.in_startup_grace)}
             </span>
-            {recent.limit > 0 && (
-              <small class="check-reason">
-                {code ? `HTTP ${code}` : reason}
-                {code && reason && <span> · {reason}</span>}
-              </small>
-            )}
+            {recent.limit > 0 && reason && <small class="check-reason">{reason}</small>}
           </td>
           {!recent.limit && (
             <>
-              <td {...observation} data-field="reason" data-label="Reason">
+              <td {...observation} data-field="reason" data-label="Reason" data-blank={!reason}>
                 {reason || "—"}
               </td>
               {http && (
@@ -212,6 +256,7 @@ export function groupRenderer(
                   {...observation}
                   data-field="status"
                   data-label="HTTP status"
+                  data-blank={code == null}
                   data-tone={latest?.outcome === "down" && code ? "bad" : undefined}>
                   {code ?? "—"}
                 </td>
@@ -281,6 +326,15 @@ export function groupRenderer(
       return [key, `${healthy} of ${checks.length} healthy`] as const;
     });
 
+    const total = state.checks.length;
+    const active = query || group !== "all" || status !== "all";
+    tools.toggleAttribute("hidden", !active && (!total || !recent.limit));
+    count.toggleAttribute("hidden", !total);
+    const scope = groups.find((g) => g.key === group)?.label;
+    setText(count, resultSummary(visible.length, total) + (scope ? " · " + scope : ""));
+    setText(note, recent.limit ? "Last " + recent.limit + " results · Pass rates exclude skipped results." : "");
+    note.toggleAttribute("hidden", !recent.limit || !total);
+
     // polls usually only change observations. keep the tables, native disclosures
     // and pagination in place unless their membership, order or counts change.
     const nextLayout = JSON.stringify([
@@ -294,34 +348,26 @@ export function groupRenderer(
     const nextRows = new Map<string, Row>();
     for (const check of visible) {
       const target = href(check.id);
-      const selected = state.selection?.id === check.id;
       const row = rows.get(check.id) ?? createRow(check);
-      const { element, link, identity, toggle } = row;
+      const { link, facts, toggle } = row;
       const title = label(check);
       if (row.label !== title || row.check.name !== check.name) {
-        setText(row.name, check.name);
+        setText(link, check.name);
         toggle.setAttribute("aria-label", "Details for " + title);
-        identity.querySelector("code")?.remove();
-        identity.classList.toggle("identity", title !== check.name);
-        if (title === check.name) link.removeAttribute("aria-label");
-        else {
-          link.setAttribute("aria-label", title);
-          link.after(<code class="check-id">{check.id}</code>);
-        }
+        facts.querySelector("code")?.remove();
+        const duplicate = title !== check.name;
+        if (duplicate) link.setAttribute("aria-label", title);
+        else link.removeAttribute("aria-label");
+        if (duplicate || check.name !== check.id)
+          facts.prepend(<code class={duplicate ? "check-id" : "check-id check-extra"}>{check.id}</code>);
         row.label = title;
       }
-      if (element.dataset.kind !== check.kind) {
-        element.dataset.kind = check.kind;
-        row.icon.setAttribute("d", checkIcons[check.kind]);
-        setText(row.kind, kindLabel(check.kind));
-      }
       if (row.external !== check.link) {
-        identity.querySelector("[data-check-ext]")?.remove();
+        facts.querySelector("[data-check-ext]")?.remove();
         const ext = safeHttpUrl(check.link);
         if (ext)
-          identity.append(
+          facts.append(
             <span data-check-ext="">
-              {" "}
               <a data-field="target" href={ext} rel="noopener noreferrer">
                 Open target
               </a>
@@ -332,10 +378,6 @@ export function groupRenderer(
       row.check = check;
       if (layout === nextLayout) draw(row);
       if (link.getAttribute("href") !== target) link.setAttribute("href", target);
-      if (link.hasAttribute("aria-current") !== selected) {
-        if (selected) link.setAttribute("aria-current", "true");
-        else link.removeAttribute("aria-current");
-      }
       nextRows.set(check.id, row);
     }
     rows = nextRows;
@@ -349,9 +391,12 @@ export function groupRenderer(
       if (filters.focused && items.findIndex((check) => check.id === filters.focused) >= 10) expanded.add(id);
       const reports = items.filter((check) => check.kind === "reported").length;
       const http = !recent.limit && items.some((check) => check.kind === "http" || check.latest?.status_code != null);
-      const columns = recent.limit
-        ? ["Check", "Type", "Status", "Recent results", "Pass rate"]
-        : ["Check", ...(showGroup ? ["Group"] : []), "Type", "Status", "Reason", ...(http ? ["HTTP status"] : [])];
+      const columns = ["Check", ...(showGroup ? ["Group"] : []), "Type", "Status"];
+      if (recent.limit) columns.push("Recent results", "Pass rate");
+      else {
+        columns.push("Reason");
+        if (http) columns.push("HTTP status");
+      }
       columns.push(reports === items.length ? "Source" : reports ? "Duration / Source" : "Duration");
       const key = mode + ":" + id;
       let current = tables.get(key);
@@ -366,16 +411,8 @@ export function groupRenderer(
         current = { section, body: scroll.querySelector("tbody")!, refresh: undefined };
       }
       const { section, body } = current;
-      section.classList.toggle("with-history", !!recent.limit);
       const head = section.querySelector("thead tr")!;
-      if (columns.join("") !== head.textContent)
-        head.replaceChildren(
-          ...columns.map((column) => (
-            <th scope="col" data-label={column}>
-              {column}
-            </th>
-          )),
-        );
+      if (columns.join("") !== head.textContent) head.replaceChildren(...tableHead(columns));
       const summary = section.querySelector(".group-health");
       if (summary) setText(summary, health.get(id)!);
       arrange(
@@ -383,13 +420,11 @@ export function groupRenderer(
         items.map((check, index) => {
           const item = rows.get(check.id)!;
           const { element: row, identity } = item;
-          const group = showGroup ? (recent.limit ? check.group || "" : check.group || "—") : "";
-          const key = group && (recent.limit ? "inline:" : "column:") + group;
-          if (item.group !== key) {
-            row.querySelector(".check-group, td[data-label=Group]")?.remove();
-            if (group && recent.limit) identity.append(<small class="check-group">{group}</small>);
-            else if (group) identity.after(<td data-label="Group">{group}</td>);
-            item.group = key;
+          const group = showGroup ? check.group || "—" : "";
+          if (item.group !== group) {
+            row.querySelector("td[data-label=Group]")?.remove();
+            if (group) identity.after(<td data-label="Group">{group}</td>);
+            item.group = group;
           }
           item.http = http;
           draw(item);
@@ -405,9 +440,8 @@ export function groupRenderer(
       return section;
     }
 
-    setText(count, resultSummary(visible.length, state.checks.length));
-    note.toggleAttribute("hidden", !recent.limit);
-    const content: Element[] = [state.checks.length ? tools : empty];
+    const content: Element[] = [tools];
+    if (!total) content.push(empty);
     if (mode === "group") {
       for (const g of configuredGroups(visible)) {
         content.push(
@@ -427,23 +461,8 @@ export function groupRenderer(
       for (const key of STATUS_GROUP_ORDER) {
         const items = visible.filter((c) => checkGroup(c) === key);
         if (!items.length) continue;
-        if (!select && key === "up") {
-          const healthy = host.querySelector('[data-group="up"]') ?? <section class="group" data-group="up" />;
-          healthy.classList.toggle("with-history", !!recent.limit);
-          const groups = configuredGroups(items).map((g) =>
-            table(g.checks, g.key, () => (
-              <details data-config-group={g.key}>
-                <summary data-focus={g.key}>
-                  <span id={headingId(g.key)} data-owner={g.key}>
-                    {g.label}
-                  </span>{" "}
-                  <span class="group-health" />
-                </summary>
-              </details>
-            )),
-          );
-          arrange(healthy, [healthy.firstElementChild ?? <h2>Healthy checks by group</h2>, ...groups]);
-          content.push(healthy);
+        if (healthy && key === "up") {
+          content.push(healthy(items, table));
         } else {
           content.push(
             table(
@@ -463,5 +482,5 @@ export function groupRenderer(
     arrange(host, content);
     tables = nextTables;
   }
-  return { renderGroups, updateTrends };
+  return { renderGroups, updateTrends, windowSelect };
 }
