@@ -75,16 +75,8 @@
   }
 }
 /* Keep server-rendered tables readable until the live controls are available. */
-@container (width >= 42rem) {
-  .snapshot td {
-    min-width: 6rem;
-  }
-  .snapshot :is(time, thead th) {
-    white-space: nowrap;
-  }
-  .snapshot [data-field="detail"] {
-    min-width: 10rem;
-  }
+.snapshot time {
+  overflow-wrap: normal;
 }
 :where(table:not(.records)) {
   :is(td, th) {

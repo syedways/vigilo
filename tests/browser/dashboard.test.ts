@@ -14,7 +14,7 @@ const inViewport = (element: Element) => {
 
 const it = test.extend<{
   browser: Browser;
-  dashboard: { page: Page; recover: () => Promise<void> };
+  dashboard: { page: Page; db: ReturnType<typeof openServerDatabase>; recover: () => Promise<void> };
   resources: { page: Page; reportZero: () => Promise<void> };
 }>({
   browser: [async ({}, use) => {
@@ -56,7 +56,7 @@ const it = test.extend<{
           iif(i = 11, 'down', 'up'), iif(i = 11, 'unexpected_response', NULL), iif(i = 11, 503, 200),
           iif(i = 11, 'upstream HTTP status 503', NULL)
         FROM seq ORDER BY i DESC`, [now]);
-      await withPage(browser, address, page => use({ page, recover }));
+      await withPage(browser, address, page => use({ page, db, recover }));
     }, { timeout });
   },
   resources: async ({ browser }, use) => {
@@ -273,7 +273,15 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
   }, timeout);
 
-  it("keeps filtered checks and evidence readable on a phone without JavaScript", async ({ browser, dashboard: { page } }) => {
+  it("keeps server results and expanded attempts readable on phones and tablets", async ({ browser, dashboard: { page, db } }) => {
+    db.run("UPDATE check_results SET tls_expires_at_ms = checked_at_ms + 86400000 WHERE check_name = 'api'");
+    db.run(`INSERT INTO notifications
+      (event_id, incident_id, check_name, destination, destination_kind, destination_fingerprint, event_kind, status,
+       source, incident_state, opened_at_ms, consecutive_failures, consecutive_successes, attempt_count, max_attempts, created_at_ms, next_attempt_at_ms)
+      SELECT 'test', id, check_name, 'pager', 'ntfy', 'fp', 'open', 'pending',
+        'storage', 'firing', opened_at_ms, 1, 0, 1, 3, opened_at_ms, opened_at_ms + 300000 FROM incidents WHERE check_name = 'media-volume'`);
+    db.run(`INSERT INTO notification_attempts (notification_id, attempt_number, attempted_at_ms, duration_ms, outcome, status_code)
+      SELECT id, 1, created_at_ms, 25, 'retryable_error', 503 FROM notifications`);
     await page.goto("/checks");
     await using snapshot = await browser.newPage({
       baseURL: page.url(), javaScriptEnabled: false, viewport: { width: 320, height: 812 },
@@ -290,12 +298,20 @@ describe("Embedded dashboard in Chromium", () => {
     for (const route of ["/checks", "/checks/api", incident!, "/reporting/agents", "/reporting/sources"]) {
       await snapshot.goto(route);
       await snapshot.evaluate(() => document.fonts.ready.then(() => undefined));
-      const widths = await snapshot.locator("main .table-scroll:visible").evaluateAll(tables =>
-        tables.map(table => table.scrollWidth - table.clientWidth),
-      );
-      expect(widths.length, route).toBeGreaterThan(0);
-      expect(Math.max(...widths), route).toBeLessThanOrEqual(1);
-      expect(await snapshot.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(320);
+      if (route === incident) {
+        expect(await snapshot.getByText("Next attempt", { exact: false }).isVisible()).toBe(true);
+        await snapshot.locator('[id^="attempts-"]').press("Enter");
+        expect(await snapshot.getByRole("cell", { name: "503", exact: false }).isVisible()).toBe(true);
+      }
+      for (const width of [320, 768]) {
+        await snapshot.setViewportSize({ width, height: 812 });
+        const widths = await snapshot.locator("main .table-scroll:visible").evaluateAll(tables =>
+          tables.map(table => table.scrollWidth - table.clientWidth),
+        );
+        expect(widths.length, route).toBeGreaterThan(0);
+        expect(Math.max(...widths), route).toBeLessThanOrEqual(1);
+        expect(await snapshot.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(width);
+      }
     }
   }, timeout);
 

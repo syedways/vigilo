@@ -314,9 +314,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert !list.contains("data-owner='detail:")
   assert !list.contains("data-owner='notification:")
   let row = |page: string, owner: string| {
-    let (_, start, found) = strings.Cut(page, f"<tr data-owner='{owner}'")
+    let tag = if strings.HasPrefix(owner, "notification:") {
+      "article"
+    } else {
+      "tr"
+    }
+    let (_, start, found) = strings.Cut(page, f"<{tag} data-owner='{owner}'")
     assert found
-    let (cells, _, closed) = strings.Cut(start, "</tr>")
+    let (cells, _, closed) = strings.Cut(start, f"</{tag}>")
     assert closed
     cells
   }
@@ -343,14 +348,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert notification.contains(
     f"data-notification='4:api:notification-{notification_id}:ntfy_alerts:ntfy:open:1000:5'",
   )
-  assert notification.contains("<th scope='row'>ntfy_alerts</th>")
+  assert notification.contains("<strong>ntfy_alerts</strong>")
   assert notification.contains(
     "<span class='pill' data-tone='warn'>Pending</span>",
   )
   assert body.contains("<span class='pill' data-tone='bad'>Failed</span>")
   assert body.contains("<details>")
   assert body.contains(
-    f"<summary id='attempts-{notification_id}'>2/5<span class='sr-only'> attempts for ntfy_alerts on open, notification #{notification_id}</span></summary>",
+    f"<summary id='attempts-{notification_id}'>Attempts 2/5<span class='sr-only'> for ntfy_alerts on open, notification #{notification_id}</span></summary>",
   )
   let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
@@ -470,7 +475,7 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
   assert pinned.contains(
     "<h2 data-parent='4:api:server:1000'>#4 Public API Open</h2>",
   )
-  assert pinned.contains(">2/5<span class='sr-only'> attempts")
+  assert pinned.contains(">Attempts 2/5<span class='sr-only'> for")
   assert pinned.contains("<td>#2</td>")
   assert !pinned.contains("<td>#3</td>")
   assert !pinned.contains("Open → Recovered")
@@ -484,7 +489,7 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
     "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
   )
   assert recovered.contains("Open → Recovered")
-  assert recovered.contains(">3/5<span class='sr-only'> attempts")
+  assert recovered.contains(">Attempts 3/5<span class='sr-only'> for")
   assert recovered.contains("<td>#3</td>")
   Ok(())
 }

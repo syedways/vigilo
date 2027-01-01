@@ -455,7 +455,9 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   // A detail query describes the return destination, not the selected check.
   let list = snapshot.selected == ""
   let search = if list { params.Get("q") } else { "" }
-  let needle = strings.ToLower(strings.TrimSpace(search))
+  // Match the live inventory even when a query ends in a Greek final sigma.
+  let fold = |text: string| strings.ReplaceAll(strings.ToLower(text), "ς", "σ")
+  let needle = fold(strings.TrimSpace(search))
   let status = match (list, params.Get("status")) {
     (true, "attention") => "Attention",
     (true, "up") => "Healthy",
@@ -483,16 +485,18 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
         return false
       }
       let name = check.group.unwrap_or("")
-      needle == "" ||
-      strings.ToLower(f"{check.id}\n{check.name}\n{name}").contains(needle)
+      needle == "" || fold(f"{check.id}\n{check.name}\n{name}").contains(needle)
     })
   } else {
     snapshot.checks
   }
-  let group_label = if group == "__ungrouped__" {
-    "Ungrouped"
-  } else {
-    strings.TrimPrefix(group, "group:")
+  let group_label = match group {
+    "" => "",
+    "__ungrouped__" => "Ungrouped",
+    _ => {
+      let name = strings.TrimPrefix(group, "group:")
+      f"“{name}”"
+    },
   }
   let clear_href = if filtered {
     view_href("/checks", view_filters(params, ["by", "sort"]))

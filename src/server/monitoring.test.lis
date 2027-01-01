@@ -272,8 +272,23 @@ fn check_snapshot_shows_selected_history_and_pending_checks() -> Result<(), erro
   assert ssh.id == "web"
   assert checks_page(snapshot, params).selected_name == "API Health"
 
+  let literal = CheckSnapshot {
+    checks: [
+      first,
+      CheckStatus { name: "ΟΣ İstanbul", group: Some("Ungrouped"), ..second },
+    ],
+    ..inventory,
+  }
+  params.Set("group", "group:Ungrouped")
+  for query in ["ος istanbul", "οσ istanbul"] {
+    params.Set("q", query)
+    let matches = checks_page(literal, params)
+    assert matches.group == "“Ungrouped”"
+    assert matches.checks.length() == 1
+  }
   params.Del("q")
   params.Set("group", "__ungrouped__")
+  assert checks_page(literal, params).group == "Ungrouped"
   params.Set("status", "up")
   let assert [healthy] = checks_page(inventory, params).checks
   assert healthy.id == "api"

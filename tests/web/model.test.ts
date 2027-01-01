@@ -373,6 +373,12 @@ describe("Monitoring responses", () => {
 });
 
 describe("Inventory", () => {
+  it("matches either lowercase sigma and dotted I in server-rendered names", () => {
+    const checks = [{ ...api, name: "ΟΣ İstanbul" }];
+    for (const query of ["ος istanbul", "οσ istanbul"])
+      expect(inventoryRows(checks, query, "all", "all", "id")).toEqual(checks);
+  });
+
   it("separates reserved group names and applies filters before sorting", () => {
     const { checks } = inventory;
     const reserved = [{ ...api, group: "all" }, { ...db, group: "__ungrouped__" }, queue];

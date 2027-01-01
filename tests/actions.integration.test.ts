@@ -251,7 +251,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
       expect(html.body).toContain(`href='#${section}'`);
       expect(html.body).toContain(`<h3 id='${section}' tabindex='-1'>`);
     }
-    expect(html.body).toContain("<th scope='col'>Next attempt</th>");
+    expect(html.body).not.toContain("data-field='next-attempt'");
     expect(html.body).toContain("<td>HTTP GET</td>");
     expect(html.body).toContain("<span class='pill' data-tone='ok'>Succeeded</span>");
     expect(html.body).toContain(`<td>${execution.duration_ms} ms</td>`);
@@ -406,7 +406,7 @@ it("retries transient errors, fails permanent errors, and marks slow automations
     const incPageRes = await request(address, `/incidents/${settled.ntfyRow.incident_id}`, adminAuth);
     expect(incPageRes.status).toBe(200);
     expect(incPageRes.body).toContain("<details>");
-    expect(incPageRes.body).toMatch(/<summary id='attempts-(\d+)'>3\/4<span class='sr-only'> attempts for [^<]+notification #\1<\/span><\/summary>/);
+    expect(incPageRes.body).toMatch(/<summary id='attempts-(\d+)'>Attempts 3\/4<span class='sr-only'> for [^<]+notification #\1<\/span><\/summary>/);
     expect(incPageRes.body).toContain("503");
     const { raw: notifsText } = await responseFor(address, "/notifications");
     const { raw: automationsText } = await responseFor(address, "/automations");
@@ -879,7 +879,7 @@ it.each(["success", "failure", "restart"] as const)(
         expect((await opening(address, 1))?.status).toBe("sent");
         const html = (await request(address, "/incidents/1")).body;
         expect(html).toContain("<details>");
-        const attempts = /<summary id='attempts-(\d+)'>1\/3<span class='sr-only'> attempts for [^<]+notification #\1<\/span><\/summary>/.exec(html);
+        const attempts = /<summary id='attempts-(\d+)'>Attempts 1\/3<span class='sr-only'> for [^<]+notification #\1<\/span><\/summary>/.exec(html);
         expect(attempts).not.toBeNull();
         expect(html).toContain("data-owner='attempt:" + attempts![1] + ":1'");
         expect(html).toContain("<td>#1</td>");

@@ -184,9 +184,6 @@
     padding-block: 0.3rem;
     outline-offset: -1px;
   }
-  .snapshot dd time {
-    white-space: normal;
-  }
   @container (width < 42rem) {
     .snapshot td[data-field]::before {
       content: attr(data-field) " ";
