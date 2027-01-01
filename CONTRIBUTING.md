@@ -39,6 +39,9 @@ Wait for the demo to announce its URL. On **Agents**, look for `dedi`
 If the server rejects either initial heartbeat, the demo stops before
 loading sample history.
 
+The demo reuses unchanged builds. To see **Flaky edge** fail and recover
+in about 12 seconds, run `mise run dev:demo --fast`.
+
 Open **Resources** and select **CPU package** to see a day of temperature
 readings with a gap in sensor coverage. Compare it with **Host usage** to
 distinguish a missing sensor from a gap in all reports. **Web VM** links
