@@ -88,9 +88,9 @@ def main():
         print(f"VM evidence unavailable ({type(exc).__name__})")
         job = None
     if job:
-        print(f"Reusing identical KVM check inputs from job {job}")
+        print(f"Identical KVM check inputs from job {job}")
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-            print("reuse=true", file=output)
+            print("matched=true", file=output)
     else:
         print("No matching full KVM build. Running checks.")
 

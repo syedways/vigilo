@@ -42,7 +42,7 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(output.read_text(), "")
                 with patch.object(vm_reuse, "match", return_value=8):
                     vm_reuse.main()
-                self.assertEqual(output.read_text(), "reuse=true\n")
+                self.assertEqual(output.read_text(), "matched=true\n")
 
     def test_only_a_recent_full_success_on_the_merged_head_is_evidence(self):
         now = datetime.now(UTC)

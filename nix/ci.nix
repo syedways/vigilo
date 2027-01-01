@@ -11,7 +11,8 @@ let
     "NixOS isolation" = { inherit (checks) isolation; };
     "Seed Nix build inputs" = {
       # All four PR groups depend on this exact release build.
-      inherit (checks) vigilo;
+      # Isolation also uses a test launcher independent of the dashboard.
+      inherit (checks) vigilo launcher;
       # A cached test result would skip the build inputs this job keeps warm.
       unit = checks.unit.overrideAttrs { allowSubstitutes = false; };
     };
