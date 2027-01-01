@@ -4,6 +4,7 @@ import { localTime } from "../../web/time";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { configuredGroups, isDetail, isStatus } from "../../web/model";
 import {
+  chartWindow,
   clickAndWait,
   createDomHarness,
   emptyIncidents,
@@ -984,22 +985,23 @@ describe("Checks dashboard", () => {
   it.each(["cached", "in flight", "two polls"])("restarts paging when a poll no longer overlaps %s history", async order => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=a");
     const check = tcp("a");
-    const batch = (start: number) => Array.from({ length: 100 }, (_, i) => ({
+    // keep each page larger than the collapsed table without rendering a full API page.
+    const batch = (start: number) => Array.from({ length: 12 }, (_, i) => ({
       // one new reading is indistinguishable from the old head except for its ID.
-      ...timeout(start - i === 204 ? 103 : start - i), id: start - i,
+      ...timeout(start - i === 28 ? 15 : start - i), id: start - i,
     }));
     const older = Promise.withResolvers<Response>();
     let page: AbortSignal | null | undefined;
-    let start = 103;
+    let start = 15;
     const live = ui.start(async (path, options) => {
-      if (path === statusPath) return status([check], 205);
+      if (path === statusPath) return status([check], 29);
       if (path === "/api/v1/checks/a") return jsonResponse({ ...check, ...probeSettings });
       if (path.endsWith("cursor=old")) {
         page = options.signal;
         return older.promise;
       }
-      if (path.endsWith("cursor=new")) return historyPage(batch(104), "more");
-      return historyPage(batch(start), start === 103 ? "old" : start === 204 ? "new" : "middle");
+      if (path.endsWith("cursor=new")) return historyPage(batch(16), "more");
+      return historyPage(batch(start), start === 15 ? "old" : start === 28 ? "new" : "middle");
     });
     await live.refresh();
     const rows = () => ui.main.querySelectorAll("[data-vigilo-history] tbody tr");
@@ -1007,26 +1009,26 @@ describe("Checks dashboard", () => {
     if (order === "cached") {
       older.resolve(historyPage(saved([timeout(3)], 3)));
       await nextTurn();
-      expect(rows()).toHaveLength(101);
+      expect(rows()).toHaveLength(13);
     }
     if (order === "two polls") {
       // an overlapping refresh can still use the page being loaded.
-      start = 153;
+      start = 21;
       await live.refresh();
       expect(page?.aborted).toBe(false);
     }
-    // 101 new results have pushed 104 off the first page, leaving a gap.
-    start = 204;
+    // the new head (28–17) overlaps the middle poll (21–10) but skips 16 above the original head.
+    start = 28;
     await live.refresh();
     if (order !== "cached") expect(page?.aborted).toBe(true);
-    expect(rows()).toHaveLength(100);
+    expect(rows()).toHaveLength(12);
     await clickAndWait(ui.get(".history-actions button"));
-    expect(rows()).toHaveLength(200);
+    expect(rows()).toHaveLength(24);
     if (order !== "cached") {
       older.resolve(forbidden());
       await nextTurn();
       expect(ui.live.textContent).toContain("Live");
-      expect(rows()).toHaveLength(200);
+      expect(rows()).toHaveLength(24);
     }
   });
 
@@ -1072,7 +1074,10 @@ describe("Checks dashboard", () => {
     });
     const more = () => clickAndWait(ui.get(".history-actions button"));
     await live.refresh();
+    // keep the plot small while loading the full panel, then inspect all samples.
+    chartWindow(15);
     for (let i = 0; i < 4; i++) await more();
+    chartWindow(0);
     await live.refresh();
     expect(ui.get("#latency").textContent).toBe("Latency for 500 samples");
     cutoff = 2;

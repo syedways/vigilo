@@ -73,7 +73,7 @@ if [ "$#" -gt 1 ]; then
   printf 'usage: mise run dev [path]\n' >&2
   exit 2
 fi
-config=${1-vigilo.dev.toml}
+config=${1-tools/vigilo.dev.toml}
 config_dir=$(realpath -m -- "$(dirname -- "$config")")
 root=$(pwd -P)
 
@@ -94,7 +94,7 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
   --filter "$root_filter/src/**/*.lis" --filter "$root_filter/web/**/*.ts" \
   --filter "$root_filter/web/**/*.tsx" --filter "$root_filter/web/**/*.css" \
   --filter "$root_filter/assets/lookout/**" \
-  --filter "$root_filter/tools/build-web.ts" --filter "$root_filter/tools/dev-web.ts" \
+  --filter "$root_filter/tools/build-web.ts" --filter "$root_filter/tools/dev-web.ts" --filter "$root_filter/tools/dev-build.ts" \
   --filter "$root_filter/lisette.toml" --filter "$config_filter" --shell none -- sh -c '
     trap "exit 0" INT TERM
     bun run tools/dev-web.ts && lis run . --go-flags -trimpath -- server "$1" || :
@@ -102,10 +102,15 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
 '''
 
 [tasks."dev:demo"]
-description = "Run a populated local demo server with synthetic checks and agents"
+description = "Run the demo with synthetic checks and agents (use --fast for quicker incidents)"
 raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
+
+[tasks."web:fmt"]
+description = "Format dashboard sources"
+dir = "{{config_root}}/web"
+run = "bun fmt"
 
 [tasks."web:check"]
 description = "Check dashboard formatting, types and lint rules"
@@ -184,16 +189,31 @@ depends = ["build"]
 run = "go -C target run -trimpath ../tools/openapi.go"
 
 [tasks."test:integration"]
-description = "Build Vigilo and run the server and agent integration tests"
+description = "Build Vigilo and run the server and agent integration tests (set VIGILO_INTEGRATION_TEST_WORKERS to limit parallelism)"
 depends = ["build", "test:deps"]
 run = [
   "go -C target run -trimpath ../tools/openapi.go -check",
-  "bun test --parallel=4 ./tests/*.integration.test.ts",
+  'bun test --parallel="${VIGILO_INTEGRATION_TEST_WORKERS:-4}" ./tests/*.integration.test.ts',
 ]
 
 [tasks."test:browser"]
 description = "Run the Chromium dashboard tests against the built Vigilo binary"
-run = "bun test ./tests/browser/*.test.ts"
+run = '''
+#!/bin/sh
+if [ -z "${VIGILO_TEST_BINARY+x}" ]; then
+  binary=target/.lisette/bin/vigilo
+  if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
+    echo "Warning: $binary is missing or not executable. Run 'mise run build' before browser tests." >&2
+  else
+    for asset in assets/dist/*; do
+      [ -f "$asset" ] && [ "$asset" -nt "$binary" ] || continue
+      echo "Warning: $binary is older than $asset. Run 'mise run build' before browser tests." >&2
+      break
+    done
+  fi
+fi
+exec bun test ./tests/browser/*.test.ts "$@"
+'''
 
 [tasks."test:dashboard"]
 description = "Build Vigilo and test dashboard state, embedded assets, live views and Chromium interactions"

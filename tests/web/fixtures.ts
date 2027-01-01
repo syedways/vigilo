@@ -1,7 +1,6 @@
 import { expect } from "bun:test";
 import type { Window as HappyWindow } from "happy-dom";
 import { gzipSync } from "node:zlib";
-import { spec } from "../openapi";
 import { initAgents } from "../../web/agents";
 import { initChecks } from "../../web/checks";
 import { initDashboard } from "../../web/dashboard";
@@ -35,7 +34,6 @@ export const readinessPath = "/api/v1/readiness";
 export const sampleDefaults = { result: null, reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
 export const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
 export const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
-export const zeroCounts = Object.fromEntries(spec.components.schemas.IncidentActionSummary.required.map(key => [key, 0]));
 export const evidenceFields = {
   source: "host", reason: null, status_code: null, detail: null, suppressed_by: null, silenced_by: null,
   consecutive_failures: 1, consecutive_successes: 0,
@@ -94,6 +92,14 @@ export function clickAndWait(element: HTMLElement) {
   element.click();
   return nextTurn();
 }
+
+export function chooseWindow(size: number, selector = '[aria-label="Inventory result window"]') {
+  const select = get<HTMLSelectElement>(selector);
+  select.focus();
+  select.value = String(size);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+export const chartWindow = (size: number) => chooseWindow(size, '[data-focus="window"]');
 
 const table = '<div class="table-scroll"></div>';
 const pages = {

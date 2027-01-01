@@ -3,6 +3,7 @@ import { describe, expect, it, jest, mock, onTestFinished, setSystemTime } from 
 import { initAgents } from "../../web/agents";
 import { bindInitialHandle, installRouter } from "../../web/router";
 import { localTime, shortTime } from "../../web/time";
+import spec from "../../site/public/openapi.json";
 import {
   automation,
   clickAndWait,
@@ -19,9 +20,9 @@ import {
   result,
   sampleDefaults,
   server,
-  zeroCounts,
 } from "./fixtures";
 
+const zeroCounts = Object.fromEntries(spec.components.schemas.IncidentActionSummary.required.map(key => [key, 0]));
 const firing = { ...incident, reason: null };
 const recovered = { ...firing, state: "recovered", recovered_at_ms: 2000 };
 const suppressed = {
