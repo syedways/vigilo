@@ -5,7 +5,7 @@ token_file = "/run/unit-report-token"
 
 [checks.portable]
 command = ["/bin/probe"]
-interval = "15s"
+interval = "10s"
 report_within = "15m"
 failure_threshold = 2
 read_only_paths = ["/data/backup/index"]
