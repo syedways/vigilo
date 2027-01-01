@@ -4,11 +4,30 @@ description: Authenticate a read-only client, poll status, and trace an incident
 aiGenerated: true
 ---
 
-Use the [endpoint reference](/api/) for parameters and response fields.
-The [OpenAPI spec](/openapi.json) tracks `main`. Match the client to
-your server revision until the first stable release. The
-[agent protocol](/reference/agent-protocol/) for heartbeats and source
-reports has its own version.
+Use GET to read monitoring data. To send heartbeats or results, use the
+[agent protocol](/reference/agent-protocol/). To run a local script, see
+[custom checks](/monitor/scripts/).
+
+## Make a first request
+
+Start the [local demo](/start/try-locally/) on a trusted machine. In a
+second terminal on the same machine, run these commands.
+
+```sh
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1'
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1/status?view=summary'
+```
+
+The first request [lists the other endpoints you can read](api.ref:api:listEndpoints).
+Each entry gives the path, the required access, and the optional query
+parameter names. The second returns one snapshot. Look for `homepage`
+in `checks`. Its `latest` is `null` until the first probe completes.
+
+Use the [endpoint reference](/api/) for accepted values and response
+fields. Replace `<base-url>` in request examples with your server origin,
+such as `https://monitor.example.org`. The [OpenAPI spec](/openapi.json)
+tracks `main`. Match the client to your server revision until the first
+stable release.
 
 ## Authentication
 
@@ -32,12 +51,19 @@ for a pass or fail signal.
 
 ## Poll status
 
-Replace the origin with your server's address. For a one-off request,
-replace `admin` with the configured username. curl prompts for the password.
+With curl 8.3 or newer, read a `monitoring` token directly from its
+private file. Replace the file path and server origin. The token stays
+out of your shell history and command arguments.
 
 ```sh
-curl --fail-with-body --user admin 'https://monitor.example.org/api/v1/status?view=summary'
+curl --fail-with-body --max-time 10 \
+  --variable 'token@/run/secrets/vigilo-dashboard' \
+  --expand-header 'Authorization: Bearer {{token:trim}}' \
+  'https://monitor.example.org/api/v1/status?view=summary'
 ```
+
+For a one-off admin request, replace the two token options with
+`--user admin` and use your configured username. curl prompts for the password.
 
 The [status snapshot](api.ref:api:getStatus) evaluates server uptime, checks,
 and agents at one instant. Read `stale` alongside each check’s `latest`. A
@@ -91,6 +117,20 @@ time in the window is also unknown.
   pages has no effect on the windows.
 
 ## Trace an incident
+
+For the full walkthrough, configure a reader with all three scopes.
+Use `monitoring` for check and source details, `incidents` for incident
+state and transitions, and `actions` for delivery and automation evidence.
+
+```toml
+[server.readers.investigator]
+token_file = "/run/secrets/vigilo-investigator"
+scopes = ["monitoring", "incidents", "actions"]
+```
+
+Start with `GET /api/v1/incidents?state=firing` to find an open incident.
+Use its `check_id` and numeric `id` in place of `homepage` and `7` below.
+If `incidents` is empty, omit `state` to include recovered incidents.
 
 1. For a check such as `homepage`, [get the check](api.ref:api:getCheck).
    Compare its thresholds and dependencies with the consecutive counts
@@ -159,10 +199,16 @@ before recording the outcome.
 ## Pagination
 
 Check history, incidents, transitions, notifications, attempts, and
-automations return the newest records first. Set `limit` for the page size.
+automations return the newest records first. Set `limit` from 1 to 100 (default 100).
 Pass each `next_cursor` as a URL-encoded `cursor` to the same endpoint
 with the same filters. Stop when `next_cursor` is null. Refresh the first
 page to see new records. Older samples can expire between requests.
+
+For example, start with `GET /api/v1/incidents?state=firing&limit=10`.
+If the page has a cursor, send the same request with `&cursor=` followed
+by its encoded value. To switch to `state=recovered`, start again without
+a cursor. A cursor marks a position, so reusing it with a different
+filter can skip matches.
 
 New check results stay out of older pages even if all the original samples
 expire. If you replace or restore the database, start again at the first
@@ -183,6 +229,9 @@ cursor. An unknown check returns `404`.
 
 ### Example client
 
+This client exports the full inventory and all retained check history.
+For routine polling, use the [compact snapshot](#poll-status).
+
 Save the example as `read-monitoring.mjs` on a machine with Bun. Replace
 the origin and path with your server and a private file containing a
 `monitoring` token. Pass the file path to keep the token off the command line.
@@ -192,7 +241,9 @@ bun read-monitoring.mjs https://monitor.example.org /run/secrets/vigilo-dashboar
 ```
 
 You'll get one JSON object per line for the server, each check, each page
-of history and each registered agent. The client follows every history cursor.
+of history and each registered agent. Each history page includes
+the check ID and `retained_since_ms`. If a request fails, the client
+exits with an error. Treat the output as incomplete.
 
 <Render file="examples/read-monitoring" />
 
@@ -209,6 +260,10 @@ After the destination accepts a whole page, save `next_after`. Send that
 value as `after` on the next request to read changes with higher IDs. An
 empty page keeps the checkpoint. Poll again later. If a write fails, retry
 from the last saved checkpoint.
+
+For example, after storing a page with `"next_after":42`, request
+`GET /api/v1/incidents/export?after=42&limit=100`. Expect transition
+IDs greater than 42. The next ID can have a gap.
 
 Keep a separate checkpoint per server. When restoring a database, resume
 from a matching checkpoint. The endpoint only reads state. Vigilo makes
@@ -265,16 +320,22 @@ time at that check. A missing expiry gives no lead time.
 
 ## Errors
 
-Read `error.code` to decide how to respond. For example, an unknown
-resource returns `{"error":{"code":"not_found","message":"Resource not found"}}`.
+Branch on the HTTP status and `error.code`. Show `error.message` to
+the operator. The wording can change. For example, on the demo,
+`GET /api/v1/checks/homepage/history?limit=0` returns HTTP `400`.
 
-| HTTP status | Next step |
-| --- | --- |
-| `400` | Check parameter names, values and duplicate keys. |
-| `401` | Check credentials and send a single Authorization header. |
-| `403` | Check reader scopes and whether the endpoint requires admin access. |
-| `404` | Check the resource ID and the server revision. |
-| `503` | Check [server readiness](/operate/readiness/) and retry later. |
+```json
+{"error":{"code":"invalid_request","message":"Use an integer from 1 to 100 without leading zeros for limit"}}
+```
+
+| HTTP | Code | Next step |
+| --- | --- | --- |
+| `400` | `invalid_request` | Check parameter names, values, and duplicate keys. For an invalid cursor, start again without it. |
+| `401` | `unauthorized` | Check credentials and send one Authorization header. |
+| `403` | `forbidden` | Check the scope with `GET /api/v1`. Readiness requires admin credentials. With authentication disabled, use a loopback host. |
+| `404` | `not_found` | Check the resource ID and the server revision. |
+| `405` | `method_not_allowed` | Use `GET`. The `Allow` response header lists the method. |
+| `503` | `unavailable` | Check [server readiness](/operate/readiness/) and retry with backoff. |
 
 ## Guest and service status
 

@@ -505,7 +505,7 @@ fn incidents_page(
       "transition_cursor" => transition_cursor = value,
       "notif_cursor" => notif_cursor = value,
       "automation_cursor" => automation_cursor = value,
-      _ => return Err(ApiError.Invalid),
+      _ => return Err(ApiError.Invalid("Invalid incident query")),
     }
   }
   let notif_before = page_before(NOTIFICATIONS_CURSOR, notif_cursor)?
@@ -513,7 +513,7 @@ fn incidents_page(
   let before = page_before(INCIDENTS_CURSOR, cursor)?
   if !["", "firing", "recovered"].contains(state) || (check != "" &&
   !valid_identity(check)) {
-    return Err(ApiError.Invalid)
+    return Err(ApiError.Invalid("Invalid incident query"))
   }
   let silence_list = list_silences(silences, now_ms).silences
   let latest_href = if cursor == "" {
@@ -545,7 +545,9 @@ fn incidents_page(
       let _ = page_before(transition_key(id), transition_cursor)?
       return Err(ApiError.Missing)
     }
-    if transition_cursor != "" { return Err(ApiError.Invalid) }
+    if transition_cursor != "" {
+      return Err(ApiError.Invalid("Invalid incident query"))
+    }
     return Ok(page)
   }
   // pin lists, totals and histories to the same committed state. release before rendering.
@@ -581,7 +583,9 @@ fn incidents_page(
     parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   }
   if selected == 0 {
-    if transition_cursor != "" { return Err(ApiError.Invalid) }
+    if transition_cursor != "" {
+      return Err(ApiError.Invalid("Invalid incident query"))
+    }
     return Ok(page)
   }
   let summaries = action_summaries(Some(records), ctx, ids)?
@@ -691,7 +695,7 @@ fn serve_incidents(
     now,
   ) {
     Ok(page) => render_page(handler.incidents_page, response, page),
-    Err(ApiError.Invalid) => http.Error(
+    Err(ApiError.Invalid(_)) => http.Error(
       response,
       "invalid incident query",
       http.StatusBadRequest,

@@ -81,6 +81,21 @@ original failure and how many successful checks confirmed recovery.
 
 ![Vigilo dashboard showing check health, open incidents and agent status with sample data](.github/assets/dashboard.png)
 
+## Read monitoring data
+
+With the [local demo](https://vigilo.syed.page/start/try-locally/) running,
+try these requests in a second terminal on the same machine.
+
+```sh
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1'
+curl --fail-with-body 'http://127.0.0.1:8080/api/v1/status?view=summary'
+```
+
+The first lists the endpoints you can read. The second shows the latest
+results, including `homepage` once its first probe finishes. For a script,
+[configure a reader token](https://vigilo.syed.page/reference/monitoring-api/#authentication)
+and use the [OpenAPI spec](https://vigilo.syed.page/openapi.json).
+
 ## Contributing
 
 The [contributor guide](CONTRIBUTING.md) covers local development, tests and

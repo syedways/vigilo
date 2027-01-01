@@ -45,13 +45,19 @@ export function reader(authorization: string) {
           if ("required" in field && field.required) throw new Error("missing required parameter " + field.name);
           continue;
         }
-        validate(field.schema, field.schema.type === "integer" ? Number(value) : value);
+        const type = field.schema.type;
+        validate(field.schema, type === "array" ? value.split(",").map(Number) : type === "integer" ? Number(value) : value);
       }
     }
     const res = await request(address, path, { headers, method });
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.headers.get("content-type")).toContain("application/json");
     expect(res.status, route).toBe(status);
+    if (status === 401) {
+      expect(res.headers.get("www-authenticate")).toContain("Bearer");
+      expect(res.headers.get("www-authenticate")).toContain("Basic");
+    }
+    if (status === 405) expect(res.headers.get("allow")).toBe("GET");
     const response = Object.entries(operation.get.responses).find(([code]) => Number(code) === status)?.[1];
     const resolved = response && "$ref" in response ? responses.get(response.$ref) : response;
     if (!resolved) throw new Error(`undocumented response: ${status} for ${path}`);
