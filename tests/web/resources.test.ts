@@ -216,7 +216,8 @@ describe("Resources", () => {
     expect(first()).toBe("vm");
     expect(document.querySelectorAll("[data-resource]")).toHaveLength(1);
     expect(get('[data-focus="open:vm"]').getAttribute("href")).toContain("q=Web.1");
-    expect(get('[data-focus="row-service:probe"]').getAttribute("href")).toBe("/checks?check=probe");
+    expect(get('[data-focus="row-service:probe"]').getAttribute("href")).toBe("/checks?from=resources&q=Web.1&sort=load_1m&check=probe");
+    expect(get('[aria-label="Clear filters"]').textContent).toBe("Clear filters");
     get<HTMLButtonElement>('[aria-label="Clear filters"]').click();
     expect(document.activeElement).toBe(query);
     expect(location.search).toBe("?sort=load_1m");
@@ -268,6 +269,11 @@ describe("Resources", () => {
     query.dispatchEvent(new Event("input"));
     expect(document.querySelectorAll("tr[data-resource]")).toHaveLength(1);
     expect(get("[data-resource]").dataset.resource).toBe("archive");
+    query.value = "runner";
+    query.dispatchEvent(new Event("input"));
+    expect(get("[data-resource]").dataset.resource).toBe("vm");
+    expect(get(".result-count").textContent).not.toContain("gap");
+    expect(first().textContent).toBe("storage · 1 of 2 resources · Entire source · 1 issue");
   });
 
   it("expands new issues and drops automatic filter expansion when the filter clears", async () => {
@@ -402,7 +408,7 @@ describe("Resources", () => {
     expect(first()).toBe("vm");
     expect(document.activeElement).toBe(reading());
     expect(get(".result-count").textContent).not.toContain("gap");
-    expect(get(".resource-warning").getAttribute("href")).toBe("/checks?check=vm");
+    expect(get(".resource-warning").getAttribute("href")).toBe("/checks?from=resources&check=vm");
     data = list(host, { ...failed, warning: "" });
     await handle.refresh();
     expect(ui.banner.hidden).toBe(false);
@@ -425,7 +431,7 @@ describe("Resources", () => {
     expect(badge.textContent).toBe("No counters");
     expect(badge.hasAttribute("data-tone")).toBe(false);
     expect(get('[data-focus="source:timers"]').textContent).toBe("timers · 1 resource · 1 without counters");
-    expect(get(".result-count").textContent).toContain("1 gap");
+    expect(get(".result-count").textContent).toBe("2 resources · 2 sources · 1 without counters");
   });
 
   it("retains the server content on a bad response and presents a complete empty view on recovery", async () => {
@@ -566,7 +572,10 @@ describe("Resources", () => {
     expect(get<HTMLDetailsElement>(".resource-plot details").open).toBe(true);
     expect(table().scrollTop).toBe(320);
     expect(document.activeElement).toBe(table());
-    expect(get('[data-focus="resource-check"]').getAttribute("href")).toBe("/checks?check=alpha");
+    expect(get('[data-focus="resource-check"]').getAttribute("href")).toBe("/checks?from=resources&resource=alpha&window=1h&check=alpha");
+    expect(get('[data-focus="resource-sources"]').getAttribute("href")).toBe("/reporting/sources?source=server1");
+    expect(get('[data-focus="resource-results"]').getAttribute("href")).toBe("#resource-results");
+    expect(get("#resource-results").contains(get("#resource-query"))).toBe(true);
   });
 
   it("distinguishes an empty bucket from an observed report with a missing rate", async () => {
@@ -800,7 +809,7 @@ describe("Resources", () => {
     const pending = await openHost(ui);
     ui.triggerPopState(base+"?resource=vm&window=1h");
     await nextTurn();
-    expect(get('[data-focus="service:probe"]').getAttribute("href")).toBe("/checks?check=probe");
+    expect(get('[data-focus="service:probe"]').getAttribute("href")).toBe("/checks?from=resources&resource=vm&window=1h&check=probe");
     pending.resolve(jsonResponse(series()));
     await nextTurn();
     expect(get("#resource-heading").textContent).toContain("Runner");

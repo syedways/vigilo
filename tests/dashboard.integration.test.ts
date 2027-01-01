@@ -98,7 +98,7 @@ describe("Live dashboard integration", () => {
         expect(ui.get("#resource-reading").textContent).toContain("50 B");
         const warning = ui.get('[data-resource="volume"] .resource-warning');
         expect(warning.textContent).toBe("Free space below 100 B");
-        expect(warning.getAttribute("href")).toBe("/checks?check=volume");
+        expect(warning.getAttribute("href")).toBe("/checks?from=resources&metric=available_bytes&resource=volume&window=1h&check=volume");
       });
       await view("incidents", "/incidents", ui => {
         expect(ui.get("#incident-1").getAttribute("href")).toBe("/incidents?incident=1");
@@ -208,6 +208,9 @@ describe("Live dashboard integration", () => {
       const filterState = Object.fromEntries(new URLSearchParams(filters));
       const list = await request(address, "/resources?window=1h&" + filters);
       ui.main.innerHTML = mainContent(list.body);
+      expect(ui.main.textContent).toContain("1 of 2 resources");
+      expect(ui.main.querySelector('[data-focus="open:backup"]')).toBeNull();
+      expect(ui.get('#resource-results p a').getAttribute("href")).toBe("/resources?sort=available_percent&window=1h");
       for (const key of ["open:volume", "reading:volume:available_bytes"])
         expect(Object.fromEntries(params(key))).toMatchObject({ ...filterState, resource: "volume", window: "1h" });
       const page = await request(address, route);
@@ -224,6 +227,11 @@ describe("Live dashboard integration", () => {
         ui.get(`[data-focus="${key}"]`).textContent);
       const serverLinks = links();
       const expectFilters = () => {
+        expect(ui.get('[data-focus="resource-sources"]').getAttribute("href")).toBe("/reporting/sources?source=host");
+        expect(ui.get('[data-focus="resource-results"]').getAttribute("href")).toBe("#resource-results");
+        expect(Object.fromEntries(params("resource-check"))).toEqual({
+          from: "resources", check: "volume", q: "a", resource: "volume", metric: "available_bytes", window: "1h",
+        });
         expect(Object.fromEntries(params("window:7d"))).toEqual({
           q: "a", resource: "volume", metric: "available_bytes", window: "7d",
         });
@@ -509,7 +517,7 @@ describe("Live dashboard integration", () => {
       expect(tables().item(1).scrollLeft).toBe(240);
       expect(ssr).toHaveLength(reports.length);
       for (const report of reports) {
-        const link = ui.get<HTMLAnchorElement>(`a[href="/checks?check=${report.check}&from=sources"]`);
+        const link = ui.get<HTMLAnchorElement>(`a[href="/checks?from=sources&check=${report.check}"]`);
         expect(link.closest("[data-check-id]")!.textContent).toContain(report.run_id);
         expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
       }

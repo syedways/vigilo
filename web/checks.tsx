@@ -14,6 +14,7 @@ import {
   updatePolicyTimes,
 } from "./charts";
 import { setFilter, viewParams } from "./controls";
+import { viewFilters } from "./origin";
 import { inventory } from "./inventory";
 import { type Incident, overviewSources } from "./incident";
 import { readChecks, readOlderHistory } from "./check-api";
@@ -134,18 +135,19 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     select: selectCheck,
     onRender(back) {
       const { id } = state.selection;
-      const fromSources = back.get("from") === "sources";
-      back.delete("check");
-      back.delete("history");
-      back.delete("from");
+      const origin = back.get("from");
+      const filters = viewFilters(back, origin);
+      const sources = origin === "sources";
+      const resources = origin === "resources";
+      const path = sources ? "/reporting/sources" : resources ? "/resources" : "/checks";
       pageTitle(
         doc,
         "",
         id
           ? {
               title: state.checks.find((c) => c.id === id)?.name ?? "Check details",
-              back: fromSources ? "/reporting/sources" : "/checks" + (back.size ? "?" + back.toString() : ""),
-              backLabel: fromSources ? "Back to source reports" : undefined,
+              back: path + (filters.size ? `?${filters}` : ""),
+              backLabel: sources ? "Back to source reports" : resources ? "Back to resources" : undefined,
             }
           : undefined,
       );
@@ -435,8 +437,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           cancelPage();
         state.selection = refreshSelection(issued, current, detail, incident, history, timing);
       } else if (target) {
-        setFilter(doc, "check", "");
-        setFilter(doc, "from", "");
+        if (viewParams(doc).has("from")) {
+          const win = doc.defaultView;
+          win?.history.replaceState(win.history.state, "", "/checks");
+          groups.restoreFilters();
+        } else setFilter(doc, "check", "");
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };

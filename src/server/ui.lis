@@ -79,7 +79,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
   <div class='page-title wrap' data-page='{{$heading}}'{{if gt (len $title) 36}} data-long{{end}}>
     <div class='crumb'{{if not $back}} hidden{{end}}><a{{if $back}} href='{{.BackHref}}'{{end}}>{{$back}}</a></div>
     <h1>{{if $back}}{{$title}}{{else}}{{$heading}}{{end}}</h1>
-    <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{len .Sources}} source{{if ne (len .Sources) 1}}s{{end}}<span> · {{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{len .Agents}} agent{{if ne (len .Agents) 1}}s{{end}}{{end}}</p>
+    <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{if ne (len .Sources) .Total}}{{len .Sources}} of {{end}}{{.Total}} source{{if ne .Total 1}}s{{end}}<span> · {{if ne .Expected .Shown}}{{.Shown}} of {{end}}{{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{if ne (len .Agents) .Total}}{{len .Agents}} of {{end}}{{.Total}} agent{{if ne .Total 1}}s{{end}}{{end}}</p>
     <nav aria-label='Reporting' class='flow'{{if not $reporting}} hidden{{end}}>
       <a href='/reporting/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
       <a href='/reporting/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>

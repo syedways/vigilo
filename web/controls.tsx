@@ -42,6 +42,7 @@ export function clearFilters(doc: Document, search: string, keys: string[], rest
   return (
     <button
       type="button"
+      id="clear-filters"
       onClick={() => {
         const win = doc.defaultView;
         if (!win) return;
@@ -61,6 +62,10 @@ export function sourceName(source: string) {
   return source === "server" ? "Vigilo server" : source;
 }
 
+export function sourceHref(source: string) {
+  return "/reporting/sources?source=" + source;
+}
+
 // A check's source stays selectable when its latest observation changes.
 // Incidents restore focus by ID instead of the check's data-focus key.
 export function sourceLink(source: string, id?: string) {
@@ -68,7 +73,7 @@ export function sourceLink(source: string, id?: string) {
   if (source === "server") return id ? label : <span data-version="">{label}</span>;
   const focus = id ? { id } : { "data-focus": "source", "data-version": "" };
   return (
-    <a {...focus} href={"/reporting/sources?q=" + encodeURIComponent(source)}>
+    <a {...focus} href={sourceHref(source)}>
       {source}
     </a>
   );
@@ -247,25 +252,31 @@ export function mountPage(main: HTMLElement, ...nodes: Element[]) {
 
 export function listFilters<T extends string>(
   doc: Document,
-  props: Pick<Parameters<typeof FilterToolbar<T>>[0], "id" | "label" | "placeholder" | "groupLabel" | "options">,
+  props: Pick<Parameters<typeof FilterToolbar<T>>[0], "id" | "label" | "placeholder" | "groupLabel" | "options"> & {
+    sources?: boolean;
+  },
   render: () => void,
 ) {
   function read() {
     const params = viewParams(doc);
     const filter = props.options.find(([key]) => key === params.get("status")) ?? props.options[0]!;
-    return { query: params.get("q") ?? "", filter: filter[0] };
+    return {
+      query: params.get("q") ?? "",
+      filter: filter[0],
+      source: props.sources ? (params.get("source") ?? "") : "",
+    };
   }
   const state = read();
-  const clear = clearFilters(doc, props.id, ["q", "status"], popstate);
+  const clear = clearFilters(doc, props.id, props.sources ? ["q", "status", "source"] : ["q", "status"], popstate);
   function update() {
-    clear.toggleAttribute("hidden", !state.query && state.filter === "all");
+    clear.toggleAttribute("hidden", !state.source && !state.query && state.filter === "all");
     if (toolbar.isConnected) render();
   }
   function controls() {
     return (
       <FilterToolbar
         {...props}
-        extra={clear}
+        extra={state.source ? [<span>Source {state.source}</span>, clear] : clear}
         search={state.query}
         initialFilter={state.filter}
         onSearch={(value) => {
@@ -285,7 +296,7 @@ export function listFilters<T extends string>(
   update();
   function popstate() {
     const next = read();
-    if (next.query === state.query && next.filter === state.filter) return;
+    if (next.source === state.source && next.query === state.query && next.filter === state.filter) return;
     Object.assign(state, next);
     toolbar.replaceChildren(...controls().childNodes);
     update();

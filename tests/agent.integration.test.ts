@@ -36,6 +36,13 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
     expect(before.body.match(/Never seen/g)).toHaveLength(2);
     const names = Array.from(before.body.matchAll(/<th scope='row'>([^<]+)<\/th>/g), ([, name]) => name);
     expect(names).toEqual(["web", "worker"]);
+    const matching = await request(address, "/reporting/agents?q=WEB&status=never_seen", admin);
+    expect(matching.body).toContain("1 of 2 agents");
+    expect(matching.body).toContain(">web</th><td>Never seen</td>");
+    expect(matching.body).not.toContain(">worker</th>");
+    expect(matching.body).toContain("href='/reporting/agents'>Clear filters</a>");
+    const empty = await request(address, "/reporting/agents?q=web&status=online", admin);
+    expect(empty.body).toContain("No agents match the active filter.");
     const wrongMethod = await request(address, heartbeat);
     expect(wrongMethod.status).toBe(405);
     expect(wrongMethod.headers.get("allow")).toBe("POST");

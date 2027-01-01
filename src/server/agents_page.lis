@@ -1,24 +1,30 @@
 import "go:html/template"
 import "go:net/http"
+import "go:net/url"
 import "go:slices"
+import "go:strings"
 import "go:time"
 
 const AGENTS_CONTENT = "{{define \"content\"}}
-{{if .Agents}}
 <div class='table-scroll' tabindex='0'>
+{{if or .Search .Status}}<p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Status}}Status {{.Status}} · {{end}}<a id='clear-filters' href='/reporting/agents'>Clear filters</a></p>{{end}}
+{{if .Agents}}
 <table>
   <thead><tr><th scope='col'>Agent</th><th scope='col'>Status</th><th scope='col'>Last contact</th><th scope='col'>Offline after</th></tr></thead>
   <tbody>{{range .Agents}}
     <tr data-owner='agent:{{.Name}}'{{if .Contact.Iso}} data-version='{{.Contact.Iso}}'{{end}}><th scope='row'>{{.Name}}</th><td>{{.Status}}</td><td data-field='Last contact'>{{template \"report_stamp\" .Contact}}</td><td>{{.OfflineAfter}}</td></tr>
   {{end}}</tbody>
 </table>
+{{else}}<p>{{if .Total}}No agents match the active filter.{{else}}No agents configured.{{end}}</p>{{end}}
 </div>
-{{else}}<p>No agents configured.</p>{{end}}
 {{end}}"
 
 pub struct AgentsPage {
   pub title: string,
   pub agents: Slice<AgentRow>,
+  pub total: int,
+  pub status: string,
+  pub search: string,
 }
 
 pub struct AgentRow {
@@ -47,6 +53,7 @@ fn serve_agents(
   agents: Option<Agents>,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
+  params: url.Values,
 ) {
   let Ok(contacts) = agent_contacts(agents, request.Context()) else {
     http.Error(
@@ -57,7 +64,21 @@ fn serve_agents(
     return
   }
   let mut rows = map_agents(agents, contacts, time.Now(), agent_row)
+  let total = rows.length()
+  let search = strings.ToLower(strings.TrimSpace(params.Get("q")))
+  let status = match params.Get("status") {
+    "offline" => "Offline",
+    "never_seen" => "Never seen",
+    "online" => "Online",
+    _ => "",
+  }
+  if search != "" || status != "" {
+    rows = rows.filter(
+      |row| row.name.contains(search) && (status == "" || status == row.status),
+    )
+  }
   let rank = |row: AgentRow| match row.status {
+    _ if row.name == search => -1,
     "Offline" => 0,
     "Never seen" => 1,
     _ => 2,
@@ -67,6 +88,6 @@ fn serve_agents(
     page,
     response,
     request,
-    AgentsPage { title: "Agent check-ins", agents: rows },
+    AgentsPage { title: "Agent check-ins", agents: rows, search, status, total },
   )
 }

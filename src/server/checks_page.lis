@@ -63,7 +63,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   <details class='settings'>
     <summary id='settings'>Settings for {{.SelectedName}}</summary>
     <dl class='detail-grid'>
-      {{range .Settings}}<div data-field='{{.Label}}'><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+      {{range .Settings}}<div data-field='{{.Label}}'><dt>{{.Label}}</dt><dd>{{if and (eq .Label \"Source\") (ne .Value \"server\")}}<a data-focus='source' href='/reporting/sources?source={{.Value}}'>{{.Value}}</a>{{else}}{{.Value}}{{end}}</dd></div>{{end}}
     </dl>
   </details>
   {{if .Availability}}
@@ -362,16 +362,49 @@ fn probe_detail(
   detail.unwrap_or("")
 }
 
-fn check_href(id: string, params: url.Values) -> string {
+fn view_filters(params: url.Values, keys: Slice<string>) -> mut url.Values {
   let mut query = url.Values(Map.new())
-  if id != "" { query.Set("check", id) }
-  for key in ["by", "group", "history", "q", "sort", "status"] {
-    if id == "" && key == "history" { continue }
+  for key in keys {
     let value = params.Get(key)
     if value != "" { query.Set(key, value) }
   }
-  let encoded = query.Encode()
-  if encoded == "" { "/checks" } else { f"/checks?{encoded}" }
+  query
+}
+
+fn view_href(path: string, params: url.Values) -> string {
+  let encoded = params.Encode()
+  if encoded == "" { path } else { f"{path}?{encoded}" }
+}
+
+fn origin_filters(origin: string, params: url.Values) -> mut url.Values {
+  if origin == "sources" {
+    view_filters(params, ["q", "source", "status"])
+  } else {
+    view_filters(params, ["metric", "q", "resource", "scope", "sort", "window"])
+  }
+}
+
+fn check_prefix(origin: string, params: url.Values) -> string {
+  let mut query = origin_filters(origin, params)
+  query.Set("from", origin)
+  f"/checks?{query.Encode()}&check="
+}
+
+fn check_href(id: string, params: url.Values) -> string {
+  let origin = params.Get("from")
+  if id != "" && (origin == "sources" || origin == "resources") {
+    return check_prefix(origin, params) + id
+  }
+  let mut query = view_filters(params, [
+    "by",
+    "group",
+    "history",
+    "q",
+    "sort",
+    "status",
+  ])
+  if id == "" { query.Del("history") } else { query.Set("check", id) }
+  view_href("/checks", query)
 }
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
@@ -438,10 +471,17 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   let current = checks
     .find(|check| check.id == snapshot.selected)
     .unwrap_or(CheckSummary { .. })
-  let (back_href, back_label) = if params.Get("from") == "sources" {
-    ("/reporting/sources", "Back to source reports")
-  } else {
-    (check_href("", params), "Back to checks")
+  let origin = params.Get("from")
+  let (back_href, back_label) = match origin {
+    "sources" => (
+      view_href("/reporting/sources", origin_filters(origin, params)),
+      "Back to source reports",
+    ),
+    "resources" => (
+      view_href("/resources", origin_filters(origin, params)),
+      "Back to resources",
+    ),
+    _ => (check_href("", params), "Back to checks"),
   }
   ChecksPage {
     title: "Checks",
