@@ -1,5 +1,6 @@
 import { $ } from "bun";
 import { expect, it } from "bun:test";
+import { shape, text } from "../web/guards";
 import { runVigilo } from "./fixtures";
 
 it("restricts production imports to their owning packages", async () => {
@@ -26,8 +27,10 @@ it("restricts production imports to their owning packages", async () => {
 });
 
 it("stamps the project version into local and emitted Go builds", async () => {
-  const { project } = Bun.TOML.parse(await Bun.file("lisette.toml").text()) as { project: { version: string } };
-  const tag = `v${project.version}`;
+  const manifest: unknown = Bun.TOML.parse(await Bun.file("lisette.toml").text());
+  const hasVersion = shape({ project: shape({ version: text }) });
+  if (!hasVersion(manifest)) throw new Error("missing project version in lisette.toml");
+  const tag = `v${manifest.project.version}`;
   expect(tag).toMatch(/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-rc\.[1-9]\d*)?$/);
   if (process.env.GITHUB_REF_TYPE === "tag") expect(process.env.GITHUB_REF_NAME).toBe(tag);
 

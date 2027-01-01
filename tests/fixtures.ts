@@ -5,13 +5,25 @@ import { expect } from "bun:test";
 import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Guard } from "../web/guards";
 
 export const binary = process.env.VIGILO_TEST_BINARY ?? join(import.meta.dir, "../target/.lisette/bin/vigilo");
 export const temporaryDirectory = () => mkdtempDisposable(join(tmpdir(), "vigilo-integration-"));
-export const testTimeoutMs = 12_000;
+const processTimeoutMs = 8_000;
+export const testTimeoutMs = processTimeoutMs + 4_000;
 const requestTimeoutMs = 2_000;
 export const readinessLine = /^server: listening on (https?:\/\/127\.0\.0\.1:\d+)\r?\n/m;
-const processOptions = { env: {}, stderr: "pipe", timeout: 8_000, killSignal: "SIGKILL" } as const;
+const processOptions = { env: {}, stderr: "pipe", timeout: processTimeoutMs, killSignal: "SIGKILL" } as const;
+
+// share one deadline across sequential processes without extending any individual timeout
+export function timeBudget(ms = processTimeoutMs) {
+  const deadline = performance.now() + ms;
+  return (limit = processTimeoutMs) => {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw new Error("process budget exhausted");
+    return Math.min(limit, remaining);
+  };
+}
 
 // The live server may still hold the write lock after it starts accepting requests.
 export function openServerDatabase(path: string) {
@@ -148,12 +160,21 @@ export async function writeToml(dir: string, filename: string, config: Record<st
 }
 
 export async function request(address: string, path: string, options?: BunFetchRequestInit) {
+  const timeout = AbortSignal.timeout(requestTimeoutMs);
   const response = await fetch(new URL(path, address), {
     ...options,
     proxy: false,
-    signal: AbortSignal.timeout(requestTimeoutMs),
+    signal: options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
   });
   return { status: response.status, headers: response.headers, body: await response.text() };
+}
+
+export async function getJson<T>(address: string, path: string, valid: Guard<T>, options?: BunFetchRequestInit) {
+  const { status, body } = await request(address, path, options);
+  expect(status, path + "\n" + body).toBe(200);
+  const value: unknown = JSON.parse(body);
+  if (!valid(value)) throw new Error("unexpected response from " + path);
+  return value;
 }
 
 export async function tokenFile(dir: string, name: string, token: string) {

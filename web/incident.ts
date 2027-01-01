@@ -2,6 +2,7 @@ import { type CheckInfo, isCheckName, isFailure, matchesSource } from "./model";
 import { SERVER_SOURCE } from "./report";
 import {
   type Decoded,
+  type Guard,
   cursor,
   identity,
   isDiagnostic,
@@ -48,7 +49,13 @@ export function isIncident(value: unknown): value is Incident {
     (value.state === "recovered") === (value.recovered_at_ms !== null)
   );
 }
-export const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
+
+export function descendingIds<T extends { id: number }>(valid: Guard<T>): Guard<T[]> {
+  const matches = list(valid);
+  return (value): value is T[] => matches(value) && value.every((row, i) => !i || row.id < value[i - 1]!.id);
+}
+
+export const isIncidents = shape({ incidents: descendingIds(isIncident), next_cursor: cursor });
 export function incidentTitle(item: Incident) {
   return "#" + item.id + " " + item.check_name;
 }
@@ -73,14 +80,13 @@ export function overviewSources(
     (next_cursor && incidents.length !== OVERVIEW_INCIDENT_LIMIT) ||
     sources.size !== incidents.length ||
     incidents.some(
-      (item, index) =>
+      (item) =>
         previous.some((old) => old.id === item.id && parentKey(old) !== parentKey(item)) ||
         (item.source !== SERVER_SOURCE && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
         item.state !== "firing" ||
-        item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id) ||
-        (index > 0 && incidents[index - 1]!.id <= item.id),
+        item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id),
     )
   )
     throw new Error("Invalid firing incidents");

@@ -82,7 +82,6 @@ export function recentResults(host: Element, render: () => void, update: (ids: R
       const { samples } = await readTrend(loader(signal), id, limit);
       await beforeCommit(signal);
       signal.throwIfAborted();
-      if (samples.length > limit) throw new Error("Invalid history length");
       bindHistory(known, id, samples);
       value = trend(samples);
     } catch {

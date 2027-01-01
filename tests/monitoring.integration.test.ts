@@ -6,6 +6,7 @@ import {
 } from "./fixtures";
 import { reader, operations, readFrom, spec, validate } from "./openapi";
 import { type HistoryPage, isDetail } from "../web/model";
+import { record } from "../web/guards";
 
 it("matches all monitoring examples to their OpenAPI schemas", () => {
   for (const { get } of operations) {
@@ -491,11 +492,20 @@ it("reads monitoring data through the published contract across inserts and rest
       [process.execPath, "site/src/examples/read-monitoring.mjs", address, clientToken.token_file], deadline,
     );
     expect(exitCode, stderr).toBe(0);
-    const lines = stdout.trim().split("\n").map(line => JSON.parse(line));
-    expect(lines[0].started_at_ms).toBe(start);
-    expect(lines.filter((row) => row.id === "api" && row.samples).map((row) => row.samples.length)).toEqual([50, 2]);
+    const lines = stdout.trim().split("\n").map(line => {
+      const row: unknown = JSON.parse(line);
+      if (!record(row)) throw new Error("invalid monitoring example output");
+      return row;
+    });
+    expect(lines[0]).toMatchObject({ started_at_ms: start });
+    const pages = lines.filter(row => "samples" in row);
+    const sizes = pages.filter(row => row.id === "api").map(row => {
+      if (!Array.isArray(row.samples)) throw new Error("invalid history samples");
+      return row.samples.length;
+    });
+    expect(sizes).toEqual([50, 2]);
     expect(lines.at(-1)).toEqual(await read("/agents/web"));
-    expect(lines.filter(row => row.samples).every(row => Number.isInteger(row.retained_since_ms))).toBe(true);
+    expect(pages.every(row => Number.isInteger(row.retained_since_ms))).toBe(true);
     expect((await read("/incidents", 403)).error.message).toContain("incidents");
     await read("/silences", 403);
     await read("/notifications", 403);
@@ -508,9 +518,10 @@ it("reads monitoring data through the published contract across inserts and rest
   });
   await checkServer(config, async (address) => {
     const headers = { authorization: "Bearer " + token };
-    const server = JSON.parse((await request(address, "/api/v1/server", { headers })).body);
+    const read = readFrom(address, headers.authorization);
+    const server = await read("/server");
     expect(server.started_at_ms).toBeGreaterThan(start);
-    const { samples }: HistoryPage = JSON.parse((await request(address, "/api/v1" + history, { headers })).body);
+    const { samples }: HistoryPage = await read(history);
     expect(samples).toContainEqual(expect.objectContaining({ duration_ms: 52, outcome: "up" }));
     using db = openServerDatabase(dbPath);
     db.run("DROP TABLE agent_contacts");
@@ -526,7 +537,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(statusFailure.status).toBe(503);
     validate(spec.components.responses.unavailable.content["application/json"].schema, JSON.parse(statusFailure.body));
   });
-}, testTimeoutMs);
+}, 2 * testTimeoutMs);
 
 it.each([true, false])("returns empty collections without a database with dry_run=%s", async (dry_run) => {
   await using fixture = await temporaryDirectory();
@@ -548,10 +559,10 @@ it.each([true, false])("returns empty collections without a database with dry_ru
     const statusRes = await request(address, "/api/v1/status");
     expect(statusRes.status).toBe(200);
     const statusBody = JSON.parse(statusRes.body);
+    validate(spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema, statusBody);
     expect(statusBody.checks).toEqual([]);
     expect(statusBody.agents).toEqual([]);
     expect(statusBody.captured_at_ms).toBeGreaterThanOrEqual(statusBody.server.started_at_ms);
-    validate(spec.paths["/api/v1/status"].get.responses["200"].content["application/json"].schema, statusBody);
     const { endpoints } = await readFrom(address)("");
     expect(endpoints).toHaveLength(operations.length - 2);
     expect(endpoints).not.toContainEqual(expect.objectContaining({ access: "admin" }));

@@ -51,6 +51,7 @@ let flakyStartedAt = startedAt;
 const latency = (ms: number) => sleep(ms, undefined, { ref: false });
 
 const loopback = { hostname: "127.0.0.1", port: 0 };
+await using fixtures = new AsyncDisposableStack();
 const httpFixture = Bun.serve({
   ...loopback,
   idleTimeout: 60,
@@ -80,6 +81,7 @@ const httpFixture = Bun.serve({
     }
   },
 });
+fixtures.defer(() => httpFixture.stop(true));
 
 const socket = { data() {} };
 using tcpFixture = Bun.listen({ ...loopback, socket });
@@ -233,11 +235,11 @@ function measurements(i: number) {
 
 const serverUrl = `http://127.0.0.1:${port}`;
 const stopped = new AbortController();
-const reportSignal = AbortSignal.any([signal, stopped.signal]);
 
 async function sendReport(route: "heartbeat" | "results", token: string, data: unknown, label: string) {
   const response = await fetch(`${serverUrl}/api/v1/report/${route}`, {
-    method: "POST", signal: reportSignal, proxy: false, redirect: "manual",
+    method: "POST", proxy: false, redirect: "manual",
+    signal: AbortSignal.any([signal, stopped.signal, AbortSignal.timeout(2_000)]),
     headers: { "content-type": "application/json", authorization: "Bearer " + token },
     body: JSON.stringify(data),
   });
@@ -335,5 +337,4 @@ try {
   clearInterval(heartbeatTimer);
   lifetime.abort();
   await Promise.all([server?.exited, output?.done]);
-  await httpFixture.stop(true);
 }

@@ -1,8 +1,10 @@
 import { expect, it } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { nullable, record, shape, timestamp } from "../web/guards";
 import { binary, temporaryDirectory, runVigilo, testTimeoutMs } from "./fixtures";
 
+const isObservation = shape({ observed_at_ms: timestamp, evidence: nullable(record) });
 const service = `LoadState=loaded
 ActiveState=inactive
 Type=oneshot
@@ -27,7 +29,8 @@ ${body}
     );
     expect(exitCode).toBe(outcome === "healthy" ? 0 : 1);
     expect(stderr.toString()).not.toContain("private");
-    const result = JSON.parse(stdout.toString());
+    const result: unknown = JSON.parse(stdout.toString());
+    if (!isObservation(result)) throw new Error("invalid systemd observation");
     expect(result).toMatchObject({ unit, expectation: "oneshot", outcome, reason });
     expect(result.observed_at_ms).toBeGreaterThanOrEqual(before);
     expect(result.observed_at_ms).toBeLessThanOrEqual(Date.now());

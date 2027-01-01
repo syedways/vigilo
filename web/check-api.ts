@@ -11,7 +11,7 @@ function historyPath(detail: string, limit = HISTORY_PAGE_SIZE) {
 }
 
 export function readTrend(load: Load, id: string, limit: number) {
-  return load(historyPath(checkPath(id), limit), historyFor(id));
+  return load(historyPath(checkPath(id), limit), historyFor(id, limit));
 }
 
 function checkPath(id: string) {

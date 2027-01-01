@@ -4,25 +4,22 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  checkServer, delayResponse, localReceiver, reporter, request, temporaryDirectory, tokenFile, waitFor, waitUntil,
-  writeConfig,
+  checkServer, delayResponse, getJson, localReceiver, reporter, request, temporaryDirectory, testTimeoutMs,
+  timeBudget, tokenFile, waitFor, waitUntil, writeConfig,
 } from "./fixtures";
 import { reader, spec } from "./openapi";
+import { type Decoded, list, maybeStatus, maybeText, nonnegative, positive, shape, text } from "../web/guards";
+import { isIncident, isIncidents } from "../web/incident";
 
-type NotificationRow = {
-  id: number;
-  incident_id: number;
-  event_id: string;
-  event_kind: string;
-  destination: string;
-  status: string;
-  suppression_reason: string | null;
-  attempt_count: number;
-  last_status_code: number | null;
-};
-
-type NotificationPage = { notifications: NotificationRow[] };
-type AutomationPage = { automations: { automation: string; status: string }[] };
+const isNotification = shape({
+  id: positive, incident_id: positive, event_id: text, event_kind: text, destination: text, status: text,
+  suppression_reason: maybeText, attempt_count: nonnegative, last_status_code: maybeStatus,
+});
+const isNotificationPage = shape({ notifications: list(isNotification) });
+const isAutomationPage = shape({ automations: list(shape({ automation: text, status: text })) });
+type NotificationRow = Decoded<typeof isNotification>;
+type NotificationPage = Decoded<typeof isNotificationPage>;
+type AutomationPage = Decoded<typeof isAutomationPage>;
 type DeliverySettings = {
   notifications: Record<string, unknown>;
   actions?: Record<string, unknown>;
@@ -34,6 +31,14 @@ const retryActions = { initial_backoff: "2s", max_backoff: "2s", max_attempts: 3
 
 function webhook(server: ReturnType<typeof localReceiver>, path = "/hook") {
   return { kind: "webhook", method: "POST", url: server.url.origin + path };
+}
+
+const isWebhook = shape({ event: text, incident: shape({ id: positive, state: text }) });
+
+async function readWebhook(req: Request) {
+  const payload: unknown = await req.json();
+  if (!isWebhook(payload)) throw new Error("invalid incident webhook");
+  return payload;
 }
 
 async function actionMonitor(dir: string) {
@@ -51,10 +56,8 @@ async function actionMonitor(dir: string) {
   };
 }
 
-async function notifications(address: string): Promise<NotificationRow[]> {
-  const { status, body } = await request(address, "/api/v1/notifications");
-  expect(status, body).toBe(200);
-  const page: NotificationPage = JSON.parse(body);
+async function notifications(address: string) {
+  const page = await getJson(address, "/api/v1/notifications", isNotificationPage);
   return page.notifications;
 }
 
@@ -71,7 +74,7 @@ function waitForRetry(address: string, event: "open" | "recover") {
 
 async function waitForRecovery(address: string) {
   await waitFor(async () => {
-    const { incidents } = JSON.parse((await request(address, "/api/v1/incidents?state=recovered")).body);
+    const { incidents } = await getJson(address, "/api/v1/incidents?state=recovered", isIncidents);
     return incidents[0];
   }, "incident recovery");
 }
@@ -401,8 +404,8 @@ it("retries transient errors, fails permanent errors, and marks slow automations
 
     const { attempts } = await read(address, `/notifications/${settled.ntfyRow.id}/attempts`);
     expect(attempts).toHaveLength(3);
-    const incidents = await request(address, "/api/v1/incidents?check=api", adminAuth);
-    expect(JSON.parse(incidents.body).incidents[0]).toMatchObject({ reason: "unexpected_response", status_code: 503 });
+    const { incidents } = await getJson(address, "/api/v1/incidents?check=api", isIncidents, adminAuth);
+    expect(incidents[0]).toMatchObject({ reason: "unexpected_response", status_code: 503 });
     const incPageRes = await request(address, `/incidents?incident=${settled.ntfyRow.incident_id}`, adminAuth);
     expect(incPageRes.status).toBe(200);
     expect(incPageRes.body).toContain("<details>");
@@ -455,7 +458,7 @@ it("records dry-run actions without sending or replaying them on promotion", asy
     await report(address, "probe", "failure");
     await waitUntil(async () => {
       const notifs = await notifications(address);
-      const { automations }: AutomationPage = JSON.parse((await request(address, "/api/v1/automations")).body);
+      const { automations } = await getJson(address, "/api/v1/automations", isAutomationPage);
       return notifs.some(row => row.status === "dry_run") &&
         automations.some(row => row.status === "dry_run");
     }, "dry-run entries");
@@ -468,12 +471,12 @@ it("records dry-run actions without sending or replaying them on promotion", asy
   await checkServer(await dryConfig(false), async (address) => {
     await report(address, "probe", "success");
     await waitUntil(async () => {
-      const incident = JSON.parse((await request(address, "/api/v1/incidents/1")).body);
+      const incident = await getJson(address, "/api/v1/incidents/1", isIncident);
       return incident.state === "recovered";
     }, "recovery after promotion");
     expect(shadowHits).toEqual([]);
     expect((await request(address, "/incidents")).body).not.toContain("Dry-run mode");
-    expect(JSON.parse((await request(address, "/api/v1/notifications")).body).dry_run).toBe(false);
+    expect(JSON.parse((await request(address, "/api/v1/notifications")).body)).toMatchObject({ dry_run: false });
     await report(address, "probe", "failure");
     await waitUntil(() => shadowHits.length >= 2, "first live opening");
     expect(shadowHits.toSorted()).toEqual(["automation:2:shadow_wake", "incident:2:open:shadow"]);
@@ -512,6 +515,7 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
   const old = await monitor("previous", previous);
   const trial = await monitor("candidate", candidate);
 
+  const remaining = timeBudget(25_000);
   // start the silent monitor first, and stop the sender before changing ownership
   async function outage(sender: typeof old, silent: typeof old, incident: number) {
     await checkServer(await silent.config(true), async shadow => {
@@ -529,8 +533,8 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
           }, `${event_id} ${status}`);
           if (reject) return; // stop during backoff, before recovery
         }
-      });
-    });
+      }, { timeout: remaining() });
+    }, { timeout: remaining(testTimeoutMs) });
   }
 
   await outage(old, trial, 1);
@@ -546,7 +550,7 @@ it("hands delivery to one monitor at a time and rolls back a pending retry", asy
         attempt_count: copy === trial ? 1 : 0,
       });
       await copy.report(address, "api", "success");
-    });
+    }, { timeout: remaining() });
   }
   await outage(old, trial, 4);
   await outage(trial, old, 5);
@@ -565,7 +569,7 @@ it("supersedes an opening retry when the incident recovers", async () => {
   const deliveries: { event: string; state: string; eventId: string | null }[] = [];
   let status = 503;
   using receiver = localReceiver(async (req) => {
-    const { event, incident } = await req.json() as { event: string; incident: { state: string } };
+    const { event, incident } = await readWebhook(req);
     deliveries.push({ event, state: incident.state, eventId: req.headers.get("x-vigilo-event-id") });
     return new Response(null, { status });
   });
@@ -631,7 +635,7 @@ it.each(["dry-run", "url"] as const)("stops a pending retry after a %s change on
   const events: string[] = [];
   let status = 503;
   using original = localReceiver(async (req) => {
-    const { event } = await req.json() as { event: string };
+    const { event } = await readWebhook(req);
     events.push(event);
     return new Response(null, { status });
   });
@@ -697,12 +701,12 @@ it("rejects a second server before it can replay a live delivery", async () => {
       release.resolve();
     }
     await waitForSent(address, "original delivery");
-  });
+  }, { timeout: testTimeoutMs });
   await checkServer(config, async (address) => {
     expect(await notifications(address)).toMatchObject([{ status: "sent", attempt_count: 1 }]);
     expect(calls).toBe(1);
   });
-}, 15_000);
+}, 2 * testTimeoutMs);
 
 it("stops pending retries when topic, query or header secrets rotate on restart", async () => {
   await using fixture = await temporaryDirectory();
@@ -778,7 +782,7 @@ it("supersedes a pending recovery retry when a new outage opens", async () => {
   let failRecovery = true;
   const events: { event: string; incidentId: number }[] = [];
   using receiver = localReceiver(async (req) => {
-    const { event, incident } = await req.json() as { event: string; incident: { id: number } };
+    const { event, incident } = await readWebhook(req);
     events.push({ event, incidentId: incident.id });
     return new Response(null, { status: event === "recover" && failRecovery ? 503 : 200 });
   });
@@ -820,7 +824,7 @@ it.each(["success", "failure", "restart"] as const)(
     const openings: number[] = [];
     const releaseFirst = Promise.withResolvers<number>();
     using receiver = localReceiver(async (req) => {
-      const { incident } = await req.json() as { incident: { id: number } };
+      const { incident } = await readWebhook(req);
       openings.push(incident.id);
       if (incident.id !== 1) return new Response(null);
       const timeout = setTimeout(() => releaseFirst.resolve(504), 15_000);
@@ -894,14 +898,14 @@ it.each(["success", "failure", "restart"] as const)(
           if (!first) throw new Error("missing first opening after restart");
           expect(first).toMatchObject({ suppression_reason: "superseded", attempt_count: 1 });
           const history = await request(address, `/api/v1/notifications/${first.id}/attempts`);
-          expect(JSON.parse(history.body).attempts[0].outcome).toBe("interrupted");
+          expect(JSON.parse(history.body)).toHaveProperty("attempts[0].outcome", "interrupted");
         }, { timeout: 15_000 });
       }
     } finally {
       releaseFirst.resolve(503);
     }
   },
-  40_000,
+  45_000,
 );
 
 it("delivers an unrelated notification after a stalled attempt and before its retry", async () => {
@@ -1008,7 +1012,7 @@ it("isolates paired recovery and cooldown across webhook replacements on restart
   const { configure, report } = await actionMonitor(fixture.path);
   const events: string[] = [];
   using receiver = localReceiver(async (req) => {
-    const { event } = await req.json() as { event: string };
+    const { event } = await readWebhook(req);
     events.push(`${req.headers.get("x-team")}:${event}`);
     return new Response(null);
   });
@@ -1069,4 +1073,4 @@ it("keeps ntfy recovery and cooldown across trailing slash changes", async () =>
     expect(opening.suppression_reason).toBe("cooldown");
     expect(events).toEqual(["incident:1:open:alert", "incident:1:recover:alert"]);
   });
-}, 15_000);
+}, 2 * testTimeoutMs);

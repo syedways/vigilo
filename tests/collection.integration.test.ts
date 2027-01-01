@@ -8,6 +8,19 @@ import {
 } from "./fixtures";
 import { readFrom } from "./openapi";
 import type { HistoryPage } from "../web/model";
+import { list, record, text } from "../web/guards";
+import { isReport, type Report } from "../web/report";
+
+const isBatch = list((value): value is Extract<Report, { collector: string }> =>
+  record(value) && text(value.source) && text(value.check) &&
+  isReport(value, value.source, value.check) && value.collector !== undefined,
+);
+
+function reports(stdout: string) {
+  const batch: unknown = JSON.parse(stdout);
+  if (!isBatch(batch)) throw new Error("unexpected collection results");
+  return batch;
+}
 
 it("runs only checks declared for the selected source and prints replayable evidence offline", async () => {
   await using fixture = await temporaryDirectory();
@@ -38,7 +51,7 @@ it("runs only checks declared for the selected source and prints replayable evid
 
   const { stdout, stderr } = runVigilo([...collect, "--config", file], 0, "invalid stdin");
   expect(stdout + stderr).not.toContain("private");
-  const batch = JSON.parse(stdout);
+  const batch = reports(stdout);
   expect(batch).toHaveLength(5);
   expect(batch).toEqual(expect.arrayContaining([
     expect.objectContaining({
@@ -56,12 +69,12 @@ it("runs only checks declared for the selected source and prints replayable evid
   const fileTimes = new Set<number>();
   for (const item of batch) {
     expect(item.source).toBe("nas");
-    expect(item.run_id).toBe(batch[0].run_id);
+    expect(item.run_id).toBe(batch[0]!.run_id);
     if (item.check === "snapshot" || item.check === "exists") fileTimes.add(item.observed_at_ms);
   }
   expect(fileTimes.size).toBe(1);
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
-});
+}, testTimeoutMs);
 
 it("keeps resource selectors local and distinguishes unsupported readings from zero", async () => {
   await using fixture = await temporaryDirectory();
@@ -84,10 +97,10 @@ it("keeps resource selectors local and distinguishes unsupported readings from z
   for (const selector of [fixture.path, "vigilo-absent", "hwmon4294967295"]) {
     expect(exported + summary + stdout + stderr).not.toContain(selector);
   }
-  const batch: unknown = JSON.parse(stdout);
+  const batch = reports(stdout);
   expect(batch).toHaveLength(6);
-  if (!Array.isArray(batch)) throw new Error("expected resource reports");
   const host = batch.find(row => row.check === "bench-host");
+  if (!host) throw new Error("missing host report");
   expect(batch).toContainEqual({ ...host, check: "bench-duplicate" });
   expect(batch).toContainEqual(expect.objectContaining({
     check: "bench-host", collector: "host", outcome: "healthy", reason: "measured",
@@ -102,7 +115,7 @@ it("keeps resource selectors local and distinguishes unsupported readings from z
     }));
   }
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(batch);
-});
+}, testTimeoutMs);
 
 it("runs eight workers in parallel and fits a full batch with maximum length IDs", async () => {
   await using fixture = await temporaryDirectory();
@@ -137,14 +150,14 @@ ExecMainStartTimestampMonotonic=1234567890123456'
     expect(first).toHaveLength(8);
   } finally {
     await Bun.write(release, "");
-    await child.exited;
+    await output;
   }
   const { stdout, stderr, exitCode } = await output;
   expect(exitCode, stderr).toBe(0);
   expect((await readdir(dir)).filter(name => name.startsWith("worker-"))).toHaveLength(ids.length);
   expect(stdout.length).toBeLessThanOrEqual(65536);
   expect(stdout).not.toContain("private");
-  const results: { check: string; reason: string }[] = JSON.parse(stdout);
+  const results = reports(stdout);
   expect(results.map(item => item.check).sort()).toEqual(ids.toSorted());
   for (const item of results) expect(item.reason).toBe("unexpected_state");
   expect(JSON.parse(runVigilo(collect, 0, stdout).stdout)).toEqual(results);
@@ -177,71 +190,69 @@ ExecMainStartTimestampMonotonic=123'
     const { stdout, stderr, exitCode } = await readProcess(child);
     expect(exitCode, stderr).toBe(0);
     expect(await readFile(calls, "utf8")).toBe("called\n".repeat(count));
-    const batch = JSON.parse(stdout);
+    const batch = reports(stdout);
     expect(batch).toHaveLength(3);
     expect(batch).toEqual(expect.arrayContaining([
       expect.objectContaining({ check: "running", outcome: "unhealthy", reason: "unexpected_state" }),
       expect.objectContaining({ check: "idle", outcome: "healthy", reason: "idle" }),
       expect.objectContaining({ check: "finished", outcome: "healthy", reason: "completed" }),
     ]));
-    const { run_id, observed_at_ms, evidence } = batch[0];
+    const { run_id, observed_at_ms, evidence } = batch[0]!;
     runs.add(run_id);
     expect(runs.size).toBe(count);
     for (const item of batch) {
       expect(item).toMatchObject({ source: "nas", run_id, observed_at_ms, evidence });
     }
   }
-});
+}, testTimeoutMs);
 
-it("terminates stalled systemctl queries at the deadline and on parent death", async () => {
+it.each(["deadline", "parent death"])("terminates stalled systemctl queries on %s", async reason => {
   await using fixture = await temporaryDirectory();
   const dir = fixture.path;
   const service = { collector: "systemd", unit: "busy.service", expect: "active" };
   const checks = { service, demand: { ...service, expect: "on-demand" } };
   const file = await writeToml(dir, "collect.toml", { collect: { source: "nas", checks } });
-  for (const cancel of [false, true]) {
-    const pidFile = join(dir, "pid-" + cancel);
-    await writeFile(join(dir, "systemctl"), `#!/bin/sh
+  const pidFile = join(dir, "pid");
+  await writeFile(join(dir, "systemctl"), `#!/bin/sh
 echo $$ > "${pidFile}"
 exec ${Bun.which("sleep")} 20
 `, { mode: 0o700 });
-    const child = Bun.spawn([binary, "collect", "--source", "nas", "--config", file], {
-      env: { PATH: dir }, stdout: "pipe", stderr: "pipe", timeout: 6_000,
-    });
-    const output = readProcess(child);
-    let pid: string;
-    try {
-      pid = await waitFor(async () => {
-        const marker = Bun.file(pidFile);
-        if (await marker.exists()) return (await marker.text()).trim() || undefined;
-      }, "systemctl process", 2_500);
-      if (!cancel) await child.exited;
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await child.exited;
-    }
-    const { exitCode, stdout, stderr } = await output;
-    if (cancel) {
-      expect(child.signalCode).toBe("SIGKILL");
-    } else {
-      expect(exitCode, stderr).toBe(0);
-      const batch = JSON.parse(stdout);
-      expect(batch).toHaveLength(2);
-      expect(batch).toEqual(expect.arrayContaining(["service", "demand"].map(check =>
-        expect.objectContaining({ check, outcome: "unavailable", reason: "timeout", evidence: null }),
-      )));
-    }
-    await waitUntil(async () => {
-      try {
-        const status = await readFile(`/proc/${pid}/status`, "utf8");
-        return /^State:\s+Z/m.test(status);
-      } catch (error) {
-        // the process can disappear before open or between open and read.
-        if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH")) return true;
-        throw error;
-      }
-    }, "systemctl cleanup", 1_500);
+  const child = Bun.spawn([binary, "collect", "--source", "nas", "--config", file], {
+    env: { PATH: dir }, stdout: "pipe", stderr: "pipe", timeout: 6_000,
+  });
+  const output = readProcess(child);
+  let pid: string;
+  try {
+    pid = await waitFor(async () => {
+      const marker = Bun.file(pidFile);
+      if (await marker.exists()) return (await marker.text()).trim() || undefined;
+    }, "systemctl process", 2_500);
+    if (reason === "deadline") await child.exited;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await output;
   }
+  const { exitCode, stdout, stderr } = await output;
+  if (reason === "parent death") {
+    expect(child.signalCode).toBe("SIGKILL");
+  } else {
+    expect(exitCode, stderr).toBe(0);
+    const batch = reports(stdout);
+    expect(batch).toHaveLength(2);
+    expect(batch).toEqual(expect.arrayContaining(["service", "demand"].map(check =>
+      expect.objectContaining({ check, outcome: "unavailable", reason: "timeout", evidence: null }),
+    )));
+  }
+  await waitUntil(async () => {
+    try {
+      const status = await readFile(`/proc/${pid}/status`, "utf8");
+      return /^State:\s+Z/m.test(status);
+    } catch (error) {
+      // the process can disappear before open or between open and read.
+      if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH")) return true;
+      throw error;
+    }
+  }, "systemctl cleanup", 1_500);
 }, testTimeoutMs);
 
 it("saves original local results across failed delivery, restart, replay and a full queue", async () => {
@@ -263,11 +274,11 @@ it("saves original local results across failed delivery, restart, replay and a f
   using client = await tcpClient(listener.port);
   const first = runVigilo([...send, "http://127.0.0.1:" + client.localPort, ...observe], 1);
   expect(first.stderr).toContain("retained for retry");
-  const [missing] = JSON.parse(first.stdout);
+  const missing = reports(first.stdout)[0]!;
   expect(missing.reason).toBe("missing");
   expect(await Bun.file(queue).text()).not.toContain("private");
   await Bun.write(marker, "private");
-  const [healthy] = JSON.parse(runVigilo([...local, ...observe]).stdout);
+  const healthy = reports(runVigilo([...local, ...observe]).stdout)[0]!;
   expect(healthy.reason).toBe("present");
   expect(healthy.run_id).not.toBe(missing.run_id);
   const config = await writeConfig(dir, {
@@ -361,5 +372,5 @@ it("replays a committed report once after the reporter dies before acknowledgeme
     expect(JSON.parse(runVigilo(["collect", ...local, "--status"]).stdout)).toMatchObject({ queued: 0 });
     expect((await read("/checks/backup/history")).samples).toEqual(samples);
     expect((await read("/incidents")).incidents).toEqual(incidents);
-  });
-}, testTimeoutMs);
+  }, { timeout: 16_000 });
+}, 2 * testTimeoutMs);

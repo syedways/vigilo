@@ -1,7 +1,20 @@
 import { expect, it } from "bun:test";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, localReceiver, readProcess, temporaryDirectory, testTimeoutMs, waitUntil, writeConfig } from "./fixtures";
+import {
+  checkServer, delayResponse, localReceiver, readProcess, request, temporaryDirectory, testTimeoutMs, waitUntil, writeConfig,
+} from "./fixtures";
+
+it("cancels a request before delivery when its caller has already stopped", async () => {
+  let delivered = false;
+  using receiver = localReceiver(() => {
+    delivered = true;
+    return new Response("unexpected");
+  });
+  const signal = AbortSignal.abort(new Error("caller stopped"));
+  await expect(request(receiver.url.origin, "/", { signal })).rejects.toThrow("caller stopped");
+  expect(delivered).toBe(false);
+});
 
 it("passes only the requested environment to test clients", async () => {
   await using dir = await temporaryDirectory();
@@ -94,4 +107,16 @@ it("stops demo startup at a redirected heartbeat", async () => {
   const error = await demo(receiver.url.port, receiver.url.origin);
   expect(paths).toEqual(["/api/v1/report/heartbeat"]);
   expect(error).toContain("dedi heartbeat failed with HTTP 307");
+}, testTimeoutMs);
+
+it("times out a stalled demo heartbeat before the server exits", async () => {
+  const paths: string[] = [];
+  using receiver = localReceiver(async req => {
+    paths.push(new URL(req.url).pathname);
+    await delayResponse(req, 3_000);
+    return new Response(null, { status: 503 });
+  });
+  const error = await demo(receiver.url.port, receiver.url.origin);
+  expect(paths).toEqual(["/api/v1/report/heartbeat"]);
+  expect(error).toContain("TimeoutError");
 }, testTimeoutMs);

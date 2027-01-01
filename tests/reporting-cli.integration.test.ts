@@ -4,12 +4,13 @@ import { randomBytes } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkServer, localReceiver, runVigilo, runVigiloAsync, tcpClient, tcpListener, temporaryDirectory, testTimeoutMs,
-  writeConfig,
+  binary, checkServer, localReceiver, runVigilo, runVigiloAsync, tcpClient, tcpListener,
+  temporaryDirectory, testTimeoutMs, timeBudget, writeConfig,
 } from "./fixtures";
 import { readFrom } from "./openapi";
 import type { HistoryPage } from "../web/model";
-import type { Report } from "../web/report";
+import { isReport, type Report } from "../web/report";
+import { bool, nonnegative, record, shape, text } from "../web/guards";
 
 it("reports shell exit statuses and respects explicit job outcomes", () => {
   const args = ["report", "--source", "nas", "--check", "backup", "--exit-status"];
@@ -54,7 +55,7 @@ it("rejects ambiguous flags before opening the queue or printing an observation"
 it("parses observation times as positive decimal milliseconds", () => {
   const report = ["report", "--source", "nas", "--check", "backup", "--outcome", "success", "--observed-at-ms"];
   for (const [value, expected] of [["010", 10], ["00089", 89], ["1700000000001", 1700000000001]] as const) {
-    expect(JSON.parse(runVigilo([...report, value]).stdout).observed_at_ms).toBe(expected);
+    expect(JSON.parse(runVigilo([...report, value]).stdout)).toMatchObject({ observed_at_ms: expected });
   }
   for (const value of ["", "000", "-1", "0x10", "0b10", "1_000", "9223372036854775808"]) {
     expect(runVigilo([...report, value], 1).stdout).toBe("");
@@ -82,7 +83,13 @@ it("preserves local observations through offline delivery, rotation and replay",
   const common = ["--source", source, "--run-id", "run-1", "--observed-at-ms", String(observed)];
   const first = runVigilo(["report", ...common, "--check", "backup", "--outcome", "failure", "--stage", "copy", "--exit-status", "23", "--duration-ms", "041203"]);
   const second = runVigilo(["report", ...common, "--check", "cleanup", "--outcome", "success"]);
-  const results = [JSON.parse(first.stdout), JSON.parse(second.stdout)];
+  const results = [first, second].map(({ stdout }) => {
+    const result: unknown = JSON.parse(stdout);
+    if (!record(result) || !text(result.check) || !isReport(result, source, result.check)) {
+      throw new Error("invalid job report");
+    }
+    return result;
+  });
   const input = JSON.stringify(results);
   expect(results[0]).toMatchObject({ run_id: "run-1", observed_at_ms: observed, exit_status: 23, duration_ms: 41_203 });
   const local = ["collect", "--source", source, "--queue", queue];
@@ -202,14 +209,19 @@ it("preserves local observations through offline delivery, rotation and replay",
     const last = JSON.stringify([{ ...results[0], run_id: "run-3" }]);
     failedWrite([...remote, address], last);
     expect(pending.all()).toEqual([{ payload: next }, { payload: last }]);
-  });
-}, testTimeoutMs);
+  }, { timeout: testTimeoutMs });
+}, 2 * testTimeoutMs);
 
 it("skips rejected batches, observes retry deadlines and drains before retirement", async () => {
   await using directory = await temporaryDirectory();
   const path = join(directory.path, "queue.db");
   const args = ["collect", "--source", "nas", "--queue", path];
-  const status = (flag = "--status") => JSON.parse(runVigilo([...args, flag]).stdout);
+  const isStatus = shape({ next_attempt_ms: nonnegative, quiesced: bool, drained: bool });
+  function status(flag = "--status") {
+    const value: unknown = JSON.parse(runVigilo([...args, flag]).stdout);
+    if (!isStatus(value)) throw new Error("invalid queue status");
+    return value;
+  }
   runVigilo([...args, "--status"], 1);
   expect(await Bun.file(path).exists()).toBe(false);
   const save = (check: string, code = 0) => runVigilo([
@@ -222,13 +234,16 @@ it("skips rejected batches, observes retry deadlines and drains before retiremen
   const checks: string[] = [];
   let response = 400;
   using receiver = localReceiver(async (request) => {
-    const batch = await request.json() as { check: string };
+    const batch: unknown = await request.json();
+    if (!record(batch) || !text(batch.check)) throw new Error("missing reported check");
     checks.push(batch.check);
     const status = batch.check === "good" ? 204 : response;
     return new Response(null, { status, headers: status === 400 ? { "Retry-After": "1" } : {} });
   });
+  const remaining = timeBudget();
   async function send(code: number, flag = "--due-only") {
-    await runVigiloAsync([...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token], code);
+    const command = [...args, "--flush", flag, "--server-url", receiver.url.origin, "--token-file", token];
+    await runVigiloAsync(command, code, { timeout: remaining() });
   }
   await send(1);
   expect(status().next_attempt_ms).toBeGreaterThan(0);

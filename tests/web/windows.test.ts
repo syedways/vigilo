@@ -188,6 +188,15 @@ describe("Dashboard result windows", () => {
     expect(ui.get(".recent svg").getAttribute("aria-label")).toBe("1 of 2 passed");
   });
 
+  it("rejects an oversized result window and retries at the requested limit", async () => {
+    const samples = Array.from({ length: 16 }, () => pass);
+    using ui = await inventoryPage([check], () => result(samples));
+    await inventoryWindow(15, "History unavailable");
+    samples.pop();
+    await ui.refresh();
+    expect(ui.get(".recent svg").getAttribute("aria-label")).toBe("15 of 15 passed");
+  });
+
   it("retains the observed collector identity across window changes", async () => {
     const latest = job("storage", 3, false);
     let collector = "file";

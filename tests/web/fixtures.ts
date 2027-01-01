@@ -8,6 +8,8 @@ import { initResources } from "../../web/resources";
 import { initIncidents } from "../../web/incidents";
 import { initSources } from "../../web/sources";
 import { type FetchPage, POLL_INTERVAL_MS } from "../../web/connection";
+import type { Incident } from "../../web/incident";
+import type { CheckInfo, ServerInfo } from "../../web/model";
 import type { Readiness } from "../../web/readiness";
 
 declare global {
@@ -32,7 +34,7 @@ export const statusPath = "/api/v1/status?view=summary";
 export const overviewPath = "/api/v1/incidents?state=firing&limit=3";
 export const readinessPath = "/api/v1/readiness";
 export const sampleDefaults = { result: null, reason: null, detail: null, status_code: null, tls_expires_at_ms: null };
-export const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true };
+export const server = { started_at_ms: 0, uptime_ms: 10, startup_grace_ms: 100, in_startup_grace: true } satisfies ServerInfo;
 export const invalidDiagnostics = ["", "x".repeat(257), "é".repeat(128) + "x", "\ud800", "\0"];
 export const evidenceFields = {
   source: "host", reason: null, status_code: null, detail: null, suppressed_by: null, silenced_by: null,
@@ -53,8 +55,10 @@ export const emptyIncidents = { incidents: [], next_cursor: null };
 export const incident = {
   ...incidentFields, id: 4, check_name: "Backup", state: "firing", reason: "missing_report",
   opened_at_ms: 1000, last_evidence_at_ms: 2000,
-};
-export const backup = { id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null };
+} satisfies Incident;
+export const backup = {
+  id: "backup", name: "Backup", kind: "reported", group: null, link: null, stale: true, latest: null,
+} satisfies CheckInfo;
 
 export const ready = {
   ready: true,

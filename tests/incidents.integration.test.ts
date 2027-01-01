@@ -2,7 +2,10 @@ import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { checkServer, reporter, request, runVigilo, temporaryDirectory, waitUntil, writeConfig } from "./fixtures";
+import {
+  checkServer, getJson, reporter, request, runVigilo, temporaryDirectory, testTimeoutMs, waitUntil, writeConfig,
+} from "./fixtures";
+import { bool, list, shape, text } from "../web/guards";
 import { reader, spec } from "./openapi";
 
 it("tracks incidents across flapping, restart, recovery, dependencies, silences, and scopes", async () => {
@@ -209,8 +212,8 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(childIncident.state).toBe("firing");
     expect(childIncident.suppressed_by).toBe("gw");
     expect(childIncident.silenced_by).toBe("active_child");
-    const childHistory = JSON.parse((await request(address, "/api/v1/checks/child/history", monAuth)).body);
-    expect(childHistory.samples[0].outcome).toBe("down");
+    const childHistory = await request(address, "/api/v1/checks/child/history", monAuth);
+    expect(JSON.parse(childHistory.body)).toHaveProperty("samples[0].outcome", "down");
 
     const incidentPaths = Object.keys(spec.paths).filter(
       (path) => path.includes("/incidents") || path.includes("/silences") || path.endsWith("/incident"),
@@ -221,7 +224,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   // Removing all checks keeps persisted incident history and UI available.
   await writeConfig(dir, makeConfig("Renamed API", false));
   await checkServer(configPath, async (address) => {
-    expect(JSON.parse((await request(address, "/api/v1/checks", monAuth)).body).checks).toEqual([]);
+    expect(JSON.parse((await request(address, "/api/v1/checks", monAuth)).body)).toHaveProperty("checks", []);
     await readValidated(address, "/checks/api/incident", 404);
     const persistedList = await readValidated(address, "/incidents");
     expect(persistedList.incidents.some((i: { id: number }) => i.id === firstIncidentId)).toBe(true);
@@ -244,7 +247,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
   });
   const invalid = runVigilo(["server", invalidStorageConfig], 1);
   expect(invalid.stderr).toContain("inspect server database");
-}, 40_000);
+}, 25_000 + 30_000 + 2 * testTimeoutMs);
 
 it("rotates and revokes reader credentials over SIGHUP without interrupting other clients", async () => {
   await using fixture = await temporaryDirectory();
@@ -283,9 +286,10 @@ it("rotates and revokes reader credentials over SIGHUP without interrupting othe
     expect(await getStatus("/api/v1/server", tokSteady)).toBe(200);
 
     // Retire previous token and revoke candidate (removing candidate's token file) via SIGHUP.
-    const silences = async () => JSON.parse((await request(address, "/api/v1/silences", {
+    const isSilences = shape({ silences: list(shape({ id: text, active: bool })) });
+    const silences = async () => (await getJson(address, "/api/v1/silences", isSilences, {
       headers: { authorization: "Bearer " + tokPrimary },
-    })).body).silences;
+    })).silences;
     expect(await silences()).toEqual([]);
     await writeReadersConfig(true);
     await rm(join(dir, "revoked_tok"));
