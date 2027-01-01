@@ -38,13 +38,16 @@ command("sysctl", "-w", "vm.panic_on_oom=2")
 check("incompatible", "refused")
 assert Path("/proc/sys/vm/panic_on_oom").read_text().strip() == "2"
 command("sysctl", "-w", "vm.panic_on_oom=0")
-subprocess.run(["python", "-u", "/etc/isolation/installed.py"], timeout=120, check=True)
-subprocess.run(["python", "-u", "/etc/isolation/units.py"], timeout=120, check=True)
+for script in ("installed", "units"):
+    started = time.monotonic()
+    subprocess.run(["python", "-u", f"/etc/isolation/{script}.py"], timeout=120, check=True)
+    print(script, f"completed in {time.monotonic() - started:.2f}s")
 check("bash", name="bash")
 check("python", name="python")
 check("malformed-json", "invalid", name="python")
 check("missing-json", "invalid", name="python")
 check("failed-json", "invalid", 23, name="python")
+started = time.monotonic()
 for fault in (
     "silent",
     "empty",
@@ -64,6 +67,7 @@ for fault in (
     "revised",
 ):
     check(fault, "refused")
+print("refusal checks", f"completed in {time.monotonic() - started:.2f}s")
 # a silent helper has a one-second budget. an explicit setup failure
 # should return promptly even with the normal thirty-second task budget.
 for scenario, expected in (("short-silent", "timeout"), ("socket-error", "refused")):

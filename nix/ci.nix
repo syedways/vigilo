@@ -26,7 +26,7 @@ let
 in
 assert selected != { };
 builtins.mapAttrs (
-  _name: check:
+  name: check:
   assert check.type == "derivation";
-  check
+  builtins.trace "CI input ${name}: ${check.drvPath}" check
 ) selected

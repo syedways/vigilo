@@ -111,13 +111,12 @@ jobs:
 
       - name: Test and build
         if: ${{ matrix.check == 'Test and build' }}
-        run: mise run test:all
+        # Both tasks share test:deps. Wait for installation and the built binary.
+        run: "mise run test:all ::: ci:chromium"
 
       - name: Test the embedded dashboard in Chromium
         if: ${{ matrix.check == 'Test and build' }}
-        run: |
-          mise exec -- bun run --cwd tests --bun playwright install --with-deps --only-shell chromium
-          mise run test:browser
+        run: mise run test:browser
 
       - name: Warm Go caches
         id: warm
