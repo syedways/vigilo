@@ -196,6 +196,11 @@ run = [
   'bun test --parallel="${VIGILO_INTEGRATION_TEST_WORKERS:-4}" ./tests/*.integration.test.ts',
 ]
 
+[tasks."ci:chromium"]
+description = "Install Chromium and its system dependencies on the CI runner"
+depends = ["test:deps"]
+run = "bun run --cwd tests --bun playwright install --with-deps --only-shell chromium"
+
 [tasks."test:browser"]
 description = "Run the Chromium dashboard tests against the built Vigilo binary"
 run = '''
