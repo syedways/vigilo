@@ -15,6 +15,7 @@ import {
 } from "./charts";
 import { setFilter, viewParams } from "./controls";
 import { inventory } from "./inventory";
+import { type Incident, overviewSources } from "./incident";
 import { readChecks, readOlderHistory } from "./check-api";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
@@ -41,6 +42,7 @@ interface Loaded {
   kind: "latest" | "paged";
   id: string;
   detail: CheckDetail;
+  incident: Incident | undefined;
   contact?: ContactTiming | undefined;
   samples: HistorySample[];
   cursor: string | null;
@@ -62,6 +64,7 @@ function refreshSelection(
   issued: Selection,
   current: Selection,
   detail: CheckDetail,
+  incident: Loaded["incident"],
   history: HistoryPage,
   contact?: ContactTiming,
 ): Selection {
@@ -76,12 +79,13 @@ function refreshSelection(
     const tail = current.samples.filter(retained);
     // a full panel may have truncated its last page. restart if it shrinks or a poll skips a page.
     if ((current.samples.length < MAX_HISTORY_SAMPLES || tail.length === MAX_HISTORY_SAMPLES) && overlaps(recent, tail))
-      return { ...current, detail, contact, cutoff, samples: mergeHistorySamples(recent, tail) };
+      return { ...current, detail, incident, contact, cutoff, samples: mergeHistorySamples(recent, tail) };
   }
   return {
     kind: "latest",
     id: detail.id,
     detail,
+    incident,
     contact,
     samples: mergeHistorySamples(recent),
     cursor: history.next_cursor,
@@ -197,6 +201,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const timing = detail?.job_timing;
     const signature = JSON.stringify([
       services,
+      selected?.incident,
       state.selection.id,
       contact?.last_contact_ms,
       timing ? { ...source, job_timing: { ...timing, captured_at_ms: undefined } } : source,
@@ -234,6 +239,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         expanded={expanded}
         source={source}
         detail={detail}
+        incident={selected?.incident}
         contact={contact}
         services={services}
         tls={tls}
@@ -378,9 +384,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       }
       const [result] = await reads;
       if (result.status === "rejected") throw result.reason;
-      const [status, detail, history] = result.value;
+      const [summary, detail, history, active] = result.value;
+      const { status } = summary;
+      const incident = active.open.get(target);
       const validate = (current: Selection) => {
-        const next = prepareBindings(known, status.checks);
+        const sources = overviewSources(status.checks, active, known.sources, []);
+        const next = prepareBindings(known, status.checks, { sources, incidents: active.incidents });
         let timing: ContactTiming | undefined;
         if (detail && history) {
           bindDetail(next, status.checks, detail);
@@ -398,7 +407,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
             ...evidence(current),
           ]);
           if (kind) next.kinds.set(detail.id, kind);
-        } else if (target && (detail || history || next.sources.has(target))) {
+        } else if (target && (detail || history || status.checks.some((check) => check.id === target))) {
           // A partial miss can be a race between snapshots. Only drop a confirmed removal.
           throw new Error("Inconsistent check removal");
         }
@@ -424,7 +433,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
             (next_cursor !== from.cursor && !overlaps(history.samples, from.samples, retained_since_ms)))
         )
           cancelPage();
-        state.selection = refreshSelection(issued, current, detail, history, timing);
+        state.selection = refreshSelection(issued, current, detail, incident, history, timing);
       } else if (target) {
         setFilter(doc, "check", "");
         setFilter(doc, "from", "");
@@ -435,10 +444,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
       commitBindings(known, next);
       state.server = status.server;
-      state.checks = status.checks;
+      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id)?.id }));
       // Advance the generation even without list reads. A newer result can arrive in detail.
       groups.recent.update(state.selection.id ? undefined : background(), known, beforeCommit);
       updateView(returning);
+      return summary;
     },
   });
   if (!live) return;

@@ -3,6 +3,9 @@
 @import "./details.css" layer(components);
 
 @layer components {
+  [data-check-settings] [data-focus="samples"] table {
+    min-width: 51rem;
+  }
   .history-section > .history-header {
     margin-bottom: 0.65rem;
   }

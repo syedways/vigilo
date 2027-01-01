@@ -223,6 +223,7 @@ export function groupRenderer(
       kind,
       latest,
       check.stale,
+      check.open,
       !latest && state.server?.in_startup_grace,
       http,
       !!recent.limit,
@@ -242,6 +243,11 @@ export function groupRenderer(
         <>
           <td {...observation} data-field="outcome" class="outcome" data-label="Status">
             {pill(checkOutcomeLabel(check, state.server?.in_startup_grace), checkOutcomeTone(check))}
+            {check.open && (
+              <a data-focus={"open:" + check.id} href={"/incidents?incident=" + check.open}>
+                Open #{check.open}
+              </a>
+            )}
             {recent.limit > 0 && reason && <small class="check-reason">{reason}</small>}
           </td>
           {!recent.limit && (

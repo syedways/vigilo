@@ -34,6 +34,8 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export type HistorySample = Sample & { id: number };
 
 export interface CheckInfo<T = SampleSummary> {
+  /** Joined from the validated open-incident list, independent of the latest result. */
+  open?: number | undefined;
   id: string;
   name: string;
   kind: "http" | "tcp" | "reported" | "agent";
@@ -160,7 +162,7 @@ export type Tone = "ok" | "warn" | "bad";
 const UNGROUPED_KEY = "__ungrouped__";
 
 export function checkGroup(check: CheckInfo): StatusGroup {
-  if (check.stale) return "attention";
+  if (check.open || check.stale) return "attention";
   if (!check.latest) return "pending";
   return check.latest.outcome === "up" ? "up" : "attention";
 }
@@ -210,7 +212,7 @@ export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): str
 
 export function checkOutcomeTone(check: CheckInfo): Tone {
   if (check.latest?.outcome === "down") return "bad";
-  return check.latest?.outcome === "up" && !check.stale ? "ok" : "warn";
+  return check.latest?.outcome === "up" && !check.stale && !check.open ? "ok" : "warn";
 }
 
 const REPORTED_REASONS = {

@@ -57,6 +57,7 @@ function incidentApi(routes: Record<string, Route>) {
     const { pathname, searchParams } = new URL(path, window.location.href);
     const read = routes[pathname];
     if (read) return read(searchParams, options);
+    if (pathname.startsWith("/api/v1/checks/")) return jsonResponse({ id: pathname.split("/")[4], group: null });
     if (pathname.endsWith("/transitions")) return page({ transitions: [] });
     if (pathname === "/api/v1/notifications") return page({ notifications: [] });
     if (pathname === "/api/v1/automations") return page({ automations: [] });
@@ -128,7 +129,7 @@ describe("Incidents dashboard", () => {
     expect(Array.from(row.querySelectorAll(".history-header small span"), span => span.textContent))
       .toEqual(["backup-14", "Source host-14"]);
     expect(get(".card-label", row).textContent).toContain("Duration 1s");
-    expect(get('[data-tone="bad"]', row).textContent).toBe("1 failed");
+    expect(get('[data-tone="bad"]', row).textContent).toBe("1 notification failed");
     expect(get("time[data-relative]", row).getAttribute("datetime")).toBe("1970-01-01T00:00:02.000Z");
     get("button", row).click();
     expect(get('[data-field="opened"] time', row).title).toBe(localTime(1000));
@@ -395,7 +396,7 @@ describe("Incidents dashboard", () => {
     expect(document.activeElement).toBe(fields());
     expect(fields().getAttribute("aria-expanded")).toBe("true");
     const original = ui.main.textContent;
-    expect(original.match(/2 failed/g)).toHaveLength(2);
+    expect(original.match(/2 notifications failed/g)).toHaveLength(2);
     firingRows.push(open);
     await refreshAndExpect(live, "Disconnected");
     expect(ui.main.textContent).toBe(original);
@@ -422,7 +423,7 @@ describe("Incidents dashboard", () => {
     expect(requests.some(p => p.endsWith("/attempts"))).toBe(false);
     const text = ui.main.textContent;
     const failedCounts = Array.from(ui.main.querySelectorAll('.incident-row [data-tone="bad"]'), node => node.textContent);
-    expect(failedCounts).toContain("2 failed");
+    expect(failedCounts).toContain("2 notifications failed");
     expect(failedCounts.join()).not.toContain("automation ok");
     expect(text).toContain("Dry-run mode");
     expect(text).toContain("Planned window");
@@ -430,6 +431,30 @@ describe("Incidents dashboard", () => {
     expect(ui.get('[data-list="silences"] time').title).toBe(localTime(0));
     expect(text).toContain(shortTime(0) + " to ");
     expect(text).toContain("Until " + shortTime(now));
+  });
+
+  it("distinguishes historical suppression, active group maintenance and removed checks", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    const maintenance = { reason: null, starts_at_ms: null, ends_at_ms: now, expired: false, checks: ["backup"], groups: [] };
+    let removed = false;
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents/4": () => jsonResponse({ ...incident, silenced_by: "old" }),
+      "/api/v1/checks/backup": () => removed ? jsonResponse({}, 404) : jsonResponse({ id: "backup", group: "edge" }),
+      "/api/v1/silences": () => page({ silences: [
+        { ...maintenance, id: "old", active: false, expired: true },
+        { ...maintenance, id: "new", active: true, checks: [], groups: ["edge"] },
+      ] }),
+      "/api/v1/action-summaries": () => summaries([4]),
+    }));
+    await live.refresh();
+    expect(ui.main.textContent).toContain("Silenced then by old");
+    expect(ui.main.textContent).toContain("Maintenance now · new");
+    expect(ui.get("#incident-check-4").getAttribute("href")).toBe("/checks?check=backup");
+    removed = true;
+    await live.refresh();
+    expect(ui.main.textContent).toContain("Removed check");
+    expect(ui.main.textContent).not.toContain("Maintenance now");
+    expect(ui.main.querySelector("#incident-check-4")).toBeNull();
   });
 
   it("validates only the requested incident and its actions and retains the last consistent detail", async () => {
@@ -446,7 +471,7 @@ describe("Incidents dashboard", () => {
     });
     await nextTurn();
     expect(requests).toEqual([
-      "/api/v1/incidents/2", "/api/v1/action-summaries?incidents=2", "/api/v1/incidents/2/transitions",
+      "/api/v1/incidents/2", "/api/v1/checks/backup", "/api/v1/silences", "/api/v1/action-summaries?incidents=2", "/api/v1/incidents/2/transitions",
       "/api/v1/notifications?incident=2", "/api/v1/automations?incident=2", "/api/v1/incidents/2",
     ]);
     expect(ui.main.querySelector("#incident-list, [data-list=silences]")).toBeNull();
@@ -463,7 +488,7 @@ describe("Incidents dashboard", () => {
     transitions.splice(2);
     await live.refresh();
     const original = ui.main.textContent;
-    expect(original.match(/2 failed/g)).toHaveLength(1);
+    expect(original.match(/2 notifications failed/g)).toHaveLength(1);
     const detail = ui.get("#incident-detail");
     const conflicts = [
       [step, { check_id: "other" }], [message, { check_id: "other" }], [executions[0]!, { check_id: "other" }],
@@ -480,15 +505,15 @@ describe("Incidents dashboard", () => {
       Object.assign(row, before);
     }
     await refreshAndExpect(live, "Live");
-    expect(ui.main.querySelector("#incident-check-2")?.getAttribute("href")).toBe("/checks?q=backup");
+    expect(ui.main.querySelector("#incident-check-2")?.getAttribute("href")).toBe("/checks?check=backup");
     const text = ui.main.textContent;
     expect(ui.get('[data-owner="notification:7"] .pill').dataset.tone).toBe("bad");
     expect(ui.get('[data-owner="automation:1"]').textContent).toContain("HTTP GET");
     expect(ui.get('[data-owner="automation:1"] .pill').dataset.tone).toBe("ok");
     expect(ui.get('[data-owner="automation:2"] .pill').dataset.tone).toBe("bad");
     expect(ui.get('[data-owner="automation:3"] .pill').dataset.tone).toBe("warn");
-    for (const part of ["Dry-run mode", "future_code", "private evidence", "2 failed, 1 automation ok",
-      "Suppressed by router", "Silenced by deploy", "Next reminder",
+    for (const part of ["Dry-run mode", "future_code", "private evidence", "2 notifications failed, 1 automation ok",
+      "Suppressed then by router", "Silenced then by deploy", "Next reminder",
       "Uncertain", "Suppressed", "Dry run", "Succeeded"]) expect(text).toContain(part);
     expect(ui.get(".timeline time").textContent).toBe(shortTime(now - 500));
     expect(ui.get(".timeline time").title).toBe(localTime(now - 500));
@@ -662,7 +687,7 @@ describe("Incidents dashboard", () => {
     expect(ui.main.textContent).toContain("No incidents match the active filters.");
   });
 
-  it("preserves a newer draft when polling resumes after a failed Apply", async () => {
+  it.each(["Apply", "Back"])("preserves a newer draft when polling resumes after a failed %s", async action => {
     using ui = createDomHarness("incidents", "http://localhost/incidents");
     const check = ui.get<HTMLInputElement>("[name=check]");
     let offline = false;
@@ -673,7 +698,8 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     offline = true;
     check.value = "first";
-    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    if (action === "Back") ui.triggerPopState("/incidents?check=first");
+    else ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
     await nextTurn();
     expect(ui.banner.textContent).toContain("Showing the previous view");
     check.focus();
@@ -681,9 +707,37 @@ describe("Incidents dashboard", () => {
     check.dispatchEvent(new Event("input", { bubbles: true }));
     offline = false;
     await live.refresh();
-    expect(window.location.search).toBe("");
+    expect(window.location.search).toBe(action === "Back" ? "?check=first" : "");
     expect(check.value).toBe("second");
     expect(document.activeElement).toBe(check);
+  });
+
+  it("restores the displayed filters in the URL when Apply supersedes a failed Back", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?check=a");
+    let offline = false;
+    ui.start(incidentApi({
+      "/api/v1/incidents": () => offline ? unavailable() : page({ incidents: [] }),
+      "/api/v1/action-summaries": () => summaries([]),
+    }));
+    await nextTurn();
+    offline = true;
+    ui.triggerPopState("/incidents?check=b");
+    await nextTurn();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expect(window.location.search).toBe("?check=b");
+    const check = ui.get<HTMLInputElement>("[name=check]");
+    check.value = "a";
+    check.dispatchEvent(new Event("input", { bubbles: true }));
+    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expect(window.location.search).toBe("?check=b");
+    offline = false;
+    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(window.location.search).toBe("?check=a");
+    expect(check.value).toBe("a");
+    expect(ui.live.dataset.state).toBe("live");
   });
 
   it("keeps the filtered list and its URL through a failed detail read and commits them on retry", async () => {
@@ -994,7 +1048,7 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.main.querySelector("#incident-4")).toBeNull();
-    expect(ui.get(".action-counts").textContent).toContain("102 sent");
+    expect(ui.get(".action-counts").textContent).toContain("102 notifications sent");
     expect(ui.get(".detail-header .pill").textContent).toBe("Recovered");
   });
 
@@ -1015,7 +1069,7 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
     expect(ui.main.querySelector("#incident-3")).toBeNull();
-    expect(ui.main.textContent).not.toContain("2 sent");
+    expect(ui.main.textContent).not.toContain("2 notifications sent");
     await live.refresh();
     expect(ui.get("#incident-4").textContent).toStartWith("#4 ");
   });
@@ -1147,20 +1201,20 @@ describe("Incidents dashboard", () => {
     }));
     await nextTurn();
     expect(reads).toBe(2);
-    expect(ui.main.textContent).toContain("1 sent, 1 automation pending");
+    expect(ui.main.textContent).toContain("1 notification sent, 1 automation pending");
     expect(ui.main.textContent).toContain("In flight");
     sent = -1;
     await live.refresh();
     expect(ui.live.textContent).toContain("Disconnected");
-    expect(ui.main.textContent).toContain("1 sent, 1 automation pending");
-    expect(ui.main.textContent).not.toContain("2 failed");
+    expect(ui.main.textContent).toContain("1 notification sent, 1 automation pending");
+    expect(ui.main.textContent).not.toContain("2 notifications failed");
     sent = 1;
     expect(reads).toBe(3);
     automationFailed = true;
     staleAutomation = true;
     await live.refresh();
     expect(reads).toBe(5);
-    expect(ui.main.textContent).toContain("1 sent, 1 automation failed");
+    expect(ui.main.textContent).toContain("1 notification sent, 1 automation failed");
     expect(ui.main.textContent).not.toContain("In flight");
     missingNotification = true;
     await live.refresh();
@@ -1168,7 +1222,7 @@ describe("Incidents dashboard", () => {
     olderNotifications = true;
     await live.refresh();
     expect(reads).toBe(10);
-    expect(ui.main.textContent).toContain("2 sent, 1 automation failed");
+    expect(ui.main.textContent).toContain("2 notifications sent, 1 automation failed");
     expect(ui.main.textContent).toContain("Older notifications");
     expect(ui.live.textContent).toContain("Live");
   });
@@ -1320,7 +1374,7 @@ describe("Incidents dashboard", () => {
         </details>
       </article>
       <h2 data-parent="4:backup:host:1000">#4 Backup</h2>
-      <a id="incident-check-4" href="/checks?q=backup">Find check</a>
+      <a id="incident-check-4" href="/checks?check=backup">Find check</a>
       <a id="incident-source-4" href="/reporting/sources?q=host">Source</a>`);
     const incidents = elevenIncidents();
     const parent = incidents[0]!;

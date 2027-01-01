@@ -55,7 +55,7 @@ async function inventoryPage(
     panel.innerHTML = `<table><tbody>${initial.rows}</tbody></table>`;
   }
   const paths: string[] = [];
-  const live = ui.start(async (path, { signal }) => {
+  const live = ui.startChecks(async (path, { signal }) => {
     paths.push(path);
     if (path === readinessPath && readiness) return readiness();
     if (path === overviewPath) return jsonResponse(emptyIncidents);

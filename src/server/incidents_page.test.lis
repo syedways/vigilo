@@ -319,7 +319,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert incident.contains("data-parent='4:api:server:1000'")
   assert incident.contains("Source Vigilo server")
   assert !incident.contains("<td>Open</td>")
-  let counts = "<span data-tone='warn'>1 pending</span>, <span data-tone='bad'>99 failed</span>, 1 dry run, 100 automation ok, 1 automation dry run"
+  let counts = "<span data-tone='warn'>1 notification pending</span>, <span data-tone='bad'>99 notifications failed</span>, 1 notification dry run, 100 automation ok, 1 automation dry run"
   assert incident.contains(counts)
 
   let (code, body) = get_page(handler, "/incidents?incident=4")
@@ -363,7 +363,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert body.contains("<h3 id='automations' tabindex='-1'>Automations</h3>")
   assert body.contains("wake")
   assert body.contains("Older automations")
-  assert body.contains("Suppressed by gw; Silenced by maint")
+  assert body.contains("Suppressed then by gw; Silenced then by maint")
   assert body.contains("Pending → Open")
 
   let n_cur = cursor_for("notifications:list", 2)
@@ -453,9 +453,9 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
   handler.history = Some(history)
   let (during_code, pinned) = get_page(handler, path)
   assert during_code == http.StatusOK
-  assert pinned.contains("1 pending")
-  assert pinned.contains("99 failed")
-  assert pinned.contains("1 dry run")
+  assert pinned.contains("1 notification pending")
+  assert pinned.contains("99 notifications failed")
+  assert pinned.contains("1 notification dry run")
   if path == "/incidents" {
     assert pinned.contains("Open incidents")
     assert !pinned.contains("Recovered incidents")
@@ -475,8 +475,8 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
   )
   assert after_code == http.StatusOK
   assert !recovered.contains("No incidents on this page.")
-  assert recovered.contains("1 sent")
-  assert !recovered.contains("1 pending")
+  assert recovered.contains("1 notification sent")
+  assert !recovered.contains("1 notification pending")
   assert recovered.contains(
     "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
   )

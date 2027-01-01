@@ -78,7 +78,7 @@ export function inventory(
     if (empty && doc.activeElement?.closest("#check-view")) doc.querySelector<HTMLElement>("main")?.focus();
     const toolbarHidden = toolbar.toggleAttribute("hidden", empty && !toolbar.contains(doc.activeElement));
     const { check, restore } = rememberInventory(host, toolbarHidden ? "main" : undefined);
-    clear.toggleAttribute("hidden", checkFilter === "all" && groupFilter === "all");
+    clear.toggleAttribute("hidden", !query && checkFilter === "all" && groupFilter === "all");
     renderer.renderGroups(host, groups, {
       focused: initial || check || "",
       query,
