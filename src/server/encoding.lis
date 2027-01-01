@@ -1,0 +1,70 @@
+import "go:net/http"
+import "go:strconv"
+import "go:strings"
+
+enum Encoding {
+  Identity,
+  Gzip,
+}
+
+// RFC 9110 weights have at most three decimal places. Malformed
+// parameters must not turn a refusal into an implicit preference.
+fn encoding_quality(parameter: string) -> int {
+  let Some(value) = strings.CutPrefix(strings.Trim(parameter, " \t"), "q=") else {
+    return 0
+  }
+  let (whole, fraction, _) = strings.Cut(value, ".")
+  if fraction.length() > 3 { return 0 }
+  match whole {
+    "1" if strings.Trim(fraction, "0") == "" => 1000,
+    "0" if strings.Trim(fraction, "0123456789") == "" => strconv
+      .Atoi(fraction + strings.Repeat("0", 3 - fraction.length()))
+      .unwrap_or(0),
+    _ => 0,
+  }
+}
+
+fn preferred_encoding(
+  fields: Slice<string>,
+  compressed: bool,
+) -> Option<Encoding> {
+  let mut gzip = None
+  let mut identity = None
+  let mut wildcard = None
+  for field in fields {
+    for item in strings.SplitSeq(strings.ToLower(field), ",") {
+      let (name, parameter, weighted) = strings.Cut(item, ";")
+      let quality = if weighted { encoding_quality(parameter) } else { 1000 }
+      match strings.Trim(name, " \t") {
+        "gzip" | "x-gzip" => gzip = Some(quality),
+        "identity" => identity = Some(quality),
+        "*" => wildcard = Some(quality),
+        _ => (),
+      }
+    }
+  }
+  let weight = gzip.or_else(|| wildcard).unwrap_or(0)
+  if compressed && weight > 0 && weight >= identity.unwrap_or(0) {
+    return Some(Encoding.Gzip)
+  }
+  if identity.or_else(|| wildcard) == Some(0) { return None }
+  Some(Encoding.Identity)
+}
+
+fn negotiate_encoding(
+  response: http.ResponseWriter,
+  request: Ref<http.Request>,
+  compressed: bool,
+) -> Option<Encoding> {
+  let empty: Slice<string> = []
+  let fields = request.Header.map_or(empty, |h| h.Values("Accept-Encoding"))
+  response.Header().Add("Vary", "Accept-Encoding")
+  let Some(encoding) = preferred_encoding(fields, compressed) else {
+    response.WriteHeader(http.StatusNotAcceptable)
+    return None
+  }
+  if encoding == Encoding.Gzip {
+    response.Header().Set("Content-Encoding", "gzip")
+  }
+  Some(encoding)
+}

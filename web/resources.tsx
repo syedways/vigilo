@@ -1,12 +1,13 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
-import { clearFilters, DataTable, setFilter, viewParams } from "./controls";
+import { clearFilters, DataTable, detailId, setFilter, sourceHref, viewParams } from "./controls";
+import { viewFilters } from "./origin";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
 import { countLabel } from "./shell";
-import { localizeTimes, relative, time } from "./time";
+import { localizeTimes, relativeTime, time } from "./time";
 import {
   type Metric,
   type Resource,
@@ -248,6 +249,7 @@ function detailView(
   link: Link,
   inspection: Inspection | undefined,
   inspected: Set<string>,
+  checkQuery: string,
   remember: (value?: Inspection) => void,
 ) {
   const series = order.flatMap((key) => data.series.filter((s) => s.metric === key));
@@ -296,16 +298,16 @@ function detailView(
         {row.observed_at_ms !== null && time(row.observed_at_ms)}
       </p>
       <p>
-        <a href={"/checks?check=" + row.id} data-focus="resource-check">
+        <a href={"/checks/" + row.id + checkQuery} data-focus="resource-check">
           Check diagnostics
         </a>
         {" · "}
-        <a href={"/sources?q=" + row.source} data-focus="resource-sources">
+        <a href={sourceHref(row.source)} data-focus="resource-sources">
           View source
         </a>
         {row.services.map((service) => [
           " · ",
-          <a data-focus={"service:" + service} href={"/checks?check=" + service}>
+          <a data-focus={"service:" + service} href={"/checks/" + service + checkQuery}>
             Service {service}
           </a>,
         ])}
@@ -354,12 +356,16 @@ function detailView(
             ))}
         </div>
       )}
+      <a href="#resource-results" data-focus="resource-results">
+        Back to results
+      </a>
     </section>
   );
 }
 
 function comparison(
   rows: Resource[],
+  checkQuery: string,
   link: Link,
   id: string,
   size: WindowSize,
@@ -392,7 +398,7 @@ function comparison(
                 )}
                 {row.services.map((service) => (
                   <div>
-                    <a data-focus={"row-service:" + service} href={"/checks?check=" + service}>
+                    <a data-focus={"row-service:" + service} href={"/checks/" + service + checkQuery}>
                       {service}
                     </a>
                   </div>
@@ -400,13 +406,13 @@ function comparison(
               </div>
             </th>
             <td data-label="Observed">
-              {stamp(row)} {row.observed_at_ms !== null && relative(row.observed_at_ms, true)}
+              {stamp(row)} {row.observed_at_ms !== null && observedAge(row.observed_at_ms)}
             </td>
-            <td data-version={row.observed_at_ms}>
+            <td data-version={row.observed_at_ms === null ? undefined : new Date(row.observed_at_ms).toISOString()}>
               {(row.warning || gap(row)) && (
                 <a
                   data-focus={"check:" + row.id}
-                  href={"/checks?check=" + row.id}
+                  href={"/checks/" + row.id + checkQuery}
                   class={row.warning && "resource-warning"}>
                   {row.stale && row.warning && "Last report · "}
                   {row.warning || "Check diagnostics"}
@@ -421,10 +427,18 @@ function comparison(
   );
 }
 
+function observedAge(ms: number) {
+  const stamp = time(ms);
+  stamp.dataset.relative = String(ms);
+  stamp.toggleAttribute("data-compact", true);
+  stamp.textContent = relativeTime(ms, Date.now(), true);
+  return stamp;
+}
+
 function requested(doc: Document) {
   const params = viewParams(doc);
   const size = params.get("window");
-  return { id: params.get("resource") || "", size: named(windows, size) ? size : ("24h" as const) };
+  return { id: detailId(doc), size: named(windows, size) ? size : ("24h" as const) };
 }
 
 function select(doc: Document, name: string, options: Record<string, string>) {
@@ -453,7 +467,6 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     restoreControls();
     if (snapshot) render(snapshot, "filter");
   });
-  clear.textContent = "Clear";
   clear.setAttribute("aria-label", "Clear filters");
   const summary = (
     <div class="resource-count text-label text-muted">
@@ -462,7 +475,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     </div>
   );
   const toolbar = (
-    <div class="toolbar flow">
+    <div id="resource-results" tabindex="-1" class="toolbar flow">
       {search}
       <label>
         <span>Scope </span>
@@ -495,16 +508,15 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   restoreControls();
 
   const link: Link = (id, metric, windowSize, focus, body, current) => {
-    const params = viewParams(doc);
+    const params = viewFilters(viewParams(doc), "resources");
     for (const [key, val] of [
-      ["resource", id],
       ["metric", metric],
       ["window", id && windowSize !== "24h" ? windowSize : ""],
     ] as const) {
       if (val) params.set(key, val);
       else params.delete(key);
     }
-    const href = "/resources" + (params.size ? "?" + params.toString() : "");
+    const href = "/resources" + (id && "/" + id) + (params.size ? `?${params}` : "");
     return (
       <a
         href={href}
@@ -516,8 +528,10 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           const win = doc.defaultView;
           if (!win) return;
           const jump = focus.startsWith("reading:") || focus.startsWith("open:") || focus.startsWith("metric:");
-          if (win.location.href !== new URL(href, win.location.href).href) win.history.pushState(null, "", href);
-          else if (!jump && (current || !metric)) return;
+          if (win.location.href !== new URL(href, win.location.href).href) {
+            if (handle?.push) handle.push(href);
+            else win.history.pushState(null, "", href);
+          } else if (!jump && (current || !metric)) return;
           const cached = !navigation && snapshot?.id === id && snapshot.size === windowSize ? snapshot : undefined;
           navigation = { focus: doc.activeElement, ...(jump && { listTarget: metric }) };
           if (cached) render(cached, "navigate");
@@ -528,7 +542,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     );
   };
 
-  function renderList(state: Snapshot, inspected: Set<string>) {
+  function renderList(state: Snapshot, inspected: Set<string>, checkQuery: string) {
     const query = search.value.trim().toLowerCase();
     const order = named(sortOptions, sort.value) ? sort.value : "source";
     clear.toggleAttribute("hidden", !scope.value && !search.value);
@@ -540,41 +554,56 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         ),
     );
     rows.sort((a, b) => compare(order, a, b));
-    const groups = new Map<string, Resource[]>();
+    const groups = new Map<string, { items: Resource[]; total: number; issues: number; withoutCounters: number }>();
     if (order === "source") {
-      // Insertion order puts the source with the most urgent row first.
+      // Rank by visible urgency, but surface every issue in each matching source.
       for (const row of rows) {
         const group = groups.get(row.source);
-        if (group) group.push(row);
-        else groups.set(row.source, [row]);
+        if (group) group.items.push(row);
+        else groups.set(row.source, { items: [row], total: 0, issues: 0, withoutCounters: 0 });
+      }
+      for (const row of state.list.resources) {
+        const group = groups.get(row.source);
+        if (!group) continue;
+        group.total++;
+        const rank = priority(row);
+        if (rank < 2) group.issues++;
+        if (rank === 2) group.withoutCounters++;
       }
     }
     const total = state.list.resources.length;
-    const gaps = rows.filter(gap).length;
+    let gaps = 0;
+    let absent = 0;
+    for (const row of rows) {
+      const status = gap(row);
+      if (status === "No counters") absent++;
+      else if (status) gaps++;
+    }
     count.textContent = [
       (rows.length === total ? "" : rows.length + " of ") + countLabel(total, "resource"),
       groups.size > 1 && countLabel(groups.size, "source"),
       gaps && countLabel(gaps, "gap"),
+      absent && absent + " without counters",
     ]
       .filter(Boolean)
       .join(" · ");
     if (rows.length) {
       const table = (items: Resource[], group?: string) =>
-        comparison(items, link, state.id, state.size, order, scope.value, group);
+        comparison(items, checkQuery, link, state.id, state.size, order, scope.value, group);
       const body =
-        groups.size < 2
+        !groups.size || (groups.size === 1 && rows.length === total)
           ? table(rows)
-          : Array.from(groups, ([source, items]) => {
+          : Array.from(groups, ([source, { items, total, issues, withoutCounters }]) => {
               const key = "source:" + source;
-              const issues = items.filter((row) => priority(row) < 2).length;
-              const withoutCounters = items.filter((row) => gap(row) === "No counters").length;
               const open =
                 (choices.get(key) ?? Boolean(query || scope.value || issues)) ||
                 items.some((row) => inspected.has("resource:" + row.id));
               return (
                 <details data-owner={key} open={open} data-open={open}>
                   <summary data-focus={key}>
-                    <strong id={key}>{source}</strong> · {countLabel(items.length, "resource")}
+                    <strong id={key}>{source}</strong> · {items.length !== total && items.length + " of "}
+                    {countLabel(total, "resource")}
+                    {items.length !== total && issues + withoutCounters > 0 && " · Entire source"}
                     {issues > 0 && <span class="resource-warning"> · {countLabel(issues, "issue")}</span>}
                     {withoutCounters > 0 && " · " + withoutCounters + " without counters"}
                   </summary>
@@ -634,6 +663,11 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       left: el.scrollLeft,
       top: el.scrollTop,
     }));
+    const filters = viewFilters(viewParams(doc), "resources");
+    filters.set("from", "resources");
+    if (state.id) filters.set("resource", state.id);
+    filters.sort();
+    const checkQuery = `?${filters}`;
     if (!toolbar.isConnected) host.replaceChildren(detailHost, toolbar, summary, results);
     if (updateDetail) {
       if (state.detail && row) {
@@ -647,6 +681,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
             link,
             inspection,
             inspected,
+            checkQuery,
             (i) => {
               inspection = i;
             },
@@ -659,7 +694,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       } else detailHost.replaceChildren();
       if (!state.detail?.series.length) inspection = undefined;
     }
-    if (updateList) renderList(state, inspected);
+    if (updateList) renderList(state, inspected, checkQuery);
     listKey = list;
     detailKey = detail;
     restore(
@@ -714,6 +749,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     async update(load, signal, beforeCommit) {
       const { id, size } = requested(doc);
       if (navigation) {
+        delete note.dataset.tone;
         note.textContent = "Loading requested view…";
         note.removeAttribute("hidden");
       }
@@ -727,6 +763,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         bindings = next;
       } catch (error) {
         if (!signal.aborted && navigation) {
+          note.dataset.tone = "bad";
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";
         }
         throw error;

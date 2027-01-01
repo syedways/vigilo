@@ -20,7 +20,7 @@ export function dateFormats(locale?: string, timeZone?: string) {
       zone,
     };
   } catch {
-    const utc = (ms: number) => new Date(ms).toISOString() + " UTC";
+    const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return { axis: utc, dated: utc, full: utc, zone: "UTC" };
   }
 }
@@ -49,14 +49,6 @@ export function relativeTime(ms: number, now = Date.now(), compact = false) {
     }
   }
   return "now";
-}
-
-export function relative(ms: number, compact = false) {
-  const stamp = time(ms);
-  stamp.dataset.relative = String(ms);
-  stamp.toggleAttribute("data-compact", compact);
-  stamp.textContent = relativeTime(ms, Date.now(), compact);
-  return stamp;
 }
 
 export function time(ms: number): HTMLTimeElement;

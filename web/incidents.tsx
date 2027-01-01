@@ -6,7 +6,7 @@ import { pageTitle } from "./shell";
 import { listReturn } from "./list-return";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
-import { DataTable, limitList, rowToggle, sourceLink, sourceName } from "./controls";
+import { DataTable, limitList, pill, rowToggle, sourceLink, sourceName } from "./controls";
 import { Fragment, h } from "./dom";
 import { bootPage, currentHref, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
@@ -28,11 +28,7 @@ import {
 } from "./incident-api";
 
 function statePill(state: Incident["state"]) {
-  return (
-    <span class="pill" data-tone={state === "firing" ? "bad" : "ok"}>
-      {label(state)}
-    </span>
-  );
+  return pill(label(state), state === "firing" ? "bad" : "ok");
 }
 
 function attemptLabel(n: Notification) {
@@ -93,11 +89,11 @@ function counters(item: Evidence) {
     .join(" and ");
 }
 
-function notes(item: Evidence) {
+function notes({ suppressed_by, silenced_by }: Evidence) {
   return (
     <>
-      {item.suppressed_by && <div>Suppressed by {item.suppressed_by}</div>}
-      {item.silenced_by && <div>Silenced by {item.silenced_by}</div>}
+      {suppressed_by && <div>Suppressed then by {suppressed_by}</div>}
+      {silenced_by && <div>Silenced then by {silenced_by}</div>}
     </>
   );
 }
@@ -137,7 +133,10 @@ function incidentDiagnostic({ item, transitions }: Detail) {
   )
     return null;
   return (
-    <div class="diagnostic" data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+    <div
+      class="diagnostic"
+      data-state={item.state}
+      data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
       {!countsShown && <p>Consecutive results · {counters(item)}</p>}
       {item.reason && <p>Failure evidence</p>}
       {evidence(item)}
@@ -162,7 +161,8 @@ function actionSummary(counts: Counts) {
       return [
         index > 0 && ", ",
         <span data-tone={tone === "ok" ? undefined : tone}>
-          {count} {text}
+          {count} {status.startsWith("automation_") ? "" : count === 1 ? "notification " : "notifications "}
+          {text}
         </span>,
       ];
     });
@@ -198,9 +198,7 @@ function actionHeader(item: Action, name: string, kind: string, event?: string) 
           {label(kind)}
           {event && " · " + label(event)}
         </span>
-        <span class="pill" data-tone={actionTone(item.status)}>
-          {label(item.status)}
-        </span>
+        {pill(label(item.status), actionTone(item.status))}
         {item.suppression_reason && "(" + label(item.suppression_reason) + ")"}
       </div>
       <div class="card-label">
@@ -224,8 +222,18 @@ function validateOwners(host: Element, { data: { detail }, visible }: Awaited<Re
   }
 }
 
+const INCIDENTS_FORM =
+  '<div data-vigilo-incidents><form class="toolbar">' +
+  '<input name="check" type="search" aria-label="Filter by exact check ID" placeholder="Exact check ID" pattern="[a-z0-9_\\-]+">' +
+  '<select name="state" aria-label="Filter by incident state">' +
+  '<option value="">All states</option><option value="firing">Open</option><option value="recovered">Recovered</option>' +
+  "</select>" +
+  '<button type="submit">Apply</button><a href="/incidents">Clear filters</a>' +
+  "</form></div>";
+
 export function initIncidents(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = stageMain(doc, "incidents");
+  if (main && !main.firstChild) main.innerHTML = INCIDENTS_FORM;
   const host = main?.querySelector<HTMLElement>("[data-vigilo-incidents]");
   const form = main?.querySelector<HTMLFormElement>("form");
   const checkInput = form?.querySelector<HTMLInputElement>("[name=check]");
@@ -234,34 +242,40 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   if (!win || !main || !host || !form || !checkInput || !stateInput) return;
 
   localizeTimes(main);
-  let params = new URL(currentHref(doc)).searchParams;
+  function locationOf(url: URL) {
+    return { id: url.pathname.split("/")[2] ?? "", params: url.searchParams, key: url.pathname + url.search };
+  }
+  let view = locationOf(new URL(currentHref(doc)));
+  let params = view.params;
   const clear = form.querySelector("a");
-  const syncForm = () => {
-    form.hidden = Boolean(params.get("incident"));
+  const syncForm = (update: boolean) => {
+    if (update) {
+      checkInput.value = params.get("check") ?? "";
+      stateInput.value = params.get("state") ?? "";
+    }
+    form.hidden = Boolean(view.id);
     clear?.toggleAttribute("hidden", !params.get("check") && !params.get("state"));
   };
-  syncForm();
+  syncForm(!main.isConnected);
   const point = listReturn(doc);
   let returnToRow = false;
   let signature = "";
   let focusAfterNavigation = "";
   let activeAtNavigation: Element | null = null;
-  let navigating = false;
-  let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+  let navigation: { next: typeof view; target: string | undefined; focus: string } | undefined;
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
-
-  function clearLoadingTimer() {
-    clearTimeout(loadingTimer);
-    loadingTimer = undefined;
+  function busy(value: boolean) {
+    main!.inert = value;
+    if (value) main!.setAttribute("aria-busy", "true");
+    else main!.removeAttribute("aria-busy");
   }
 
   function listKey(p: URLSearchParams) {
     return query({ state: p.get("state"), check: p.get("check"), cursor: p.get("cursor") });
   }
 
-  // Return stays available while the requested history loads or awaits a retry.
-  function title(id: number | string | null | undefined) {
-    pageTitle(doc, "", id ? { title: "Incident #" + id, back: "/incidents" + listKey(params) } : undefined);
+  function title(id: number | undefined) {
+    pageTitle(doc, id ? { title: "Incident #" + id, back: "/incidents" + listKey(params) } : undefined);
   }
 
   let blocked = false;
@@ -397,16 +411,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
   }
 
-  const loading = (
-    <div class="skeleton" role="status">
-      Loading incidents…
-      <div />
-      <div />
-      <div />
-    </div>
-  );
-  const retry = <p role="status">Select Refresh to retry.</p>;
-
   // Keep the filter form connected so a poll never interrupts typing or a native select.
   const paint = (body: Node, dryRun = false) => {
     for (const child of Array.from(host.childNodes)) if (child !== form) child.remove();
@@ -420,37 +424,45 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   };
 
   const navigate = (target?: string, focus?: string) => {
-    const next = new URL(target ?? win.location.href, win.location.href).searchParams;
-    if (next.toString() === params.toString()) {
-      if (target) void live?.refresh();
+    const current = new URL(win.location.href);
+    const next = locationOf(target ? new URL(target, current) : current);
+    // Back can change the URL before its read succeeds. Applying the rendered
+    // filters must still commit their URL when that happens.
+    if (next.key === view.key && next.key === locationOf(current).key) {
+      if (target || navigation) {
+        navigation = undefined;
+        busy(false);
+        void live?.refresh();
+      }
       return;
     }
-    const from = params.get("incident");
-    const to = next.get("incident");
-    const sameList = listKey(next) === listKey(params);
-    if (!from) {
-      returnToRow = !navigating && sameList && !!to;
-      if (returnToRow) point.save("incident:" + to);
-    } else if (!sameList || (to && from !== to)) returnToRow = false;
-    if (target) win.history.pushState(null, "", target);
-    params = next;
-    clearLoadingTimer();
-    signature = "";
-    focusAfterNavigation = focus ?? (to ? "incident-detail" : "incident-list");
-    syncForm();
-    title(to);
+    const id = next.id;
+    if (!view.id && id) point.save("incident:" + id);
+    navigation = { next, target, focus: focus ?? (id ? "incident-detail" : "incident-list") };
     activeAtNavigation = doc.activeElement;
-    checkInput.value = params.get("check") ?? "";
-    stateInput.value = params.get("state") ?? "";
-    navigating = true;
-    closeAttempts();
-    host.querySelector('[data-owner^="detail:"]')?.remove();
-    loadingTimer = setTimeout(() => {
-      loadingTimer = undefined;
-      if (navigating && !retry.isConnected) paint(loading);
-    }, 150);
+    blockAttempts(true);
     void live?.refresh();
   };
+
+  // Only the request whose snapshot has validated owns the form, title and URL.
+  function commit({ next, target, focus }: NonNullable<typeof navigation>) {
+    const from = view.id;
+    const to = next.id;
+    if (listKey(next.params) !== listKey(params) || (from && to && from !== to)) returnToRow = false;
+    else if (!from) returnToRow = !!to;
+    if (target) {
+      if (live?.push) live.push(target);
+      else win!.history.pushState(null, "", target);
+    }
+    view = next;
+    params = view.params;
+    navigation = undefined;
+    busy(false);
+    signature = "";
+    focusAfterNavigation = focus;
+    syncForm(!!focus);
+    closeAttempts();
+  }
 
   function link(search: string, title: string, id: string, focus?: string) {
     const href = "/incidents" + search;
@@ -474,7 +486,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       const copy = new URLSearchParams(params);
       if (cursor) copy.set(key, cursor);
       else copy.delete(key);
-      return "?" + copy.toString();
+      return "/" + view.id + (copy.size ? `?${copy}` : "");
     };
     return (
       <>
@@ -491,7 +503,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         )}
         {title === "transitions" ? (
           rows.length > 0 && (
-            <ol class="timeline mt-4 list-none pt-2 pl-2" data-list={title}>
+            <ol class="timeline" data-list={title}>
               {rows}
             </ol>
           )
@@ -503,11 +515,12 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   function incidentFacts(detail: Detail) {
-    const { item } = detail;
+    const { item, removed, maintenance } = detail;
+    const check = <code>{item.check_id}</code>;
     const notifications = !!detail.notifications.length || params.has("notif_cursor");
     const automations = !!detail.automations.length || params.has("automation_cursor");
     return (
-      <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
+      <div class="incident-facts panel">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
             {incidentTitle(item)}
@@ -515,11 +528,16 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           {statePill(item.state)}
         </div>
         <p class="detail-id mt-1.5">
-          <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
-            Find check <code>{item.check_id}</code>
-          </a>{" "}
+          {removed ? (
+            <span>Removed check {check}</span>
+          ) : (
+            <a id={"incident-check-" + item.id} href={"/checks/" + item.check_id}>
+              Check {check}
+            </a>
+          )}{" "}
           <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
         </p>
+        {!removed && maintenance && <p>Maintenance now · {maintenance}</p>}
         <p class="monitor-links">
           {notifications && (
             <a id="jump-notifications" href="#notifications">
@@ -531,7 +549,10 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               Automations
             </a>
           )}
-          {!notifications && !automations && "No notifications or automations recorded."}
+          {!notifications && !automations && "No notifications or automations recorded. "}
+          <a href="https://vigilo.syed.page/operate/investigate/#trace-an-alert" rel="noopener noreferrer">
+            Trace an alert
+          </a>
         </p>
         {actionSummary(detail.counts).label}
         <dl class="detail-grid">{incidentDates(item)}</dl>
@@ -549,7 +570,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           "transition_cursor",
           detail.nextTransitions,
           transitions.toReversed().map((step) => (
-            <li class="relative py-3 pl-6.5 phone:pl-5" data-owner={"transition:" + step.id} data-state={step.to_state}>
+            <li data-owner={"transition:" + step.id} data-state={step.to_state}>
               <strong class="mr-2.5 text-[1.07rem]">
                 {label(step.from_state)} → {label(step.to_state)}
               </strong>{" "}
@@ -605,7 +626,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       <section
         data-parent={parentKey(item)}
         data-owner={"detail:" + item.id}
-        class="check-detail stack items-start"
+        class="check-detail stack"
         aria-labelledby="incident-detail">
         {incidentFacts(detail)}
         {incidentEvents(detail)}
@@ -622,14 +643,17 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       <>
         <div id="incident-list" tabindex="-1">
           {cursor && link(query({ check, state }), "Latest incidents", "latest")}
-          {!actions.size &&
-            (cursor ? (
-              <p>No incidents on this page.</p>
-            ) : check || state ? (
-              <p>No incidents match the active filters.</p>
-            ) : (
-              <p>No incidents recorded.</p>
-            ))}
+          {!actions.size && (
+            <p>
+              {cursor
+                ? "No incidents on this page."
+                : check
+                  ? "No incidents match the active filters."
+                  : state
+                    ? `No ${label(state).toLowerCase()} incidents.`
+                    : "No incidents recorded."}
+            </p>
+          )}
           {lists.map(({ filter, incidents, next_cursor }) => {
             const title = filter ? label(filter).toLowerCase() + " incidents" : "incidents";
             return (
@@ -653,18 +677,14 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                           class="event incident-row"
                           data-attention={i.state === "firing" || action.attention}>
                           <div class="history-header">
-                            {link(
-                              query({ state, check, cursor, incident: i.id }),
-                              incidentTitle(i),
-                              "incident-" + i.id,
-                            )}
+                            {link("/" + i.id + query({ state, check, cursor }), incidentTitle(i), "incident-" + i.id)}
                             {!filter && statePill(i.state)}
                             <small>
                               {i.check_id !== i.check_name && <span>{i.check_id}</span>}
                               <span>Source {sourceName(i.source)}</span>
                             </small>
                           </div>
-                          <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
+                          <div data-state={i.state} data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                             {i.status_code && <code class="response">HTTP {i.status_code}</code>}
                             <span data-field="reason">{reasonLabel(i.reason) || (!i.status_code && "—")}</span>
                             {notes(i)}
@@ -765,36 +785,42 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   const live = startLive(doc, fetchFn, {
     relativeLabel,
-    popstate: () => navigate(),
+    popstate: navigate,
+    navigationError: () =>
+      navigation && "Requested incidents unavailable. Showing the previous view. Refresh to retry.",
     tick(state, now, refreshing) {
       if (state === "live") updateDuration(now);
-      if (!refreshing && navigating && !retry.isConnected) {
-        clearLoadingTimer();
-        paint(retry);
+      if (navigation && !refreshing && main.inert) {
+        busy(false);
+        if (doc.activeElement === doc.body && activeAtNavigation instanceof HTMLElement)
+          activeAtNavigation.focus({ preventScroll: true });
       }
     },
     unauthorized() {
-      clearLoadingTimer();
-      navigating = false;
+      navigation = undefined;
+      busy(false);
       closeAttempts();
       signature = "";
       main.replaceChildren();
     },
     async update(load, signal, beforeCommit) {
-      if (retry.isConnected) retry.replaceWith(loading);
+      if (navigation) {
+        if (doc.activeElement?.closest("[data-vigilo-banner]")) activeAtNavigation = doc.activeElement;
+        if (navigation.focus) busy(true);
+      }
       let data: Snapshot;
       try {
-        const result = await snapshot(load, params);
+        const result = await snapshot(load, navigation?.next ?? view);
+        if (!navigation || (navigation.next.id && (!view.id || navigation.next.id === view.id)))
+          validateOwners(host, result);
         await beforeCommit(signal);
         if (signal.aborted) return;
-        if (!navigating) validateOwners(host, result);
+        if (navigation) commit(navigation);
         data = result.data;
       } catch (error) {
-        if (!signal.aborted) blockAttempts(true);
+        if (!signal.aborted) blockAttempts(!navigation);
         throw error;
       }
-      clearLoadingTimer();
-      navigating = false;
       blockAttempts(false);
       const next = JSON.stringify(data);
       // A manual refresh while paused has no live tick, even when the payload is unchanged.
@@ -809,14 +835,20 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     e.preventDefault();
     navigate("/incidents" + query({ state: stateInput.value, check: checkInput.value }));
   };
+  // A draft entered after a failed push supersedes the automatic retry.
+  const edit = () => {
+    if (navigation?.target) navigation = undefined;
+    else if (navigation && !navigation.next.id) navigation.focus = "";
+  };
+  form.addEventListener("input", edit);
   form.addEventListener("submit", submit);
   return {
     refresh: live.refresh,
     destroy() {
-      clearLoadingTimer();
-      navigating = false;
+      navigation = undefined;
       closeAttempts();
       live.destroy();
+      form.removeEventListener("input", edit);
       form.removeEventListener("submit", submit);
     },
   };

@@ -168,35 +168,54 @@ const showFilter = countLinks(sidebar) >= 12;
           {showSidebar && (
           <script is:inline aria-hidden="true">
           (function () {
+            let resize;
             function restore() {
-              try {
-                const sidebar = document.querySelector("[data-nb-sidebar-tree]");
-                const content = sidebar?.querySelector("[data-nb-sidebar]");
-                if (!content) return;
+              resize?.disconnect();
+              resize = undefined;
+              const sidebar = document.querySelector("[data-nb-sidebar-tree]");
+              const content = sidebar?.querySelector("[data-nb-sidebar]");
+              if (!content) return;
 
-                const raw = JSON.parse(sessionStorage.getItem("sidebar-state") || "null");
-                const state = raw?.hash === content.dataset.nbSidebarHash ? raw : null;
-                if (state) {
-                  content.querySelectorAll("details").forEach((group, i) => {
-                    if (typeof state.open?.[i] === "boolean") group.open = state.open[i];
-                  });
-                }
+              function savedState() {
+                try {
+                  const raw = JSON.parse(sessionStorage.getItem("sidebar-state"));
+                  if (raw?.hash === content.dataset.nbSidebarHash) return raw;
+                } catch {}
+              }
+              const state = savedState();
+              if (state) {
+                content.querySelectorAll("details").forEach((group, i) => {
+                  if (typeof state.open?.[i] === "boolean") group.open = state.open[i];
+                });
+              }
 
-                const active = sidebar.querySelector("[aria-current='page']");
-                for (let group = active?.closest("details"); group; group = group.parentElement?.closest("details")) {
-                  group.open = true;
-                }
+              const active = sidebar.querySelector("[aria-current='page']");
+              for (let group = active?.closest("details"); group; group = group.parentElement?.closest("details")) {
+                group.open = true;
+              }
 
-                // The drawer restores its scroll when it opens.
-                if (!matchMedia("(min-width: 54.4375rem)").matches) return;
-                if (typeof state?.scroll === "number") sidebar.scrollTop = state.scroll;
-                if (!active) return;
-                const box = sidebar.getBoundingClientRect();
-                const item = active.getBoundingClientRect();
-                if (item.top < box.top + 16 || item.bottom > box.bottom - 16) {
-                  sidebar.scrollTop += item.top - box.top - box.height / 2 + item.height / 2;
+              // Measure after the groups open, before paint. The same tree
+              // moves into the phone drawer each time it becomes visible.
+              let visible = false;
+              resize = new ResizeObserver(([entry]) => {
+                const shown = entry.contentRect.height > 0;
+                const restoreScroll = shown && !visible;
+                visible = shown;
+                if (!restoreScroll) return;
+
+                const saved = savedState()?.scroll;
+                let scroll = typeof saved === "number" ? saved : 0;
+                if (active) {
+                  const box = sidebar.getBoundingClientRect();
+                  const item = active.getBoundingClientRect();
+                  const top = item.top - box.top + sidebar.scrollTop;
+                  if (top < scroll + 16 || top + item.height > scroll + box.height - 16) {
+                    scroll = top + (item.height - box.height) / 2;
+                  }
                 }
-              } catch (_) {}
+                sidebar.scrollTop = scroll;
+              });
+              resize.observe(sidebar);
             }
 
             restore();

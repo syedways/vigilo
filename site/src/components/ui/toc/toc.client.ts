@@ -37,6 +37,8 @@ function initToc(root: HTMLElement): () => void {
   let currentLink: HTMLElement | null = null;
   let hasApplied = false;
 
+  const curve = document.createElementNS("http://www.w3.org/2000/svg", "path");
+
   // Measure the rail from the DOM so the path stays pixel-perfect over the
   // static gray rail, capturing each link's arc-length range as we go.
   function buildRail() {
@@ -56,21 +58,9 @@ function initToc(root: HTMLElement): () => void {
     let d = "";
     const newSegments: { start: number; length: number }[] = [];
 
-    // Measure each command in isolation (O(1)) and accumulate, rather than
-    // re-measuring the whole cumulatively-growing path with getTotalLength()
-    // on every iteration — the latter is O(n^2) and blocks the main thread on
-    // pages with hundreds of headings. Arc length is additive across
-    // contiguous commands, so summing isolated sub-paths matches the total.
-    // activePath doubles as the scratch measurer here; the full `d` is written
-    // back once at the end.
-    const measure = (subPath: string) => {
-      activePath!.setAttribute("d", subPath);
-      return activePath!.getTotalLength();
-    };
-
+    // Straight segments use the measured DOM coordinates. Measure only
+    // curves on a detached path so no read depends on a live SVG write.
     let cumulative = 0;
-    let prevX = 0;
-    let prevYBot = 0;
 
     for (let i = 0; i < m.length; i++) {
       const cur = m[i];
@@ -82,30 +72,26 @@ function initToc(root: HTMLElement): () => void {
         let connector: string;
         if (Math.abs(cur.x - prev.x) < 0.5) {
           connector = `L ${cur.x} ${cur.yTop} `;
+          cumulative += Math.hypot(cur.x - prev.x, cur.yTop - prev.yBot);
         } else {
           // Indent change → S-curve matching the static gap SVG.
           const midY = (prev.yBot + cur.yTop) / 2;
           connector = `C ${prev.x} ${midY}, ${cur.x} ${midY}, ${cur.x} ${cur.yTop} `;
+          curve.setAttribute("d", `M ${prev.x} ${prev.yBot} ${connector}`);
+          cumulative += curve.getTotalLength();
         }
         d += connector;
-        cumulative += measure(`M ${prevX} ${prevYBot} ${connector}`);
       }
 
-      const start = cumulative;
-
-      const seg = `L ${cur.x} ${cur.yBot} `;
-      d += seg;
-      cumulative += measure(`M ${cur.x} ${cur.yTop} ${seg}`);
-
-      newSegments.push({ start, length: cumulative - start });
-
-      prevX = cur.x;
-      prevYBot = cur.yBot;
+      d += `L ${cur.x} ${cur.yBot} `;
+      const length = cur.yBot - cur.yTop;
+      newSegments.push({ start: cumulative, length });
+      cumulative += length;
     }
 
-    activePath!.setAttribute("d", d);
     segments = newSegments;
     totalLength = cumulative;
+    return d;
   }
 
   function applyActive(index: number, instant: boolean) {
@@ -114,8 +100,6 @@ function initToc(root: HTMLElement): () => void {
 
     if (instant) {
       activePath!.setAttribute("data-initial", "true");
-      // Force recalc so only opacity transitions on first paint (no dash sweep).
-      void activePath!.getBoundingClientRect();
     }
 
     activePath!.style.strokeDasharray = `${seg.length} ${totalLength + 1}`;
@@ -145,18 +129,19 @@ function initToc(root: HTMLElement): () => void {
     }
   }
 
-  function setActive(index: number) {
-    if (index === currentIndex) return;
-    currentIndex = index;
-
-    currentLink?.removeAttribute("aria-current");
+  function setActive(index: number, resized = false) {
+    if (index === currentIndex && !resized) return;
     const activeLink = links[index] ?? null;
-    activeLink?.setAttribute("aria-current", "true");
-    currentLink = activeLink;
-    activePath!.style.visibility = activeLink ? "" : "hidden";
     if (activeLink) revealActiveLink(activeLink);
 
-    applyActive(index, !hasApplied);
+    if (index !== currentIndex) {
+      currentIndex = index;
+      currentLink?.removeAttribute("aria-current");
+      activeLink?.setAttribute("aria-current", "true");
+      currentLink = activeLink;
+      activePath!.style.visibility = activeLink ? "" : "hidden";
+    }
+    applyActive(index, resized || !hasApplied);
     hasApplied = true;
   }
 
@@ -166,17 +151,18 @@ function initToc(root: HTMLElement): () => void {
   let pinnedIndex: number | null = null;
   let pinnedEnteredViewport = false;
 
-  function resolve() {
+  function resolve(resized = false) {
+    if (!segments.length) return;
     // Filtering replaces the API sections with a flat list. Hidden headings
     // all measure at the top of the page, but none is the current section.
     if (feed?.hidden) return setActive(-1);
     if (pinnedIndex !== null) {
-      setActive(pinnedIndex);
+      setActive(pinnedIndex, resized);
       return;
     }
     // At the bottom, the last heading on the page, not the last link: a link
     // whose heading has no target can't be the one being read.
-    setActive(atBottom ? observed.at(-1)!.index : observedIndex);
+    setActive(atBottom ? observed.at(-1)!.index : observedIndex, resized);
   }
 
   // rootMargin collapses the root to the top band; deepest in-band heading wins.
@@ -198,13 +184,8 @@ function initToc(root: HTMLElement): () => void {
   function updateBottom() {
     const scrollEl = document.scrollingElement ?? document.documentElement;
     const maxScroll = scrollEl.scrollHeight - window.innerHeight;
-    const next =
-      maxScroll > BOTTOM_EPSILON &&
+    atBottom = maxScroll > BOTTOM_EPSILON &&
       scrollEl.scrollTop >= maxScroll - BOTTOM_EPSILON;
-    if (next !== atBottom) {
-      atBottom = next;
-      resolve();
-    }
   }
 
   function updateObservedIndex() {
@@ -258,16 +239,12 @@ function initToc(root: HTMLElement): () => void {
       resolve();
       return;
     }
-    buildRail();
+    const path = buildRail();
     updateObservedIndex();
     updateBottom();
     releaseStalePin();
-    resolve();
-    if (currentIndex >= 0) {
-      applyActive(currentIndex, true);
-      const activeLink = links[currentIndex];
-      if (activeLink) revealActiveLink(activeLink);
-    }
+    resolve(true);
+    activePath!.setAttribute("d", path);
   }
 
   const controller = new AbortController();
@@ -328,10 +305,6 @@ function initToc(root: HTMLElement): () => void {
     passive: true,
     signal: controller.signal,
   });
-  window.addEventListener("resize", onLayoutChange, {
-    passive: true,
-    signal: controller.signal,
-  });
   // Content that loads later (the API home's parts) dispatches
   // `nb:toc-headings`: track the headings that have appeared since.
   document.addEventListener(
@@ -349,19 +322,17 @@ function initToc(root: HTMLElement): () => void {
       });
       if (!added) return;
       observed.sort((a, b) => a.index - b.index);
-      onLayoutChange();
+      onScroll();
     },
     { signal: controller.signal },
   );
 
+  // The first ResizeObserver notification follows layout. It also covers
+  // viewport changes, newly visible rails and API sections loaded later.
   const ro = new ResizeObserver(onLayoutChange);
   ro.observe(nav);
+  ro.observe(scrollHost);
   if (feed) ro.observe(feed);
-
-  buildRail();
-  updateObservedIndex();
-  updateBottom();
-  resolve();
 
   // Several short API sections can share the final screen. A fragment
   // reached through history should select the same section as a click.

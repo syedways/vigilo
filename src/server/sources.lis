@@ -1,6 +1,7 @@
 import "go:context"
 import "go:fmt"
 import "go:net/http"
+import "go:net/url"
 import "go:os"
 import "go:slices"
 import "go:strings"
@@ -289,45 +290,52 @@ fn job_duration(report: agent.Report) -> Option<string> {
 
 const SOURCES_CONTENT = "{{define \"content\"}}
 <div data-vigilo-sources>
+{{if .Filtered}}<p>{{if .Source}}Source {{.Source}} · {{end}}{{if .Search}}Search {{.Search}} · {{end}}{{if .Status}}Status {{.Status}} · {{end}}<a id='clear-filters' href='/reporting/sources'>Clear filters</a></p>{{end}}
 {{$small := le (len .Sources) 4}}
-{{if not $small}}<div class='source-head' aria-hidden='true'><span>Source</span><span>Checks</span><span>Needs attention</span><span>Last delivery</span></div>{{end}}
+{{if not $small}}<div class='source-head' aria-hidden='true'><span>Source</span><span>Checks</span><span>Needs attention</span><span>Last report</span></div>{{end}}
 {{range .Sources}}
 <section data-source='{{.Id}}'>
 {{if .Checks}}
-<details{{if $small}} open{{end}}>
+<details{{if or $small .Exact}} open{{end}}>
 <summary data-focus='group:{{.Id}}'>
   <h2 id='reports-for-{{.Id}}' data-owner='source:{{.Id}}'>{{.Id}}</h2>
-  <span class='source-count'>{{len .Checks}}<span class='source-context'> check{{if ne (len .Checks) 1}}s{{end}}</span></span>
+  <span class='source-count'>{{if ne (len .Checks) .Total}}{{len .Checks}} of {{end}}{{.Total}}<span class='source-context'> check{{if ne .Total 1}}s{{end}}</span></span>
   <span class='warnings'>
+    {{- if and (ne (len .Checks) .Total) (or .Failures .Missing .Stale)}}All checks · {{end}}
     {{- if .Failures}}<span data-tone='bad'>{{.Failures}} failed</span>{{end}}
     {{- if .Missing}}<span data-tone='warn'>{{.Missing}} missing</span>{{end}}
     {{- if .Stale}}<span data-tone='warn'>{{.Stale}} success{{if ne .Stale 1}}es{{end}} overdue</span>{{end -}}
   </span>
-  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last delivery · </span>{{if .Received.Iso}}{{template \"report_stamp\" .Received}}{{else}}Never seen{{end}}</span>
+  <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last report · </span>{{if .Received.Iso}}{{template \"report_stamp\" .Received}}{{else}}Never seen{{end}}</span>
 </summary>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
-<table aria-labelledby='reports-for-{{.Id}}'>
-<thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Received</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
+<table class='snapshot jobs' aria-labelledby='reports-for-{{.Id}}'>
+<thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Times</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
 <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed.Iso}}'{{end}}>
-  <th scope='row'><a data-focus='report:{{.Id}}' href='/checks?check={{.Id}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
+  <th scope='row'><a data-focus='report:{{.Id}}' href='/checks/{{.Id}}{{$.CheckQuery}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
     {{- if or .Missing .Stale}}<div class='warnings'>
       {{- if .Missing}}<span data-tone='warn'>Missing report</span>{{end}}
       {{- if .Stale}}<span data-tone='warn'>Success overdue</span>{{end -}}
     </div>{{end -}}
   </th>
-  <td>{{.Outcome}}</td><td data-field='Latest run'>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
-  <td data-field='Observed'>{{template \"report_stamp\" .Observed}}</td>
-  <td data-field='Received'>{{template \"report_stamp\" .Received}}</td>
-  <td data-field='Last success'>{{template \"report_stamp\" .Success}}</td>
-  <td data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue.Iso}}{{template \"report_stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
-  <td data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue.Iso}}{{template \"report_stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
+  <td>{{.Outcome}}</td><td data-field='Latest run'{{if not .Run}} class='blank'{{end}}>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'{{if not .Evidence}} class='blank'{{end}}>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
+  <td><details>
+    <summary data-focus='fields:{{.Id}}' aria-label='Times for {{.Id}}'><span>Times</span></summary>
+    <dl>
+      <dt>Observed</dt><dd data-field='Observed'>{{template \"report_stamp\" .Observed}}</dd>
+      <dt>Received</dt><dd data-field='Received'>{{template \"report_stamp\" .Received}}</dd>
+      <dt>Last success</dt><dd data-field='Last success'>{{template \"report_stamp\" .Success}}</dd>
+      <dt>Report due</dt><dd data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue.Iso}}{{template \"report_stamp\" .ReportDue}}{{else}}Not set{{end}}</dd>
+      <dt>Success due</dt><dd data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue.Iso}}{{template \"report_stamp\" .SuccessDue}}{{else}}Not set{{end}}</dd>
+    </dl>
+  </details></td>
 </tr>
 {{end}}</tbody></table></div>
 </details>
 {{else}}<h2 data-owner='source:{{.Id}}'>{{.Id}}</h2><p>No expected checks</p>{{end}}
 </section>
-{{else}}<p>No sources configured.</p>{{end}}
+{{else}}<p>{{if .Total}}No sources match the active filter.{{else}}No sources configured.{{end}}</p>{{end}}
 </div>
 {{end}}"
 
@@ -335,12 +343,21 @@ pub struct SourcesPage {
   pub title: string,
   pub sources: Slice<SourceRow>,
   pub expected: int,
+  pub total: int,
+  pub shown: int,
+  pub source: string,
+  pub search: string,
+  pub status: string,
+  pub filtered: bool,
+  pub check_query: string,
 }
 
 pub struct SourceRow {
   pub id: string,
   pub received: ReportStamp,
   pub checks: Slice<JobRow>,
+  pub total: int,
+  pub exact: bool,
   pub failures: int,
   pub missing: int,
   pub stale: int,
@@ -424,9 +441,10 @@ fn report_priority(failing: bool, overdue: bool) -> int {
   2
 }
 
-fn source_row(source: SourceInfo) -> SourceRow {
+fn source_row(source: SourceInfo, search: string) -> SourceRow {
   let mut checks = source.checks.map(job_row)
   let rank = |check: JobRow| {
+    if check.id == search { return -1 }
     report_priority(failed_job(check), check.missing || check.stale)
   }
   slices.SortStableFunc(checks, |a, b| rank(a) - rank(b))
@@ -434,6 +452,7 @@ fn source_row(source: SourceInfo) -> SourceRow {
     id: source.id,
     received: format_report_stamp(source.last_report_at_ms),
     checks,
+    total: checks.length(),
     ..,
   }
   for check in row.checks {
@@ -445,27 +464,73 @@ fn source_row(source: SourceInfo) -> SourceRow {
 }
 
 fn source_rank(source: SourceRow) -> int {
+  if source.exact { return -1 }
   report_priority(source.failures > 0, source.missing > 0 || source.stale > 0)
+}
+
+fn source_page(list: SourceList, params: url.Values) -> SourcesPage {
+  let source = params.Get("source")
+  let search = strings.ToLower(strings.TrimSpace(params.Get("q")))
+  let status = match params.Get("status") {
+    "failures" => "Failed",
+    "missing" => "Missing",
+    "stale" => "Overdue",
+    _ => "",
+  }
+  let mut shown = 0
+  let mut sources = Slice.new<SourceRow>()
+  for item in list.sources {
+    if source != "" && item.id != source { continue }
+    let mut row = source_row(item, search)
+    let matched = item.id.contains(search)
+    if !matched || status != "" {
+      row.checks = row.checks.filter(|check| {
+        if !matched && !check.id.contains(search) { return false }
+        match status {
+          "Failed" => failed_job(check),
+          "Missing" => check.missing,
+          "Overdue" => check.stale,
+          _ => true,
+        }
+      })
+    }
+    if row.checks.is_empty() && (row.total > 0 || !matched || status != "") {
+      continue
+    }
+    row.exact = item.id == search ||
+    (!row.checks.is_empty() && row.checks[0].id == search)
+    shown += row.checks.length()
+    sources = sources.append(row)
+  }
+  slices.SortStableFunc(sources, |a, b| source_rank(a) - source_rank(b))
+  SourcesPage {
+    title: "Source reports",
+    sources,
+    total: list.sources.length(),
+    expected: list.sources.fold(0, |sum, item| sum + item.checks.length()),
+    shown,
+    source,
+    search,
+    status,
+    filtered: source != "" || search != "" || status != "",
+    check_query: check_query("sources", params, ""),
+  }
 }
 
 fn serve_sources(
   handler: Handler,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
+  params: url.Values,
 ) {
   let Ok(list) = list_sources(handler.sources, request.Context(), time.Now) else {
     http.Error(response, "reports unavailable", http.StatusServiceUnavailable)
     return
   }
-  let mut sources = list.sources.map(source_row)
-  slices.SortStableFunc(sources, |a, b| source_rank(a) - source_rank(b))
   render_page(
     handler.sources_page,
     response,
-    SourcesPage {
-      title: "Source reports",
-      sources,
-      expected: sources.fold(0, |sum, row| sum + row.checks.length()),
-    },
+    request,
+    source_page(list, params),
   )
 }

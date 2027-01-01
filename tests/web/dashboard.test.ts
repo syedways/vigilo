@@ -14,6 +14,7 @@ import { api, db, inventory, now, queue } from "./inventory";
 type Overview = {
   checks: readonly unknown[];
   incidents?: readonly unknown[];
+  older?: readonly unknown[];
   next_cursor?: string | null;
   agents?: AgentInfo[];
   captured_at_ms?: number;
@@ -23,7 +24,8 @@ type Overview = {
 function overview(read: () => Overview) {
   return async (path: string) => {
     if (path === readinessPath) return forbidden();
-    const { incidents = [], next_cursor = null, ...status } = read();
+    const { incidents = [], next_cursor = null, older = [], ...status } = read();
+    if (path === "/api/v1/incidents?state=firing&limit=100&cursor=older") return jsonResponse({ incidents: older, next_cursor: null });
     if (path === overviewPath) return jsonResponse({ incidents, next_cursor });
     if (path === statusPath) return jsonResponse({ captured_at_ms: 3000, agents: [], server, ...status });
     return new Response(null, { status: 404 });
@@ -132,6 +134,54 @@ describe("Live timers", () => {
     expect(ui.banner.hidden).toBe(true);
     await jest.advanceTimersByTimeAsync(5_000);
     expect(polls).toBe(6);
+  });
+
+  it("keeps one retry timer when delayed diagnostics fail again during a press", async () => {
+    using ui = createDomHarness("overview");
+    const pending = Promise.withResolvers<Response>();
+    const polls: number[] = [];
+    const start = Date.now();
+    let probes = 0;
+    ui.start(async path => {
+      if (path === statusPath) polls.push(Date.now() - start);
+      if (path === readinessPath) {
+        probes++;
+        if (probes === 1) return jsonResponse({}, 503);
+        if (probes === 2) return pending.promise;
+        return jsonResponse(ready);
+      }
+      return read(path);
+    });
+    await jest.advanceTimersByTimeAsync(11_000);
+    expect(polls).toEqual([0, 10_000]);
+    ui.get("#check-search").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    pending.resolve(jsonResponse({}, 503));
+    await jest.advanceTimersByTimeAsync(0);
+    window.dispatchEvent(new Event("blur"));
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(polls).toEqual([0, 10_000, 31_000]);
+    expect(ui.live.dataset.state).toBe("live");
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls.at(-1)).toBe(36_000);
+  });
+
+  it("keeps the Checks snapshot age while paging through open incidents", async () => {
+    using ui = createDomHarness("checks");
+    const items = Array.from({ length: 101 }, (_, i) => ({
+      ...incident, id: 101 - i, check_id: "job" + i, check_name: "job" + i,
+    }));
+    let slow = true;
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({ captured_at_ms: 3000, agents: [], server, checks: [] });
+      if (slow) await new Promise(resolve => setTimeout(resolve, 16_000));
+      if (path.endsWith("&cursor=older")) return jsonResponse({ incidents: items.slice(100), next_cursor: null });
+      return jsonResponse({ incidents: items.slice(0, 100), next_cursor: "older" });
+    });
+    await jest.advanceTimersByTimeAsync(32_000);
+    expect(ui.live.dataset.state).toBe("stale");
+    slow = false;
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
   });
 
   it("retries hung reads and ignores late replies after recovering without input", async () => {
@@ -438,7 +488,7 @@ describe("Overview", () => {
     await nextTurn();
     const search = ui.get<HTMLInputElement>("#check-search");
     expect(search.value).toBe("backup");
-    const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    const link = ui.get<HTMLAnchorElement>('a[href="/reporting/agents"]');
     expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
     expect(link.textContent).not.toContain("All connected");
     link.focus();
@@ -514,9 +564,9 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(hosts().querySelector("summary"));
     expect(ui.get(".metrics a[href*=attention]").textContent).toBe("1 failed");
     const failed = ui.get('[data-group="attention"] a');
-    expect(failed.getAttribute("href")).toBe("/checks?check=probe-00");
+    expect(failed.getAttribute("href")).toBe("/checks/probe-00");
     const timeline = ui.get("article a");
-    expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
+    expect(timeline.getAttribute("href")).toBe("/incidents/4");
     expect(timeline.textContent).toContain("Probe 0");
     expect(ui.get("article").textContent).toContain("Timed out");
     expect(ui.get("article time").title).toBe(localTime(1000));
@@ -562,7 +612,7 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(warning.textContent.replaceAll("\u00a0", " ")).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
+    expect(warning.textContent).toBe("5 need attention");
     expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
@@ -613,9 +663,12 @@ describe("Overview", () => {
     clear.focus();
     check.group = null;
     await live.refresh();
-    expect(clear.hidden).toBe(true);
-    expect(document.activeElement).toBe(search);
+    expect(clear.hidden).toBe(false);
+    expect(document.activeElement).toBe(clear);
     expect(window.location.search).toBe("?q=db");
+    clear.click();
+    expect(window.location.search).toBe("");
+    expect(document.activeElement).toBe(ui.get("#check-search"));
   });
 
   it("rejects probe incidents for current and removed agent contacts until recovery", async () => {
@@ -841,14 +894,23 @@ describe("Overview", () => {
       expect(get(".pill", ui.live).title).toBe(lastUpdate);
       expect(ui.main.textContent).toBe(lastGood);
     }
-    page = { checks, incidents: [incident, other, third], next_cursor: "older" };
+    page = { checks, incidents: [incident, other, third], next_cursor: "older", older: [fourth] };
     await live.refresh();
     expect(Array.from(ui.main.querySelectorAll("article a"), link => link.textContent)).toEqual([
       "#4 Backup", "#3 Other", "#2 Third",
     ]);
     expect(ui.main.textContent).toContain("Fourth");
     expect(ui.main.querySelectorAll('a[href="/incidents?state=firing"]')).toHaveLength(1);
-    expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("More than 3");
+    expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("4");
+    const row = ui.get('[data-check-id="fourth"]');
+    const toggle = ui.get<HTMLButtonElement>(".row-toggle", row);
+    toggle.click();
+    const open = () => ui.get('[data-focus="open:fourth"]', row);
+    expect(open().textContent).toBe("Open #1");
+    open().focus();
+    await live.refresh();
+    expect(document.activeElement).toBe(open());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it.each([overviewPath, statusPath, readinessPath])("clears overview evidence on delayed denial from %s", async deniedPath => {
@@ -942,8 +1004,8 @@ describe("Overview", () => {
     expect(Array.from(groups, group => group.dataset.group)).toEqual(["attention", "pending", "up"]);
     expect(ui.main.querySelectorAll("dl")).toHaveLength(0);
     expect(ui.get(".server-meta").textContent).toContain("Server uptime");
-    expect(ui.get('a[href="/agents"] strong').textContent).toBe("1 / 2");
-    expect(ui.get('a[href="/agents"] span:last-child').textContent).toBe("1 never seen");
+    expect(ui.get('a[href="/reporting/agents"] strong').textContent).toBe("1 / 2");
+    expect(ui.get('a[href="/reporting/agents"] span:last-child').textContent).toBe("1 never seen");
     const cells = (id: string) => Array.from(ui.get(`tr[data-check-id="${id}"]`).children, cell => cell.querySelector(":scope > a")?.textContent ?? cell.textContent);
     expect(cells("db").slice(0, 5)).toEqual(["Primary DB", "Storage", "TCP", "Down", "Connection failed"]);
     expect(cells("api")).toEqual(["Public API", "HTTP", "Up", "—", "200", "12 ms"]);
@@ -976,9 +1038,9 @@ describe("Overview", () => {
     const live = ui.start(overview(() => inventory));
     await live.refresh();
     const target = new URL(ui.get<HTMLAnchorElement>('tr[data-check-id="db"] a').href);
-    expect(target.pathname).toBe("/checks");
+    expect(target.pathname).toBe("/checks/db");
     expect(Object.fromEntries(target.searchParams)).toEqual({
-      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db", check: "db",
+      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db",
     });
     const search = ui.get<HTMLInputElement>("#check-search");
     search.value = "absent";
@@ -1006,7 +1068,7 @@ describe("Overview", () => {
     query("storage");
     expect(rows()).toEqual(["db"]);
     expect(ui.get('.result-tools [role="status"]').textContent).toBe("1 of 3 checks");
-    expect(ui.get<HTMLButtonElement>(".result-tools button").hidden).toBe(true);
+    expect(ui.get<HTMLButtonElement>(".result-tools button").hidden).toBe(false);
     const view = ui.get('[aria-controls="check-view"]');
     expect(ui.get("#check-view").hidden).toBe(true);
     view.click();

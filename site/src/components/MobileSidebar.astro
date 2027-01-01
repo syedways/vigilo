@@ -61,11 +61,15 @@ const homeHref = withBase("/", import.meta.env.BASE_URL);
     trigger.setAttribute("aria-expanded", "false");
     if (!trigger.hasAttribute("aria-haspopup")) trigger.setAttribute("aria-haspopup", "dialog");
 
+    const panel = dialog.querySelector<HTMLElement>("[data-mobile-sidebar-panel]");
+    let cancelClose: (() => void) | undefined;
     const clearTimer = () => {
       if (closeTimer) {
         clearTimeout(closeTimer);
         closeTimer = undefined;
       }
+      cancelClose?.();
+      cancelClose = undefined;
     };
 
     // Move the existing tree so the filter, expanded groups and scroll position survive.
@@ -116,7 +120,14 @@ const homeHref = withBase("/", import.meta.env.BASE_URL);
         return;
       }
       dialog.dataset.state = "closing";
-      closeTimer = setTimeout(() => dialog.close(), CLOSE_DURATION_MS);
+      const finish = (event?: TransitionEvent) => {
+        if (event && event.target !== panel) return;
+        clearTimer();
+        if (dialog.open && dialog.dataset.state === "closing") dialog.close();
+      };
+      panel?.addEventListener("transitionend", finish, { signal });
+      cancelClose = () => panel?.removeEventListener("transitionend", finish);
+      closeTimer = setTimeout(() => finish(), CLOSE_DURATION_MS + 60);
     };
 
     trigger.addEventListener("click", openSidebar, { signal });

@@ -1,4 +1,5 @@
 @reference "./theme.css";
+@import "./toggles.css" layer(components);
 
 @layer components {
   .page-title[data-page="Reporting"] {
@@ -50,7 +51,7 @@
   .report-table tbody + tbody {
     border-top: var(--rule);
   }
-  [data-source] summary,
+  [data-source] > details > summary,
   [data-source]:has(> h2) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto 0.48rem;
@@ -64,7 +65,7 @@
     font-size: 1rem;
     line-height: 1.5;
   }
-  [data-source] summary {
+  [data-source] > details > summary {
     &:hover {
       text-decoration: none;
       h2 {
@@ -127,7 +128,7 @@
   }
   @media (width >= 48rem) {
     .source-head,
-    [data-source] summary,
+    [data-source] > details > summary,
     [data-source]:has(> h2) {
       grid-template-columns:
         minmax(6rem, 0.85fr) var(--n, 4rem) minmax(0, 2.3fr)
@@ -153,7 +154,7 @@
     .source-head ~ [data-source] .source-context {
       @apply sr-only;
     }
-    [data-source] summary {
+    [data-source] > details > summary {
       .warnings {
         grid-column: 3;
         grid-row: 1;
@@ -178,24 +179,45 @@
   .records [data-label="Observed"] {
     @apply @max-xl:hidden;
   }
-  [data-source] table:not(.records) td:nth-child(2) {
+  .snapshot summary {
     white-space: nowrap;
+    padding-block: 0.3rem;
+    outline-offset: -1px;
   }
-  [data-source] table:not(.records) {
-    min-width: 76rem;
+  @container (width < 42rem) {
+    .snapshot td[data-field]:not([data-field="Latest run"])::before {
+      content: attr(data-field) " ";
+      color: var(--color-muted);
+    }
+    .jobs th:nth-child(n + 4) {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .jobs tr {
+      @apply relative grid items-center gap-x-2;
+      grid-template-columns: 1fr 1.2fr 1fr 1.25rem;
+    }
+    .jobs td:nth-child(n + 4) {
+      @apply col-span-full text-small;
+    }
+    .jobs summary {
+      @apply absolute top-1 right-1 w-6 text-center;
+    }
+    .jobs summary span {
+      display: none;
+    }
   }
-  [data-source] table:not(.records) :is(tbody th, td:nth-child(3), td:nth-child(4)) {
-    min-width: 10rem;
+  @container (width < 17rem) {
+    .jobs thead th {
+      @apply normal-case wrap-anywhere;
+      letter-spacing: normal;
+    }
   }
-
   [data-source] [data-overdue] {
     color: var(--color-warn);
     font-weight: 600;
   }
-  [data-source] th a {
-    text-decoration: underline;
-    text-underline-offset: 0.2em;
-  }
+  .snapshot dl,
   .report-table dl,
   .report-facts {
     display: grid;
@@ -283,7 +305,7 @@
       .collector,
       .report-dash,
       [data-unseen] [data-label="Last contact"],
-      [data-unreported] [data-label="Last success"] {
+      [data-label="Last success"]:not(:has(time)) {
         display: none;
       }
       tr:first-child {
@@ -350,7 +372,7 @@
 
   /* Reflow labels and values when large text leaves little room for columns. */
   @media (width < 18rem) {
-    [data-source] summary,
+    [data-source] > details > summary,
     [data-source]:has(> h2) {
       @apply flex flex-wrap;
       h2 {

@@ -63,10 +63,11 @@ it("exports the Linux resource plan and alerts on sustained low disk space", asy
     const capacity = "/api/v1/checks/nas-capacity";
     const detail = await request(address, capacity);
     expect(detail.status, detail.body).toBe(200);
-    expect(JSON.parse(detail.body)).toMatchObject({
+    const policyDetail: unknown = JSON.parse(detail.body);
+    expect(policyDetail).toMatchObject({
       alert_policy: { name: "headroom", measurement: "available_bytes", below: 10 * gib, clear_at: 12 * gib, sustain_ms: 300000 },
     });
-    const reading = async (seconds: number, available: number) => {
+    const reading = async (seconds: number, available: number): Promise<unknown> => {
       const sent = await postResults(address, token, [{
         source: "nas", check: "nas-capacity", collector: "filesystem", run_id: "sample-" + seconds,
         observed_at_ms: start + seconds * 1000, outcome: "healthy", reason: "measured",

@@ -1,4 +1,5 @@
 import "go:bytes"
+import "go:compress/gzip"
 import "go:html/template"
 import "go:net/http"
 import "go:strconv"
@@ -17,7 +18,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 {{- $back := \"\" -}}
 {{- if and (eq .Title \"Checks\") .Selected -}}
   {{- $title = .SelectedName -}}
-  {{- $back = \"Back to checks\" -}}
+  {{- $back = .BackLabel -}}
 {{- else if and (eq .Title \"Incidents\") .Selected -}}
   {{- $title = printf \"Incident #%d\" .Selected -}}
   {{- $back = \"Back to incidents\" -}}
@@ -42,12 +43,14 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
   artwork.href = dark ? '/assets/night.webp' : '/assets/day.webp'
   document.head.append(artwork)
 </script>
+<link rel='modulepreload' href='/assets/runtime.js'>
+{{if $reporting}}<link rel='modulepreload' href='/assets/renderer.js'>{{end}}
 <link rel='preload' href='/assets/Inter_Variable.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='preload' href='/assets/DMSans_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
-{{if eq .Title \"Checks\"}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
-{{if or (eq .Title \"Overview\") (eq .Title \"Incidents\")}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
-{{if or (eq .Title \"Overview\") (eq .Title \"Checks\")}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
+{{if and (eq .Title \"Checks\") .Selected}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Incidents\"}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Overview\"}}<link rel='preload' as='style' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{else if and (eq .Title \"Checks\") (not .Selected)}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
 {{if $reporting}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Resources\"}}<link rel='stylesheet' href='/assets/resources.css?v=__ASSET_VERSION__'>{{end}}
@@ -62,7 +65,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
         <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
         <a href='/resources'{{if eq .Title \"Resources\"}} aria-current='page'{{end}}>Resources</a>
         <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
-        <a href='/sources' data-reporting{{if $reporting}} aria-current='true'{{end}}>Reporting</a>
+        <a href='/reporting/sources' data-reporting{{if $reporting}} aria-current='true'{{end}}>Reporting</a>
       </nav>
       <div class='live-bar flow' data-vigilo-live></div>
       <button type='button' class='theme' aria-label='Dark theme' hidden>
@@ -76,10 +79,10 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
   <div class='page-title wrap' data-page='{{$heading}}'{{if gt (len $title) 36}} data-long{{end}}>
     <div class='crumb'{{if not $back}} hidden{{end}}><a{{if $back}} href='{{.BackHref}}'{{end}}>{{$back}}</a></div>
     <h1>{{if $back}}{{$title}}{{else}}{{$heading}}{{end}}</h1>
-    <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{len .Sources}} source{{if ne (len .Sources) 1}}s{{end}}<span> · {{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{len .Agents}} agent{{if ne (len .Agents) 1}}s{{end}}{{end}}</p>
+    <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{if ne (len .Sources) .Total}}{{len .Sources}} of {{end}}{{.Total}} source{{if ne .Total 1}}s{{end}}<span> · {{if ne .Expected .Shown}}{{.Shown}} of {{end}}{{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{if ne (len .Agents) .Total}}{{len .Agents}} of {{end}}{{.Total}} agent{{if ne .Total 1}}s{{end}}{{end}}</p>
     <nav aria-label='Reporting' class='flow'{{if not $reporting}} hidden{{end}}>
-      <a href='/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
-      <a href='/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>
+      <a href='/reporting/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
+      <a href='/reporting/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>
     </nav>
   </div>
 </header>
@@ -92,9 +95,8 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
     <a class='brand h-[2.05rem] w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
     <span class='text-small text-soft' data-vigilo-tz>Times in UTC</span>
     <div class='flow'>
-      <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/operate/dashboard/' rel='noopener noreferrer'>Dashboard guide</a>
-      <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>
+      <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API</a>
       <a href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>
       <a href='#top'>Back to Top</a>
     </div>
@@ -107,12 +109,12 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 
 const OVERVIEW_CONTENT = "{{define \"content\"}}
 {{if .Monitor.Visible}}
-<section class='panel py-3.5' data-vigilo-monitor aria-label='Monitor diagnostics'>
+<section class='panel' data-vigilo-monitor aria-label='Monitor diagnostics'>
   <details{{if not .Monitor.Ready}} open{{end}}>
-    <summary id='monitor-summary'><span class='monitor-heading min-w-0'><span>Monitor</span> <span class='pill' data-tone='{{if .Monitor.Ready}}ok{{else}}bad{{end}}'>{{if .Monitor.Ready}}Ready{{else}}Not ready{{end}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary phone:basis-full'>{{.Monitor.Summary}}</span></span></summary>
+    <summary id='monitor-summary'><span class='monitor-heading'><span>Monitor</span> <span class='pill' data-tone='{{if .Monitor.Ready}}ok{{else}}bad{{end}}'>{{if .Monitor.Ready}}Ready{{else}}Not ready{{end}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary'>{{.Monitor.Summary}}</span></span></summary>
     <div data-owner='monitor'>
       <dl>{{range .Monitor.Fields}}
-        <div><dt>{{.Label}}</dt><dd data-field='{{.Field}}'>{{if .Tone}}<span class='pill' data-tone='{{.Tone}}'>{{.Text}}</span>{{else if .Text}}{{.Text}}{{end}}{{if .Probes}} {{range $i, $id := .Probes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks?check={{$id}}'>{{$id}}</a>{{end}}{{else if .Stamp}}{{if .Text}} {{end}}{{template \"stamp\" .Stamp}}{{else if not .Text}}&mdash;{{end}}</dd></div>
+        <div><dt>{{.Label}}</dt><dd data-field='{{.Field}}'>{{if .Tone}}<span class='pill' data-tone='{{.Tone}}'>{{.Text}}</span>{{else if .Text}}{{.Text}}{{end}}{{if .Probes}} {{range $i, $id := .Probes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks/{{$id}}'>{{$id}}</a>{{end}}{{else if .Stamp}}{{if .Text}} {{end}}{{template \"stamp\" .Stamp}}{{else if not .Text}}&mdash;{{end}}</dd></div>
       {{end}}</dl>
       {{if .Monitor.ShowIncidentsLink}}<p class='monitor-links'><a data-focus='monitor-incidents' href='/incidents'>View incidents and actions</a></p>{{end}}
     </div>
@@ -121,10 +123,10 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
 {{end}}
 <div data-vigilo-overview>
   <noscript><p class='panel'>Open <a href='/checks'>Checks</a> or <a href='/incidents'>Incidents</a> for a snapshot. Enable JavaScript for live updates.</p></noscript>
-  <div class='skeleton' role='status'>Loading checks…<div></div><div></div><div></div></div>
+  <div class='skeleton' role='status'>Loading checks…<div></div><div></div><div></div><div></div></div>
 </div>
-<footer class='server-meta text-[.82rem]' data-vigilo-server-meta>
-  <dl class='flex flex-wrap gap-2'>
+<footer class='server-meta' data-vigilo-server-meta>
+  <dl>
     <dt>Started</dt>
     <dd>{{template \"stamp\" .StartedAt}}</dd>
     <dt>Uptime</dt>
@@ -368,12 +370,14 @@ fn serve_overview(
   overview: Overview,
   readiness: Option<Readiness>,
   response: http.ResponseWriter,
+  request: Ref<http.Request>,
 ) {
   let snapshot = overview.snapshot(time.Now())
   let monitor = readiness.map_or(MonitorView { .. }, monitor_view)
   render_page(
     overview.page,
     response,
+    request,
     OverviewPage {
       title: "Overview",
       started_at: format_utc_timestamp(snapshot.started_at.UnixMilli()),
@@ -429,6 +433,7 @@ fn parse_page(
 fn render_page(
   page: Ref<template.Template>,
   response: http.ResponseWriter,
+  request: Ref<http.Request>,
   data: Unknown,
 ) {
   let mut body = bytes.Buffer { .. }
@@ -438,5 +443,15 @@ fn render_page(
   }
   response.Header().Set("Content-Type", "text/html; charset=utf-8")
   response.Header().Set("Cache-Control", "no-store")
-  let _ = response.Write(body.Bytes())
+  match negotiate_encoding(response, request, true) {
+    Some(Encoding.Gzip) => {
+      let mut writer = gzip.NewWriter(response)
+      let _ = writer.Write(body.Bytes())
+      let _ = writer.Close()
+    },
+    Some(Encoding.Identity) => {
+      let _ = response.Write(body.Bytes())
+    },
+    None => (),
+  }
 }

@@ -15,49 +15,52 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
       <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
       <a href='{{.ListHref}}' data-focus='close-resource'>All resources</a>
     </div>
-    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources?q={{.Source}}'>View source</a></p>
+    <p><a data-focus='resource-check' href='/checks/{{.Selected}}{{.CheckQuery}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/reporting/sources?source={{.Source}}'>View source</a></p>
     <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
     <p>
-      <a data-focus='window:1h' href='{{.HistoryHref}}&amp;window=1h'>1 hour</a> ·
-      <a data-focus='window:24h' href='{{.HistoryHref}}&amp;window=24h'>24 hours</a> ·
-      <a data-focus='window:7d' href='{{.HistoryHref}}&amp;window=7d'>7 days</a>
+      <a data-focus='window:1h' href='{{.HistoryHref}}window=1h'>1 hour</a> ·
+      <a data-focus='window:24h' href='{{.HistoryHref}}window=24h'>24 hours</a> ·
+      <a data-focus='window:7d' href='{{.HistoryHref}}window=7d'>7 days</a>
     </p>
     {{if .Series}}
     <div class='table-scroll' data-focus='resource-history' tabindex='0'>
-      <table>
+      <table class='snapshot'>
         <thead><tr><th scope='col'>Measurement</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
-        <tbody>{{range .Series}}<tr><th scope='row'>{{.Label}}</th><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
+        <tbody>{{range .Series}}<tr><th scope='row'>{{.Label}}</th><td data-caption='Minimum'>{{.Minimum}}</td><td data-caption='Mean'>{{.Mean}}</td><td data-caption='Maximum'>{{.Maximum}}</td><td data-caption='Readings'>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
       </table>
     </div>
     <p>Each bucket contributes its last reading. Gaps are excluded.</p>
     {{else}}<p>No measurements in this window.</p>{{end}}
+    <a href='#resource-results' data-focus='resource-results'>Back to results</a>
   </section>
 {{end}}
+<div id='resource-results' tabindex='-1'>
+{{if .ClearHref}}<p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Scope}}Scope {{.Scope}} · {{end}}{{.Shown}} of {{.Total}} resource{{if ne .Total 1}}s{{end}} · <a id='clear-filters' href='{{.ClearHref}}'>Clear filters</a></p>{{end}}
 {{if .Groups}}
   <div class='resource-list table-scroll' tabindex='0' data-focus='resource-list'>
-    {{$grouped := gt (len .Groups) 1}}
+    {{$grouped := or (gt (len .Groups) 1) (ne .Total .Shown)}}
     {{range .Groups}}
     {{if $grouped}}
-    <details data-owner='source:{{.Source}}'{{if .Issues}} open data-open{{end}}>
+    <details data-owner='source:{{.Source}}'{{if or .Issues $.ClearHref}} open data-open{{end}}>
       <summary data-focus='source:{{.Source}}'>
-        <strong id='source:{{.Source}}'>{{.Source}}</strong> · {{len .Rows}} resource{{if ne (len .Rows) 1}}s{{end}}{{if .Issues}}<span class='resource-warning'> · {{.Issues}} issue{{if ne .Issues 1}}s{{end}}</span>{{end}}{{if .WithoutCounters}} · {{.WithoutCounters}} without counters{{end}}
+        <strong id='source:{{.Source}}'>{{.Source}}</strong> · {{if ne (len .Rows) .Total}}{{len .Rows}} of {{end}}{{.Total}} resource{{if ne .Total 1}}s{{end}}{{if and (ne (len .Rows) .Total) (or .Issues .WithoutCounters)}} · Entire source{{end}}{{if .Issues}}<span class='resource-warning'> · {{.Issues}} issue{{if ne .Issues 1}}s{{end}}</span>{{end}}{{if .WithoutCounters}} · {{.WithoutCounters}} without counters{{end}}
       </summary>
     {{end}}
     <table{{if $grouped}} aria-labelledby='source:{{.Source}}'{{end}}>
       <thead><tr><th scope='col'>Resource</th><th scope='col' data-label='Observed'>Observed</th><th scope='col'>Readings</th></tr></thead>
       <tbody>{{range .Rows}}
         <tr data-owner='resource:{{.Id}}'{{if or .Warning (and .Status (ne .Status \"No counters\"))}} data-issue{{end}}>
-          <th scope='row'><a data-focus='open:{{.Id}}' href='{{$.RowPrefix}}{{.Id}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
-          {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</div></th>
+          <th scope='row'><a data-focus='open:{{.Id}}' href='/resources/{{.Id}}{{$.RowQuery}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
+          {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks/{{.}}{{$.CheckQuery}}'>{{.}}</a></div>{{end}}</div></th>
           <td data-label='Observed'>
-            {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}<time datetime='{{.Observed}}'>{{.DisplayTime}} UTC</time>{{end}}
+            {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}{{template \"stamp\" .Observed}}{{end}}
           </td>
-          <td>
-            {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='/checks?check={{.Id}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
+          <td{{if .Observed}} data-version='{{.Observed}}'{{end}}>
+            {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='/checks/{{.Id}}{{$.CheckQuery}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{if eq .Status \"Stale\"}}Last report · {{end}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
             {{if .Readings}}<div class='resource-measures grid gap-3'>
               {{$id := .Id}}{{range .Readings}}
                 <div data-field='{{.Metric}}' title='{{.Exact}}'>
-                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='{{$.RowPrefix}}{{$id}}&amp;metric={{.Metric}}'>
+                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='/resources/{{$id}}{{$.ReadingQuery}}metric={{.Metric}}'>
                     <span>{{.Label}}</span><strong>{{.Text}}</strong>{{if .Share}}<small>{{.Share}}</small>{{end}}
                   </a>
                 </div>
@@ -70,7 +73,8 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
     {{if $grouped}}</details>{{end}}
     {{end}}
   </div>
-{{else}}<p>No resources configured.</p>{{end}}
+{{else}}<p>{{if .Total}}No matching resources.{{else}}No resources configured.{{end}}</p>{{end}}
+</div>
 </div>
 {{end}}"
 
@@ -91,7 +95,6 @@ pub struct ResourceRow {
   pub services: Slice<string>,
   pub status: string,
   pub observed: string,
-  pub display_time: string,
   pub warning: string,
   pub readings: Slice<ResourceValue>,
 }
@@ -99,6 +102,7 @@ pub struct ResourceRow {
 pub struct ResourceGroup {
   pub source: string,
   pub rows: Slice<ResourceRow>,
+  pub total: int,
   pub issues: int,
   pub without_counters: int,
 }
@@ -114,9 +118,16 @@ pub struct ResourceRange {
 pub struct ResourcePage {
   pub title: string,
   pub groups: Slice<ResourceGroup>,
+  pub search: string,
+  pub scope: string,
+  pub total: int,
+  pub shown: int,
+  pub clear_href: string,
   pub selected: string,
   pub list_href: string,
-  pub row_prefix: string,
+  pub row_query: string,
+  pub reading_query: string,
+  pub check_query: string,
   pub history_href: string,
   pub source: string,
   pub captured: string,
@@ -250,11 +261,6 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     readings,
     |a, b| reading_rank(a.metric) - reading_rank(b.metric),
   )
-  let warning = if info.stale && info.warning != "" {
-    f"Last report · {info.warning}"
-  } else {
-    info.warning
-  }
   let bytes = info.scope.bytes()
   let scope = if bytes.is_empty() {
     ""
@@ -269,16 +275,17 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     guest: info.guest.unwrap_or(""),
     services: info.services,
     status,
-    warning,
+    warning: info.warning,
     observed: info.observed_at_ms.map_or("", format_utc_timestamp),
-    display_time: info.observed_at_ms.map_or("", |at| {
-      time.UnixMilli(at).UTC().Format("2006-01-02 15:04:05.000")
-    }),
     readings,
   }
 }
 
-fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
+fn resource_groups(
+  list: ResourceList,
+  search: string,
+  scope: string,
+) -> Slice<ResourceGroup> {
   let mut rows = list.resources.map(resource_row)
   let priority = |row: ResourceRow| {
     if row.status == "No counters" { return 2 }
@@ -302,6 +309,7 @@ fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
         ResourceGroup {
           source: row.source,
           rows: rows[start..end],
+          total: end - start,
           issues,
           without_counters,
         },
@@ -311,6 +319,22 @@ fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
       without_counters = 0
     }
   }
+  let match_text = |text: string| strings.ToLower(text).contains(search)
+  if search != "" || scope != "" {
+    let mut matches = Slice.new<ResourceGroup>()
+    for group in groups {
+      let rows = group.rows.filter(|row| {
+        if scope != "" && !strings.EqualFold(row.scope, scope) { return false }
+        match_text(row.name) || match_text(row.source) || match_text(row.id) ||
+        match_text(row.guest) ||
+        match_text(row.warning) ||
+        row.services.any(match_text)
+      })
+      if rows.is_empty() { continue }
+      matches = matches.append(ResourceGroup { rows, ..group })
+    }
+    groups = matches
+  }
   slices.SortStableFunc(
     groups,
     |a, b| priority(a.rows[0]) - priority(b.rows[0]),
@@ -318,42 +342,74 @@ fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
   groups
 }
 
+fn resource_results(
+  page: ResourcePage,
+  list: ResourceList,
+  params: url.Values,
+) -> ResourcePage {
+  let total = list.resources.length()
+  let search = strings.ToLower(strings.TrimSpace(params.Get("q")))
+  let scope = match params.Get("scope") {
+    "host" |
+    "guest" |
+    "service" |
+    "filesystem" |
+    "disk" |
+    "network" |
+    "temperature" => params.Get("scope"),
+    _ => "",
+  }
+  let groups = resource_groups(list, search, scope)
+  if search == "" && scope == "" {
+    return ResourcePage { groups, total, shown: total, ..page }
+  }
+  let cleared = view_filters(params, ["metric", "window", "sort"])
+  ResourcePage {
+    groups,
+    search,
+    scope,
+    total,
+    shown: groups.fold(0, |sum, group| sum + group.rows.length()),
+    clear_href: view_href(resource_path(page.selected), cleared),
+    ..page,
+  }
+}
+
+fn resource_path(id: string) -> string {
+  if valid_identity(id) { f"/resources/{id}" } else { "/resources" }
+}
+
+fn with_query(href: string) -> string {
+  if href.contains("?") { href + "&" } else { href + "?" }
+}
+
 fn resources_page(
   history: Option<History>,
   ctx: context.Context,
+  selected: string,
   params: url.Values,
   clock: fn() -> time.Time,
 ) -> Result<ResourcePage, ApiError> {
-  let selected = params.Get("resource")
   let requested = params.Get("window")
   // Keep the same list and time range when following a link before hydration.
   // Encode the shared part once, even for a large inventory.
-  let mut query = url.Values(Map.new())
-  for key in ["q", "scope", "sort"] {
-    let value = params.Get(key)
-    if value != "" { query.Set(key, value) }
-  }
-  let filters = query.Encode()
-  let (list_href, prefix) = if filters == "" {
-    ("/resources", "/resources?")
-  } else {
-    (f"/resources?{filters}", f"/resources?{filters}&")
-  }
-  let row_prefix = if requested == "1h" || requested == "7d" {
-    f"{prefix}window={requested}&resource="
-  } else {
-    f"{prefix}resource="
-  }
+  let mut query = view_filters(params, ["q", "scope", "sort"])
+  let list_href = view_href("/resources", query)
+  if requested == "1h" || requested == "7d" { query.Set("window", requested) }
+  let row_query = view_href("", query)
+  query.Del("window")
   let page = ResourcePage {
     title: "Resources",
     selected,
     list_href,
-    row_prefix,
+    row_query,
+    reading_query: with_query(row_query),
+    check_query: check_query("resources", params, selected),
     ..,
   }
   if selected == "" {
     let list = resource_list(history, ctx, clock).map_err(storage_unavailable)?
-    return Ok(ResourcePage { groups: resource_groups(list), ..page })
+    return Ok(resource_results(page, list, params))
   }
   let window = if requested == "" { "24h" } else { requested }
   let choice = resource_window(f"window={url.QueryEscape(window)}")?
@@ -374,7 +430,6 @@ fn resources_page(
     list.captured_at_ms,
   )?
   let requested_metric = params.Get("metric")
-  query.Set("resource", selected)
   if requested_metric != "" { query.Set("metric", requested_metric) }
   let rank = |s: ResourceSeries| {
     if s.metric == requested_metric { -1 } else { reading_rank(s.metric) }
@@ -383,14 +438,13 @@ fn resources_page(
   slices.SortStableFunc(series, |a, b| rank(a) - rank(b))
   Ok(
     ResourcePage {
-      groups: resource_groups(list),
       source: data.source,
-      history_href: f"/resources?{query.Encode()}",
+      history_href: with_query(view_href(resource_path(selected), query)),
       captured: format_utc_timestamp(list.captured_at_ms),
       window,
       series: series.map(resource_range),
       buckets: data.observed_at_ms.length(),
-      ..page,
+      ..resource_results(page, list, params),
     },
   )
 }
@@ -399,16 +453,18 @@ fn serve_resources(
   handler: Handler,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
+  selected: string,
   params: url.Values,
 ) {
   let data = resources_page(
     handler.history,
     request.Context(),
+    selected,
     params,
     time.Now,
   )
   match data {
-    Ok(page) => render_page(handler.resources_page, response, page),
+    Ok(page) => render_page(handler.resources_page, response, request, page),
     Err(reason) => {
       let (status, _, message) = error_details(reason)
       http.Error(response, message, status)

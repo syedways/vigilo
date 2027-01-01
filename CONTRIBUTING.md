@@ -60,6 +60,31 @@ the entire view from the public API. Check that the responses expose the
 same evidence and health decisions the dashboard shows, and test access
 with the required reader scopes.
 
+## Keep the dashboard and site consistent
+
+Start with the semantic roles in `web/theme.css`. Use the paper and panel
+surfaces, ink for primary text, the focus ring for keyboard focus, and
+paired text and tint for status. Give each state a label that works in
+forced colors. Use Inter for controls, DM Sans for headings, DM Mono for
+identifiers and Georgia for the landscape title. Reuse the panel padding
+and stack gap from `web/app.css`. The homepage can use larger display
+type, guides use a reading column, and API method chips identify verbs
+independently of monitoring status.
+
+Use the same label and destination in the server HTML, live navigation
+and guides. Link to the exact record, preserve the list query on return
+and keep ordinary browser actions available. Separate the latest
+observation from open incidents and the outcome of each action. Show
+coverage alongside percentages and label stale evidence.
+
+Run `mise run web:test` after changing either palette. Run the dashboard
+suite below for navigation changes. Compare both themes with and without
+JavaScript, including a 375 × 812 phone, enlarged type, keyboard focus,
+reduced motion and forced colors. Measure a cold and warm load with the
+same data and CPU settings. Check time to the first actionable result,
+layout shift (target below 0.05) and bytes across five-second refreshes.
+Keep the asset limits and the 16 KiB representative Overview limit.
+
 ## Check your changes
 
 `mise install` installs the Git hooks automatically.

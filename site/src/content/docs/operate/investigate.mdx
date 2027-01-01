@@ -6,19 +6,78 @@ aiGenerated: true
 
 import IncidentTimeline from "../../../components/IncidentTimeline.astro";
 
-A site can be back up before you open the dashboard. Use its incident to
-find the failure that triggered the alert, then compare it with the raw
-results to see when the trouble began.
+Open **Incidents** in the Vigilo dashboard. Even if a check is **Up**,
+its incident can still be **Open** while Vigilo waits for another success.
+If you already have the incident number, open it to
+[trace an alert](#trace-an-alert).
 
-If you have an incident, sign in to its Vigilo dashboard as an admin and
-[find the outage](#find-the-outage). Use the exact check ID. In the
-development demo on the homepage, **Flaky edge** has ID `flaky-edge`.
-The example shows five checks 15 seconds apart. The local exercise below
-uses `homepage` and runs every five seconds.
+## Find the outage
+
+1. Enter the **Exact check ID** from the check or alert. Choose **All states**
+   and **Apply** to include recovered incidents. If you're already on
+   **Overview**, select the open incident's number to skip the search.
+2. Match the source and time to the alert. Select the incident number.
+   Under **Transitions**, find the opening failure and compare it with
+   the latest evidence. The first failure can precede **Opened**.
+3. Follow the check ID and compare **History** with the transition
+   times. For HTTP 503, the endpoint answered. Compare its logs with
+   those samples. For a timeout, check connectivity from the Vigilo
+   server and compare probe durations with the configured timeout.
+   If the check has been removed, use the evidence saved in the incident.
+4. Check how many consecutive successes the check needs to recover.
+   A new failure resets that count. If you see **Recovered**, compare
+   the recovery time with the latest sample. A later outage gets its
+   own incident number.
+
+Choose **Back to incidents** to return to the same filters and page.
+Use **Older open incidents** or **Older recovered incidents** to look
+further back and **Latest incidents** to return to the newest page.
+
+## Trace an alert
+
+If the incident lists **Notifications**, find the destination and
+expand the attempt count. **Older notifications** keeps your place
+in **Transitions** and **Automations**. **Retry loading attempts**
+reads the history again without resending an alert.
+
+- If a notification is **Pending**, check **Next attempt** before contacting the receiver.
+- **Sent** means the receiver accepted the request. If nobody got the
+  message, check its downstream logs.
+- For a **Failed** notification, match the `event_id` from the
+  [notifications response](api.ref:api:listNotifications) with the
+  receiver's `X-Vigilo-Event-Id` header. All attempts share that ID.
+- If a notification or its attempts are missing, check **Dry-run mode**
+  and the destination's filters and cooldown. Look for an open incident
+  on a [dependency](/reference/server/#incident-policy-and-maintenance).
+  In **Incidents**, compare **Opened** with the
+  [**Maintenance silences**](/notify/silences/#check-the-result) below
+  the list. A silence may have expired since then. A quick recovery can
+  also cancel an opening before its first attempt. A destination subscribed
+  to both events then skips the recovery too.
+
+Choose **Automations** to inspect execution separately. If the outcome
+is `uncertain`, check the receiver before intervening. It may have acted
+even though Vigilo has no confirmed result.
+
+## Finish the investigation
+
+Record the check ID, first failing sample, opening and recovery times,
+and the delivery outcome. Confirm fresh healthy samples and a **Recovered**
+incident before closing your investigation. For a job with stale evidence,
+[check the reporting deadlines](/operate/missing-reports/#check-the-deadlines).
+
+## Example recovery
+
+The homepage demo checks **Flaky edge** (`flaky-edge`) every 15 seconds.
+It has no notification destination. Notice how the first HTTP 200
+leaves the incident open.
 
 <IncidentTimeline />
 
 ## Reproduce the outage locally
+
+This exercise uses a separate `homepage` check every five seconds
+and sends both events to a local webhook named `team`.
 
 <Render file="incident-receiver" />
 
@@ -33,34 +92,6 @@ the first terminal for an `open` event followed by a `recover` event.
 If no incident appears, check that the receiver logged three 503s in a
 row. Opening port 9090 yourself can consume a failing response.
 
-## Find the outage
-
-If you see the outage under **Latest open incidents** on **Overview**,
-select its number and go to step 3. Choose **Open incidents** to see
-all ongoing outages.
-
-1. Open **Incidents**. From a check’s details, **Incidents** fills in the
-   check ID for you. Otherwise, enter `homepage` or your own ID in **Exact check ID**.
-   Choose **All states** and select **Apply** to include recoveries.
-2. Compare the check ID, source and failure reason. For a recovered incident,
-   **Duration** shows how long it was open. Expand a row for exact times.
-   Use **Older open incidents** or **Older recovered incidents** to go
-   further back and **Latest incidents** to return to the newest page.
-   Select the incident number to open its details. Share the URL with
-   another admin or choose **Back to incidents** at the top or bottom to
-   return to the same page and filters.
-3. Compare **Opened** with **Last evidence** or **Recovered**. If the
-   latest success or evidence came at the moment of recovery, Vigilo
-   shows that time once under **Recovered**.
-   Under **Transitions**, look for the move to **Open**. Check its
-   failure count and HTTP status. Then find the recovery and its success
-   count. A later success can replace the latest evidence while the
-   opening still records the original failure.
-4. Follow **Find check**. Search includes names, IDs, and groups, so
-   confirm the ID before selecting a result. A removed check may have no
-   match. Compare **History** with the transition times. The first bad
-   sample can precede **Opened**.
-
 With the default thresholds, the local exercise should give this sequence.
 
 | Response | Latest result | What changed |
@@ -70,46 +101,10 @@ With the default thresholds, the local exercise should give this sequence.
 | First 200 | **Up** | The incident remains open. |
 | Second 200 | **Up** | The incident recovers and Vigilo queues the recovery alert. |
 
-An HTTP 503 means the endpoint answered. Compare those timestamps with
-its logs. For a timeout, investigate connectivity from the Vigilo server
-and compare request durations with the check's configured timeout.
-
-## Trace an alert
-
-Return to the incident and choose **Notifications** below the incident
-times. Find the destination and expand the attempt count. Each history
-has its own pagination. **Older notifications** keeps your place in
-**Transitions** and **Automations**. If loading attempts fails, **Retry
-loading attempts** reads the history again without resending the alert.
-
-Check **Next attempt** for a pending retry. For the local exercise, expect one HTTP
-204 for each event sent to `team`. A successful HTTP response means the
-receiver accepted the request. If nobody got the message, trace it through
-the receiver's downstream logs.
-
-For a retry, match the `event_id` in the
-[notifications response](api.ref:api:listNotifications) with the
-receiver's `X-Vigilo-Event-Id` header. All attempts for an event share
-that ID. For example, open
+[Find the outage](#find-the-outage) using `homepage`. Under
+**Notifications**, expect HTTP 204 for each event sent to `team`.
+Compare the event IDs with the first terminal. You can also inspect
 [notifications for incident 1](http://127.0.0.1:8082/api/v1/notifications?incident=1)
-in the exercise, substituting the incident number if needed.
-
-If there are no recorded actions or no attempts, check **Dry-run mode**
-and the destination's filters and cooldown. Look for an open incident
-on a [dependency](/reference/server/#incident-policy-and-maintenance).
-In **Incidents**, compare the event time with any
-[**Maintenance silences**](/notify/silences/#check-the-result) below the list.
-A quick recovery can cancel a queued opening before the first attempt.
-A destination subscribed to both events then skips the recovery too.
-
-Choose **Automations** to inspect execution outcomes separately. **Check the receiver before
-intervening** if an automation is `uncertain`. It may have acted even
-though Vigilo has no confirmed result.
-
-## Finish the investigation
-
-Record the check ID, first failing sample, opening and recovery times,
-and the delivery outcome. For a live outage, confirm fresh healthy
-samples and a **Recovered** incident before closing your investigation.
+in this disposable instance, substituting the actual incident number.
 
 <Render file="incident-stop" />
