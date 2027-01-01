@@ -1,6 +1,22 @@
 @reference "./theme.css";
+@import "./incident-row.css" layer(components);
 
 @layer components {
+  noscript:has(p) + .skeleton,
+  .banner:not([hidden]) + main .skeleton {
+    display: none;
+  }
+  [data-vigilo-overview] .skeleton {
+    min-height: max(28rem, 100svh - 11rem);
+    color: var(--color-muted);
+    > * {
+      @apply mt-[1.4rem] h-12 rounded-[.35rem] last:w-[74%];
+      background: var(--color-subtle);
+    }
+    > :first-child {
+      height: 5rem;
+    }
+  }
   .metrics > * > :first-child {
     @apply flex items-center gap-[.4rem] text-muted uppercase;
     font-size: 0.73rem;
@@ -59,11 +75,30 @@
     }
   }
   @variant compact {
+    [data-vigilo-overview] > .stack {
+      gap: 0.7rem;
+    }
+    .open-incidents {
+      padding: 0.65rem 0.85rem;
+    }
+    .open-incidents .incident-row {
+      grid-template-columns: 1fr auto;
+      column-gap: 0.5rem;
+      min-height: 2.75rem;
+      padding-block: 0.35rem;
+      > strong,
+      > small {
+        grid-column: 1 / -1;
+      }
+      .card-label {
+        grid-area: 1 / 2;
+      }
+    }
     .metrics {
       @apply block text-left;
     }
     .metrics > * {
-      @apply flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 px-0 py-1;
+      @apply flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 px-0 py-0.5;
     }
     .metrics > :not([hidden]) ~ * {
       border: 0;
@@ -71,6 +106,25 @@
     }
     .metrics > * > :first-child {
       @apply min-w-29;
+    }
+    /* Keep both fleet destinations visible together when a resource is missing. */
+    @media (width >= 23rem) {
+      .metrics:has([href="/resources"]:not([hidden])) {
+        @apply flex flex-wrap gap-x-3 gap-y-0;
+        > * {
+          flex: 1 1 100%;
+        }
+        > :is([href="/reporting/agents"], [href="/resources"]) {
+          flex-basis: 10rem;
+          align-content: start;
+          > :first-child {
+            min-width: 0;
+          }
+          > :last-child {
+            flex-basis: 100%;
+          }
+        }
+      }
     }
     .metrics strong {
       font-size: 1.05rem;
@@ -96,6 +150,21 @@
   }
   .metrics progress::-moz-progress-bar {
     background: var(--color-bar);
+  }
+  .server-meta {
+    font-size: 0.82rem;
+    dl {
+      @apply flex flex-wrap gap-2;
+    }
+  }
+  .monitor-heading {
+    min-width: 0;
+  }
+  .monitor-summary {
+    @apply phone:basis-full;
+  }
+  [data-vigilo-monitor].panel {
+    @apply py-3.5;
   }
   [data-vigilo-monitor]:has([data-tone="bad"]) {
     border-color: var(--color-fail);
@@ -144,6 +213,7 @@
     padding-left: 0;
   }
   .open-incidents strong {
+    color: var(--color-bad);
     font-weight: 400;
     font-size: 0.84rem;
   }

@@ -1,14 +1,14 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { rowToggle, sourceName } from "./controls";
+import { pill, rowToggle, setText, sourceName } from "./controls";
 import { rememberView } from "./selection";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
-import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
+import { type Incident, OVERVIEW_INCIDENT_LIMIT, readOpen, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
 import { healthyGroups } from "./groups";
 import { readSummary } from "./check-api";
-import { bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
+import { type Loader, bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -31,19 +31,8 @@ import {
   prepareBindings,
   formatUptime,
   reasonLabel,
-  type Tone,
 } from "./model";
 import { type FetchPage, type UptimeClock, currentUptimeMs, freezeUptimeClock, syncUptimeClock } from "./connection";
-
-function pill(text: string, tone?: Tone) {
-  return tone ? (
-    <span class="pill" data-tone={tone}>
-      {text}
-    </span>
-  ) : (
-    text
-  );
-}
 
 function row(label: string, field: string, value: Child) {
   return (
@@ -70,7 +59,7 @@ function monitorFields(status: Readiness) {
         " ",
         ...overdue_probes.flatMap((id, index) => [
           index > 0 ? ", " : null,
-          <a data-focus={"overdue:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+          <a data-focus={"overdue:" + id} href={"/checks/" + encodeURIComponent(id)}>
             {id}
           </a>,
         ]),
@@ -156,7 +145,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const onlineCount = <strong />;
   const agentNotes = <span />;
   const agentsEl = (
-    <a href="/agents">
+    <a href="/reporting/agents">
       <span>Agents online</span>
       {onlineCount}
       {agentNotes}
@@ -174,7 +163,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const missing = summary ? summary.total - summary.current : 0;
     if (!missing && doc.activeElement === resources) focusInventory();
     resources.toggleAttribute("hidden", !missing);
-    if (missing && summary) gaps.textContent = `${missing} / ${summary.total}`;
+    if (missing && summary) setText(gaps, `${missing} / ${summary.total}`);
   }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
@@ -204,7 +193,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       </section>
       {groups.toolbar}
       {groups.host}
-      <div class="server-meta text-[.82rem]">
+      <div class="server-meta">
         <span>Server uptime {uptimeEl}</span>
         {started}
       </div>
@@ -252,10 +241,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     if (renderedMonitorSummary !== nextSummary || !monitorSummary.childNodes.length) {
       renderedMonitorSummary = nextSummary;
       monitorSummary.replaceChildren(
-        <span class="monitor-heading min-w-0">
+        <span class="monitor-heading">
           <span>Monitor</span> {next.ready ? pill("Ready", "ok") : pill("Not ready", "bad")}
-          {next.dry_run && [" ", pill("Dry run", "warn")]}{" "}
-          <span class="monitor-summary phone:basis-full">{summaryText}</span>
+          {next.dry_run && [" ", pill("Dry run", "warn")]} <span class="monitor-summary">{summaryText}</span>
         </span>,
       );
     }
@@ -263,46 +251,31 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     restore();
   };
 
-  const updateSummary = (more: boolean) => {
+  const updateSummary = (open: ReadonlyMap<string, Incident>) => {
     const { checks, agents, incidents } = state;
-    const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
-    // A stale check can also have failed or skipped its last run.
-    const attention = checks.length - healthy - pending;
+    const { healthy, pending, issueText } = checkCounts(checks);
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
     const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
     if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
     checksCard.hidden = !checks.length;
     metrics.hidden = empty;
-    checkCount.textContent = `${healthy} / ${checks.length}`;
+    setText(checkCount, `${healthy} / ${checks.length}`);
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
-    const reasons = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"].filter(
-      Boolean,
-    );
-    const issueText =
-      reasons.length > 1
-        ? attention +
-          (attention === 1 ? " needs" : " need") +
-          " attention (" +
-          reasons.join(", ").replaceAll(/(\d) /g, "$1\u00a0") +
-          ")"
-        : reasons.join("");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
     issues.toggleAttribute("hidden", !issueText);
-    issues.textContent = issueText;
+    setText(issues, issueText);
     checkNotes.toggleAttribute("hidden", !issueText && !pending);
     pendingLink.toggleAttribute("hidden", !pending);
-    pendingLink.textContent = pending ? pending + " pending" : "";
-    incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
+    setText(pendingLink, pending ? pending + " pending" : "");
+    setText(incidentsCount, String(open.size));
     incidentsCount.dataset.tone = incidents.length ? "bad" : checks.length ? "ok" : "";
     const { online, offline, never_seen: never } = agentCounts(agents);
-    onlineCount.textContent = `${online} / ${agents.length}`;
-    agentNotes.textContent = [offline && offline + " offline", never && never + " never seen"]
-      .filter(Boolean)
-      .join(", ");
+    setText(onlineCount, `${online} / ${agents.length}`);
+    setText(agentNotes, [offline && offline + " offline", never && never + " never seen"].filter(Boolean).join(", "));
     agentNotes.toggleAttribute("hidden", !offline && !never);
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   };
@@ -315,11 +288,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     incidentsHost.replaceChildren(
       ...state.incidents.map((item) => (
         <article class="event incident-row" data-owner={"open:" + item.id}>
-          <a data-focus={item.id} href={`/incidents?incident=${item.id}`}>
+          <a data-focus={item.id} href={`/incidents/${item.id}`}>
             {incidentTitle(item)}
           </a>
           <strong data-http={item.status_code} data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
-            <span>{reasonLabel(item.reason)}</span>
+            <span>
+              {item.consecutive_successes > 0 && "Last failure · "}
+              {reasonLabel(item.reason)}
+            </span>
             {item.status_code && " HTTP " + item.status_code}
           </strong>
           <span class="card-label">Opened {age(item.opened_at_ms)}</span>
@@ -339,7 +315,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     );
     restore();
   }
-  const updateView = (more: boolean) => {
+  const updateView = (open: ReadonlyMap<string, Incident>) => {
     if (!overview.isConnected) mount.replaceChildren(overview);
     const section = incidentsHost.closest("section")!;
     if (
@@ -355,20 +331,36 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       started.replaceChildren("Started ", time(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
-    updateSummary(more);
+    updateSummary(open);
     groups.render();
   };
+
+  // A slow diagnostics request can span multiple inventory polls. A forced
+  // refresh supersedes it, and suspension invalidates both owners.
+  function diagnostics(load: Loader) {
+    const controller = new AbortController();
+    const done = load(controller.signal)("/api/v1/readiness", isReadiness, 403).then(
+      (result) => {
+        if (!controller.signal.aborted && !result) updateMonitor(null);
+        return result;
+      },
+      () => false as const,
+    );
+    return { controller, done };
+  }
+  let probe: ReturnType<typeof diagnostics> | undefined;
 
   return startLive(doc, fetchFn, {
     relativeLabel,
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff) {
+    tick(eff, _now, _refreshing, selection) {
       if (!uptimeClock) return;
       const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
-      uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
+      if (!selection?.intersectsNode(uptimeEl))
+        setText(uptimeEl, formatUptime(currentUptimeMs(uptimeClock, eff, nowMs)));
     },
     unauthorized() {
       groups.recent.clear();
@@ -381,25 +373,37 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.agents = [];
       main.replaceChildren();
     },
-    suspend: () => groups.recent.suspend(),
-    async update(load, signal, beforeCommit, background) {
-      const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        // Diagnostics and user input can hold an already-received inventory before it paints.
-        readSummary(load).then((status) => ({ status, receivedAt: Date.now(), tick: performance.now() })),
-        load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
-        monitorSection
-          ? load("/api/v1/readiness", isReadiness, 403).then((result) => {
-              // losing access takes effect even if another request never settles.
-              if (!result && !signal.aborted) updateMonitor(null);
-              return result;
-            })
-          : null,
+    suspend() {
+      groups.recent.suspend();
+      probe?.controller.abort();
+      probe = undefined;
+    },
+    async update(load, signal, beforeCommit, background, force) {
+      const loader = background();
+      if (force) {
+        probe?.controller.abort();
+        probe = undefined;
+      }
+      if (monitorSection && loader) probe ??= diagnostics(loader);
+      const request = probe;
+      let result: Readiness | false | null | undefined;
+      const ready = request?.done.then((value) => {
+        result = value;
+        if (probe === request) probe = undefined;
+      });
+      const [statusRes, firingRes] = await Promise.allSettled([
+        readSummary(load),
+        readOpen(load, OVERVIEW_INCIDENT_LIMIT),
       ]);
+      const show = () => {
+        if (!signal.aborted && result) updateMonitor(result);
+        return result !== false;
+      };
       if (statusRes.status === "rejected" || firingRes.status === "rejected") {
         if (overview.isConnected) {
+          await ready;
           await beforeCommit(signal);
-          signal.throwIfAborted();
-          if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
+          show();
         }
         if (statusRes.status === "rejected") throw statusRes.reason;
         if (firingRes.status === "rejected") throw firingRes.reason;
@@ -412,20 +416,27 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       };
       // Validate staged cross-endpoint snapshots before committing the new main element.
       const staged = !overview.isConnected ? validate() : undefined;
-      await beforeCommit(signal);
+      await beforeCommit(signal, "inventory");
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
+      const partial = !show();
       const next = staged ?? validate();
       commitBindings(known, next);
-      state.incidents = firing.incidents;
+      state.incidents = firing.incidents.slice(0, OVERVIEW_INCIDENT_LIMIT);
       state.server = status.server;
       uptimeClock = syncUptimeClock(uptimeClock, status.server, tick);
-      state.checks = status.checks;
+      state.checks = status.checks.map((check) => ({ ...check, open: firing.open.get(check.id) }));
       state.agents = status.agents;
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
-      updateView(Boolean(firing.next_cursor));
-      return { receivedAt, tick, partial: readinessRes.status === "rejected" };
+      updateView(firing.open);
+      const pending =
+        result === undefined && ready
+          ? ready.then(async () => {
+              if (!signal.aborted) await beforeCommit(signal);
+              return show();
+            })
+          : undefined;
+      return { receivedAt, tick, partial, pending };
     },
   });
 }

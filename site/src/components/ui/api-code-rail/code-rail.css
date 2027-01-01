@@ -155,6 +155,7 @@
   font-size: 0.75rem;
   font-weight: 500;
   color: color-mix(in oklch, var(--color-muted-foreground) 85%, var(--color-foreground));
+  transition: color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
   cursor: pointer;
 }
 [data-nb-api-coderail] .nb-cr-respbtn:hover {

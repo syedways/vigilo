@@ -157,6 +157,14 @@ export default defineConfig({
               if (file.href !== home.href) return link.replace("<link ", `<link ${key} `);
               return `<style ${key}>${readFileSync(new URL(path, dir), "utf8")}</style>`;
             });
+            if (file.href === home.href) {
+              // Only a cold homepage needs to defer the router. Keep its
+              // module URL identical on subsequent client-side navigations.
+              result = result.replace(
+                /<script type="module" src="(\/_astro\/ClientRouter\.[\w.-]+\.js)"><\/script>/,
+                '<link rel="modulepreload" href="$1" data-home-router>',
+              );
+            }
             if (toc && html.includes("data-nb-toc-rail")) {
               const preload = `<link rel="modulepreload" href="/_astro/${toc}" media="(min-width: 75.0625rem)">`;
               result = result.replace("</head>", `${preload}</head>`);

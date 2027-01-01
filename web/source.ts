@@ -141,13 +141,14 @@ export function reportCounts(rows: ExpectedCheck[]) {
   return counts;
 }
 
-export function reportGroups(sources: Source[], query: string, filter: SourceFilter) {
+export function reportGroups(sources: Source[], query: string, filter: SourceFilter, selected?: string) {
   const search = query.trim().toLowerCase();
   const groups = [];
   for (const source of sources) {
+    if (selected && source.id !== selected) continue;
     const rows = sourceRows(source, search, filter);
     if (!rows) continue;
-    const counts = reportCounts(rows);
+    const counts = reportCounts(source.checks);
     // An inbound check or source link can also match dozens of similar names.
     const exact = source.id === search || rows[0]?.id === search;
     const rank = exact ? -1 : priority(counts.failures > 0, counts.missing + counts.stale > 0);

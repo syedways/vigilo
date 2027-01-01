@@ -124,7 +124,6 @@ function initMobileToc(root: HTMLElement): () => void {
   );
 
   for (const { el } of headings) observer.observe(el);
-  resolve(); // initial sync before the observer's first async callback
 
   return () => {
     controller.abort();

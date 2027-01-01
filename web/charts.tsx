@@ -3,8 +3,9 @@
 /** @jsxFrag Fragment */
 import { axisTime, localTime, relativeTime, time } from "./time";
 import { inspectedRows, rememberView } from "./selection";
-import { DataTable, limitList, rowToggle, sourceLink, ToggleGroup } from "./controls";
+import { DataTable, limitList, pill, rowToggle, sourceHref, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
+import type { Incident } from "./incident";
 import type { Gauge } from "./report";
 import { gaugeMetric } from "./resource-api";
 import {
@@ -55,17 +56,13 @@ function historyTable(check: CheckInfo, samples: readonly HistorySample[], filte
   if (!samples.length) return <p>{emptyHistory}</p>;
   if (filter === "failures") samples = samples.filter((s) => s.outcome === "down");
   if (!samples.length) return <p>No failed samples in the loaded history.</p>;
-  const tones = { up: "ok", down: "bad", skipped: "warn" };
+  const tones = { up: "ok", down: "bad", skipped: "warn" } as const;
   const fields: Record<string, (sample: HistorySample, owner: string) => Child> = {
     Time({ checked_at_ms }, owner) {
       const stamp = time(checked_at_ms);
       return [stamp, <button {...rowToggle(owner, stamp.title)} />];
     },
-    Result: (s) => (
-      <span class="pill" data-tone={tones[s.outcome]}>
-        {outcomeLabel(s)}
-      </span>
-    ),
+    Result: (s) => pill(outcomeLabel(s), tones[s.outcome]),
     Reason: ({ reason }) => reasonLabel(reason) || "—",
   };
   if (check.kind === "reported") {
@@ -245,10 +242,13 @@ export function availabilityRows(id: string, coverage: Availability) {
     <div data-owner={`availability:${id}:${days}`}>
       <dt>{days === 1 ? "24 hours" : days + " days"}</dt>
       <dd>
-        <strong>{uptimeLabel(uptime_percent)}</strong>
+        <strong>
+          {uptimeLabel(uptime_percent)}
+          {unknown_ms > 0 && uptime_percent !== null && " · " + elapsed(up_ms + down_ms) + " covered"}
+        </strong>
       </dd>
       <dd>{elapsed(up_ms) + " up\n" + elapsed(down_ms) + " down"}</dd>
-      <dd>{elapsed(up_ms + down_ms) + " covered\n" + elapsed(unknown_ms) + " unknown"}</dd>
+      <dd>{elapsed(unknown_ms) + " unknown"}</dd>
     </div>
   ));
 }
@@ -428,7 +428,7 @@ function availabilityLegend(stats: SampleStats, bars: number) {
 
 function guestLink(id: string, name = id) {
   return (
-    <a data-field={"guest:" + id} data-focus={"guest:" + id} data-check={id} href={`/checks?check=${id}`}>
+    <a data-field={"guest:" + id} data-focus={"guest:" + id} data-check={id} href={`/checks/${id}`}>
       {name}
     </a>
   );
@@ -522,7 +522,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
   let facts: Child;
   if ("agent" in rule && contact) {
     heading = "Heartbeat evaluations";
-    link = "/agents?q=" + encodeURIComponent(rule.agent);
+    link = "/reporting/agents?q=" + encodeURIComponent(rule.agent);
     action = "View agent";
     facts =
       contact.last_contact_ms === null
@@ -530,7 +530,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
         : timedFact("Last contact", contact.last_contact_ms, contact.captured_at_ms, "age");
   } else if (timing) {
     heading = "Job reports";
-    link = "/sources?q=" + id;
+    link = sourceHref(detail.source);
     action = "View source";
     facts = [
       timing.last_success_at_ms === null
@@ -543,7 +543,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
   } else if ("measurement" in rule) {
     const metric = gaugeMetric(rule.measurement);
     heading = "Recent " + metric.replaceAll("_", " ");
-    link = "/resources?resource=" + id + "&metric=" + metric;
+    link = "/resources/" + id + "?metric=" + metric;
     action = "View resource history";
   }
   const signal = (sample: HistorySample): string => {
@@ -603,6 +603,7 @@ export function CheckDetailPanel({
   expanded,
   source,
   detail,
+  incident,
   contact,
   services,
   tls,
@@ -619,6 +620,7 @@ export function CheckDetailPanel({
   expanded: Set<string>;
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
+  incident: Incident | undefined;
   contact: ContactTiming | undefined;
   services: CheckInfo[];
   tls: ReturnType<typeof formatTlsExpiry> | null;
@@ -638,9 +640,14 @@ export function CheckDetailPanel({
   const latestReport = detail?.latest?.result;
   const collector = (latestReport ?? samples.find((s) => s.result)?.result)?.collector;
   const evidence = latestReport && reportEvidence(latestReport);
-  const observation = { "data-version": [latest?.source, latest?.checked_at_ms, latestReport?.run_id].join(":") };
+  const revision = (id: string, at?: number | null) => id + ":" + (at == null ? "" : new Date(at).toISOString());
+  const observation = {
+    "data-version": latest
+      ? revision(latest.source, latest.checked_at_ms) + (latestReport ? ":" + latestReport.run_id : "")
+      : "",
+  };
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
-  const outcomeTone = checkOutcomeTone(source);
+  const outcomeTone = incident && latest?.outcome === "up" ? "warn" : checkOutcomeTone(source);
 
   const { messages, tone } = buildDiagnostics(source, detail);
   const alert = detail?.alert_policy;
@@ -678,11 +685,16 @@ export function CheckDetailPanel({
           {source.name}
         </h2>
         <div class="detail-badges">
-          <span {...observation} class="pill" data-tone={outcomeTone}>
+          <span {...observation} data-field="outcome" class="pill" data-tone={outcomeTone}>
             {outcomeText}
           </span>
+          {incident && detail && (
+            <a data-focus="open" href={"/incidents/" + incident.id}>
+              Open #{incident.id} · Recovery {incident.consecutive_successes} / {detail.recovery_threshold}
+            </a>
+          )}
           {source.name !== source.id && <code class="detail-id">{source.id}</code>}
-          <span>{kindLabel(source.kind)}</span>
+          <span data-field="kind">{kindLabel(source.kind)}</span>
           {collector && <span>{collector}</span>}
           {source.group && <span>{source.group}</span>}
           <span class="flow">
@@ -703,6 +715,14 @@ export function CheckDetailPanel({
         </div>
       </div>
 
+      {incident && (
+        <p class="diag-callout" data-tone="warn">
+          Last failure · {reasonLabel(incident.reason)}
+          {incident.status_code && " HTTP " + incident.status_code}
+          {incident.silenced_by && " · Silenced then by " + incident.silenced_by}
+          {incident.suppressed_by && " · Suppressed then by " + incident.suppressed_by}
+        </p>
+      )}
       {messages.length > 0 && (
         <div class="diag-callout" data-tone={tone} {...observation}>
           {messages.map((msg) => (
@@ -719,7 +739,7 @@ export function CheckDetailPanel({
               "Runner",
               guestLink(guest.runner),
               " ",
-              <span data-version={guest.runner + ":" + guest.observed_at_ms}>
+              <span data-version={revision(guest.runner, guest.observed_at_ms)}>
                 {guest.state === "missing" ? "missing host evidence" : guest.state}
               </span>,
             )}
@@ -730,7 +750,7 @@ export function CheckDetailPanel({
                 "Service",
                 guestLink(service.id, service.name),
                 " ",
-                <span data-version={service.id + ":" + service.latest?.checked_at_ms}>
+                <span data-version={revision(service.id, service.latest?.checked_at_ms)}>
                   {checkOutcomeLabel(service, inStartupGrace)}
                 </span>,
               ),
@@ -750,15 +770,7 @@ export function CheckDetailPanel({
         {latestReport && detailRow("Run ID", <code>{latestReport.run_id}</code>)}
         {evidence && detailRow("Evidence", evidence)}
         {latest?.status_code != null && detailRow("HTTP status", latest.status_code)}
-        {tls &&
-          detailRow(
-            "TLS expiry",
-            time(tls.expiresAtMs),
-            " ",
-            <span class="pill" data-tone={tls.tone}>
-              {tls.summary}
-            </span>,
-          )}
+        {tls && detailRow("TLS expiry", time(tls.expiresAtMs), " ", pill(tls.summary, tls.tone))}
         {detail && detailRow("Source", sourceLink(detail.source))}
       </dl>
 
@@ -838,9 +850,9 @@ export function CheckDetailPanel({
   return (
     <section data-owner={"detail:" + source.id} class="check-detail stack" aria-labelledby="check-name">
       {summary}
-      {facts}
       {job && trend}
       {results}
+      {facts}
 
       {(samples.length > 0 || page) && (
         <div id="check-history" class="history-section panel" tabindex="-1">

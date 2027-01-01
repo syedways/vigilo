@@ -33,6 +33,11 @@ export function bindTheme(doc: Document, signal: AbortSignal) {
     }
     sync();
   };
+  const preloadAlt = () => {
+    new win.Image().src = isDark() ? "/assets/day.webp" : "/assets/night.webp";
+  };
+  button.addEventListener("pointerenter", preloadAlt, { once: true, signal });
+  button.addEventListener("focus", preloadAlt, { once: true, signal });
   button.addEventListener("click", toggle, options);
   for (const type of ["pageshow", "storage"] as const) win.addEventListener(type, restore, options);
   system.addEventListener("change", sync, options);
@@ -40,9 +45,7 @@ export function bindTheme(doc: Document, signal: AbortSignal) {
   button.hidden = false;
 }
 
-// Lazy pages can still call a previous runtime in an open tab. Its second
-// argument is the subtitle, even when the current header omits that line.
-export function pageTitle(doc: Document, _subtitle: string, detail?: { title: string; back: string }) {
+export function pageTitle(doc: Document, detail?: { title: string; back: string; backLabel?: string | undefined }) {
   const band = doc.querySelector<HTMLElement>(".page-title");
   if (!band) return;
   const heading = band.querySelector("h1")!;
@@ -55,7 +58,7 @@ export function pageTitle(doc: Document, _subtitle: string, detail?: { title: st
     heading.textContent = title;
     doc.title = title + " (Vigilo)";
   }
-  const label = detail ? "Back to " + page.toLowerCase() : page;
+  const label = detail ? (detail.backLabel ?? "Back to " + page.toLowerCase()) : page;
   for (const back of doc.querySelectorAll<HTMLElement>(".crumb, .list-return")) {
     if (!detail && back.contains(doc.activeElement)) doc.querySelector("main")?.focus();
     back.hidden = !detail;

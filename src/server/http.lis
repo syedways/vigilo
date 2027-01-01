@@ -559,14 +559,23 @@ impl Handler {
       serve_asset(self.assets, response, request, url.Path)
       return
     }
-    match url.Path {
+    // Dashboard IDs occupy one unescaped segment. API routes have their own parser.
+    let (root, id, detail) = strings.Cut(strings.TrimPrefix(url.Path, "/"), "/")
+    let collection = detail &&
+    ["checks", "resources", "incidents"].contains(root)
+    if collection && (!valid_identity(id) || url.RawPath != "") {
+      http.NotFound(response, request)
+      return
+    }
+    let path = if collection { f"/{root}" } else { url.Path }
+    match path {
       "/" => {
         if allow_method(response, request.Method, "GET") {
           let readiness = match access.auth {
             Auth.Password { .. } => Some(self.readiness(time.Now)),
             Auth.Disabled => None,
           }
-          serve_overview(self.overview, readiness, response)
+          serve_overview(self.overview, readiness, response, request)
         }
       },
       "/checks" => {
@@ -576,29 +585,42 @@ impl Handler {
             self.history,
             response,
             request,
+            id,
             url.Query(),
           )
         }
       },
       "/resources" => {
         if allow_method(response, request.Method, "GET") {
-          serve_resources(self, response, request, url.Query())
+          serve_resources(self, response, request, id, url.Query())
         }
       },
       "/incidents" => {
         if allow_method(response, request.Method, "GET") {
-          let query = url.RawQuery
-          serve_incidents(self, access.silences, response, request, query)
+          serve_incidents(
+            self,
+            access.silences,
+            response,
+            request,
+            id,
+            url.RawQuery,
+          )
         }
       },
-      "/sources" => {
+      "/reporting/sources" => {
         if allow_method(response, request.Method, "GET") {
-          serve_sources(self, response, request)
+          serve_sources(self, response, request, url.Query())
         }
       },
-      "/agents" => {
+      "/reporting/agents" => {
         if allow_method(response, request.Method, "GET") {
-          serve_agents(self.agents_page, self.agents, response, request)
+          serve_agents(
+            self.agents_page,
+            self.agents,
+            response,
+            request,
+            url.Query(),
+          )
         }
       },
       "/healthz" | "/readyz" => {

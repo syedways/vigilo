@@ -263,6 +263,43 @@ fn check_snapshot_shows_selected_history_and_pending_checks() -> Result<(), erro
   assert inventory.samples.is_empty()
   assert listed_api.latest == first.latest
   assert listed_web.latest.is_none()
+
+  let mut params = url.Values(Map.new())
+  params.Set("group", "group:infra")
+  params.Set("status", "pending")
+  params.Set("q", " INF ")
+  let pending = checks_page(inventory, params)
+  assert pending.total == 2
+  let assert [ssh] = pending.checks
+  assert ssh.id == "web"
+  assert checks_page(snapshot, params).selected_name == "API Health"
+
+  let literal = CheckSnapshot {
+    checks: [
+      first,
+      CheckStatus { name: "ΟΣ İstanbul", group: Some("Ungrouped"), ..second },
+    ],
+    ..inventory,
+  }
+  params.Set("group", "group:Ungrouped")
+  for query in ["ος istanbul", "οσ istanbul"] {
+    params.Set("q", query)
+    let matches = checks_page(literal, params)
+    assert matches.group == "“Ungrouped”"
+    assert matches.checks.length() == 1
+  }
+  params.Del("q")
+  params.Set("group", "__ungrouped__")
+  assert checks_page(literal, params).group == "Ungrouped"
+  params.Set("status", "up")
+  let assert [healthy] = checks_page(inventory, params).checks
+  assert healthy.id == "api"
+  let recovering = CheckSnapshot { open: Map.from([("api", 1)]), ..inventory }
+  assert checks_page(recovering, params).checks.is_empty()
+  params.Set("status", "attention")
+  let assert [attention] = checks_page(recovering, params).checks
+  assert attention.open_id == 1
+
   let grace = parse_startup_grace(Some("2562047h47m16.8s"))?
   let staggers = check_stagger_delays(checks, history.check_ids)
   let long_start = History { startup_grace: grace, staggers, ..history }

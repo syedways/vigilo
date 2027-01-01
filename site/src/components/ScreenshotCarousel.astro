@@ -44,6 +44,11 @@ import { Dialog, DialogClose } from "./ui/dialog";
     root.querySelector('[popovertarget]')!.addEventListener("click", (event) => {
       if (dialog.popover && dialog.matches(":popover-open")) return;
       event.preventDefault();
+      // Eagerly decode carousel slides for the active theme so stepping never flashes blank.
+      const mode = document.documentElement.dataset.mode === "dark" ? "dark" : "light";
+      dialog.querySelectorAll<HTMLImageElement>(`picture[data-theme="${mode}"] img`).forEach((img) => {
+        img.loading = "eager";
+      });
       show(0);
       dialog.showModal();
     }, { signal });
@@ -75,12 +80,34 @@ import { Dialog, DialogClose } from "./ui/dialog";
 </script>
 
 <style>
-  [data-screenshots] :global(dialog) { touch-action: pan-y pinch-zoom; }
+  [data-screenshots] :global(dialog) {
+    touch-action: pan-y pinch-zoom;
+    opacity: 0; transform: scale(.985);
+    transition: opacity 180ms ease-out, transform 180ms ease-out, display 180ms allow-discrete, overlay 180ms allow-discrete;
+  }
+  [data-screenshots] :global(dialog::backdrop) {
+    opacity: 0;
+    transition: opacity 180ms ease-out, display 180ms allow-discrete, overlay 180ms allow-discrete;
+  }
+  [data-screenshots] :global(dialog[open]),
+  [data-screenshots] :global(dialog:popover-open) {
+    opacity: 1; transform: scale(1);
+    @starting-style { opacity: 0; transform: scale(.985); }
+  }
+  [data-screenshots] :global(dialog[open]::backdrop),
+  [data-screenshots] :global(dialog:popover-open::backdrop) {
+    opacity: 1;
+    @starting-style { opacity: 0; }
+  }
   :global(dialog:popover-open) [data-step] { display: none; }
   :global(dialog:popover-open) .slides { overflow: auto; pointer-events: auto; }
   :global(dialog:popover-open) .slides :global(figure) { position: relative; margin-bottom: 4.5rem; }
   .slides { position: absolute; inset: 4.5rem 5.5rem; pointer-events: none; }
-  .slides :global(figure:not([hidden])) { display: grid; place-items: center; width: 100%; height: 100%; grid-template: 100% / 100%; }
+  .slides :global(figure:not([hidden])) {
+    display: grid; place-items: center; width: 100%; height: 100%; grid-template: 100% / 100%;
+    opacity: 1; transition: opacity 160ms ease-out;
+    @starting-style { opacity: 0; }
+  }
   .slides :global(img) { pointer-events: auto; box-shadow: 0 12px 48px #0003; }
   .slides :global(figcaption) {
     position: absolute; top: 100%; height: 4.5rem; display: flex; align-items: center;
@@ -90,7 +117,9 @@ import { Dialog, DialogClose } from "./ui/dialog";
   button, :global([data-screenshots] .close) {
     position: absolute; display: grid; place-items: center; cursor: pointer; width: 2.875rem; height: 2.875rem;
     color: white; background: #ffffff17; border: 1px solid #ffffff4d; border-radius: 50%;
+    transition: background-color 150ms ease, transform 150ms ease;
   }
+  button:active, :global([data-screenshots] .close:active) { transform: scale(.95); }
   button:focus-visible, :global([data-screenshots] .close:focus-visible) { outline-color: white; }
   button:hover, :global([data-screenshots] .close:hover) { background: #ffffff38; }
   :global([data-screenshots] .close) { top: .8125rem; right: 1.25rem; }

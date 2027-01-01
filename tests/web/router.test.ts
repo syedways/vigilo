@@ -7,7 +7,7 @@ import { initIncidents } from "../../web/incidents";
 import { initResources } from "../../web/resources";
 import { bindInitialHandle, bootPage, installRouter, setMonitorAllowed } from "../../web/router";
 import { initSources } from "../../web/sources";
-import { localTime, shortTime } from "../../web/time";
+import { localTime } from "../../web/time";
 import type { FetchPage } from "../../web/connection";
 import { createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
 
@@ -21,14 +21,14 @@ function mountShell(href = "http://127.0.0.1:8080/") {
         <a href="/checks">Checks</a>
         <a href="/resources">Resources</a>
         <a href="/incidents">Incidents</a>
-        <a href="/sources" data-reporting>Reporting</a>
+        <a href="/reporting/sources" data-reporting>Reporting</a>
       </nav>
       <div class="live-bar flow" data-vigilo-live></div>
       <button type="button" class="theme" aria-label="Dark theme" hidden></button>
     <div class="page-title wrap" data-page="Overview">
       <nav aria-label="Reporting" hidden>
-        <a href="/sources">Source reports</a>
-        <a href="/agents">Agent check-ins</a>
+        <a href="/reporting/sources">Source reports</a>
+        <a href="/reporting/agents">Agent check-ins</a>
       </nav>
       <div class="crumb" hidden><a>Overview</a> / Details</div>
       <h1>Overview</h1>
@@ -64,7 +64,7 @@ function apiFetch(overrides: Record<string, () => Promise<Response> | Response> 
     const custom = overrides[path];
     if (custom) return custom();
     if (path === statusPath) return jsonResponse(statusBody);
-    if (path === overviewPath) return jsonResponse(emptyIncidents);
+    if (path === overviewPath || path === "/api/v1/incidents?state=firing&limit=100") return jsonResponse(emptyIncidents);
     if (path === readinessPath) return jsonResponse(ready);
     if (path === "/api/v1/agents") return jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents });
     if (path === "/api/v1/sources") return jsonResponse({ sources: [] });
@@ -93,8 +93,8 @@ describe("Shell router", () => {
       expect(get("[data-vigilo-live]").dataset.state).toBe("live");
       expect(get("main").textContent).toContain("Edge API");
 
-      const agentsLink = get<HTMLAnchorElement>('header nav a[href="/agents"]');
-      get('main a[href="/agents"]').click();
+      const agentsLink = get<HTMLAnchorElement>('header nav a[href="/reporting/agents"]');
+      get('main a[href="/reporting/agents"]').click();
       await nextTurn();
       // While Agents is still fetching, Overview remains mounted and inert with no skeleton flash.
       expect(get("main").dataset.vigiloPage).toBe("overview");
@@ -105,7 +105,7 @@ describe("Shell router", () => {
 
       pendingAgents.resolve(jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents }));
       await nextTurn();
-      expect(window.location.pathname).toBe("/agents");
+      expect(window.location.pathname).toBe("/reporting/agents");
       expect(get("main").dataset.vigiloPage).toBe("agents");
       expect(get("main").textContent).toContain("archive");
       expect(document.title).toBe("Agent check-ins (Vigilo)");
@@ -138,12 +138,21 @@ describe("Shell router", () => {
     }
   });
 
-  it("ages a staged inventory through a Monitor timeout and retains a navigation error alongside it", async () => {
+  it("commits inventory before diagnostics settle and keeps polling it through a Monitor timeout", async () => {
     mountShell();
     const pending = Promise.withResolvers<Response>();
     let slow = false;
+    let probes = 0;
+    let polls = 0;
     const fetchFn = apiFetch({
-      [readinessPath]: () => slow ? pending.promise : jsonResponse(ready),
+      [statusPath]: () => {
+        polls++;
+        return jsonResponse(statusBody);
+      },
+      [readinessPath]: () => {
+        probes++;
+        return slow ? pending.promise : jsonResponse(ready);
+      },
       "/api/v1/resources": () => new Response(null, { status: 503 }),
     });
     const router = installRouter(document, {
@@ -157,32 +166,33 @@ describe("Shell router", () => {
     bindInitialHandle(document, initial);
     try {
       await nextTurn();
-      get('main a[href="/agents"]').click();
+      get('main a[href="/reporting/agents"]').click();
       await nextTurn();
       expect(get("main").dataset.vigiloPage).toBe("agents");
       jest.useFakeTimers({ now: statusBody.captured_at_ms });
       slow = true;
       get('header nav a[href="/"]').click();
-      await jest.advanceTimersByTimeAsync(29_999);
-      expect(get("main").dataset.vigiloPage).toBe("agents");
-      await jest.advanceTimersByTimeAsync(1);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(get("main").dataset.vigiloPage).toBe("overview");
       expect(get("main").textContent).toContain("Edge API");
       const live = get("[data-vigilo-live]");
       expect(live.dataset.state).toBe("partial");
       expect(get(".pill", live).title).toBe("Updated " + localTime(statusBody.captured_at_ms));
-      expect(get("[data-vigilo-banner]").textContent).not.toContain("Last updated");
+      const banner = get("[data-vigilo-banner]");
+      expect(banner.textContent).toContain("Monitor diagnostics");
+      expect(banner.textContent).not.toContain("Last updated");
+      await jest.advanceTimersByTimeAsync(25_000);
+      expect(polls).toBe(7);
+      expect(probes).toBe(2);
+      expect(get(".pill", live).title).toBe("Updated " + localTime(statusBody.captured_at_ms + 25_000));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(live.dataset.state).toBe("partial");
       get('header nav a[href="/resources"]').click();
       await jest.advanceTimersByTimeAsync(1_000);
-      expect(live.dataset.state).toBe("stale");
-      const banner = get("[data-vigilo-banner]");
       expect(banner.textContent).toContain("Couldn’t load Resources");
       expect(banner.textContent).toContain("Monitor diagnostics");
-      expect(banner.textContent).toContain("Waiting for fresh data");
       const announce = get("[data-vigilo-announce]");
-      expect(announce.textContent).not.toContain("Last updated");
-      expect(banner.textContent).toBe(
-        `${announce.textContent} Last updated 31 seconds ago (${shortTime(statusBody.captured_at_ms)}).`,
-      );
+      expect(announce.textContent).toBe(banner.textContent);
       const pause = get("button", live);
       pause.click();
       expect(announce.textContent).toContain("Live updates paused.");
@@ -234,13 +244,13 @@ describe("Shell router", () => {
 
       // Rapid tab switch supersedes the slower first click.
       failResources = false;
-      get<HTMLAnchorElement>('main a[href="/agents"]').click();
+      get<HTMLAnchorElement>('main a[href="/reporting/agents"]').click();
       await nextTurn();
       get("[data-reporting]").click();
       await nextTurn();
       slowAgents.resolve(jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents }, status));
       await nextTurn();
-      expect(window.location.pathname).toBe("/sources");
+      expect(window.location.pathname).toBe("/reporting/sources");
       expect(get("main").dataset.vigiloPage).toBe("sources");
       expect(get("h1").textContent).toBe("Reporting");
       expect(get("[data-vigilo-banner]").hidden).toBe(true);
@@ -279,9 +289,9 @@ describe("Shell router", () => {
     try {
       await nextTurn();
       expect(get("main").textContent).toContain("Edge API");
-      get<HTMLAnchorElement>('main a[href="/agents"]').click();
+      get<HTMLAnchorElement>('main a[href="/reporting/agents"]').click();
       await nextTurn();
-      expect(window.location.pathname).toBe("/agents");
+      expect(window.location.pathname).toBe("/reporting/agents");
       expect(get("main").childNodes).toHaveLength(0);
       expect(get("[data-vigilo-live]").dataset.state).toBe("unauthorized");
 
@@ -301,7 +311,7 @@ describe("Shell router", () => {
   });
 
   it("clears a newly loaded page when the open tab still has the earlier router", async () => {
-    using ui = createDomHarness("agents", "http://127.0.0.1:8080/agents");
+    using ui = createDomHarness("agents", "http://127.0.0.1:8080/reporting/agents");
     // a page imported after an upgrade can only rely on the original teardown method.
     const key = Symbol.for("vigilo.router");
     let stopped = false;
@@ -339,7 +349,7 @@ describe("Shell router", () => {
     bindInitialHandle(document, initial);
     try {
       await nextTurn();
-      const agents = get<HTMLAnchorElement>('main a[href="/agents"]');
+      const agents = get<HTMLAnchorElement>('main a[href="/reporting/agents"]');
       const modified = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true });
       agents.dispatchEvent(modified);
       expect(modified.defaultPrevented).toBe(false);
@@ -423,14 +433,14 @@ describe("Shell router", () => {
     bindInitialHandle(document, initial);
     try {
       await nextTurn();
-      get<HTMLAnchorElement>('main a[href="/agents"]').click();
+      get<HTMLAnchorElement>('main a[href="/reporting/agents"]').click();
       // Hide tab while navigation is in flight; staged transition must still commit without deadlocking.
       Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
       document.dispatchEvent(new Event("visibilitychange"));
       await nextTurn();
       pendingAgents.resolve(jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents }));
       await nextTurn();
-      expect(window.location.pathname).toBe("/agents");
+      expect(window.location.pathname).toBe("/reporting/agents");
       expect(get("main").dataset.vigiloPage).toBe("agents");
       expect(get("main").getAttribute("aria-busy")).toBeNull();
     } finally {
@@ -447,7 +457,7 @@ describe("Shell router", () => {
       mountShell();
       const main = get("main");
       const link = document.createElement("a");
-      link.href = "/agents";
+      link.href = "/reporting/agents";
       link.textContent = "Agent check-ins";
       main.append(link);
       const failure = Promise.withResolvers<Response>();

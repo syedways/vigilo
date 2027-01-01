@@ -325,8 +325,10 @@ fn build_target_url(
 fn ntfy_click_url(base: string, incident_id: int64) -> Option<string> {
   let mut target = url.Parse(base).ok()?
   if target.Path == "" || target.Path == "/" { target.Path = "/incidents" }
-  target.RawQuery = f"incident={incident_id}"
-  Some(target.String())
+  // Config excludes queries and fragments. Append after serialization so
+  // escaped separators in a custom path stay inside their segment.
+  let prefix = strings.TrimSuffix(target.String(), "/")
+  Some(f"{prefix}/{incident_id}")
 }
 
 fn ntfy_event_labels(kind: storage.EventKind) -> (string, string) {

@@ -1,0 +1,28 @@
+#[test]
+fn negotiate_available_encodings_across_header_fields() {
+  let plain = Some(Encoding.Identity)
+  let zipped = Some(Encoding.Gzip)
+  for (fields, expected) in [
+    ([], plain),
+    ([""], plain),
+    (["br, x-gzip"], zipped),
+    (["br, GZip ; Q=0.8", "identity;q=0.9"], plain),
+    (["gzip;q=0.125, identity;q=0.125"], zipped),
+    (["gzip;q=0.001"], zipped),
+    (["gzip;q=0.000", "*"], plain),
+    (["*", "gzip;q=0"], plain),
+    (["*;q=0", "gzip;q=1.000"], zipped),
+    (["*;q=0", "identity"], plain),
+    (["*"], zipped),
+    (["identity;q=0, br"], None),
+    (["*;q=0"], None),
+    (["gzip;q=1.001"], plain),
+    (["gzip;q=0.1234"], plain),
+    (["gzip;q=+1"], plain),
+    (["gzip;q=0.1;ext=1"], plain),
+  ] {
+    assert preferred_encoding(fields, true) == expected
+  }
+  assert preferred_encoding(["gzip"], false) == plain
+  assert preferred_encoding(["gzip, identity;q=0"], false) == None
+}

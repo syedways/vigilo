@@ -1,4 +1,6 @@
 @reference "./theme.css";
+@import "./details.css" layer(components);
+@import "./incident-row.css" layer(components);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./incidents.tsx";
 @source not inline("filter blur visible table hidden sr-only text-muted text-soft");
@@ -31,8 +33,8 @@
   form.toolbar input {
     @apply basis-32 phone:basis-full;
   }
-  form.toolbar select {
-    @apply phone:basis-28;
+  form.toolbar :is(button, a) {
+    @apply max-[22rem]:px-2;
   }
   #incident-list h2 {
     margin-bottom: 0.5rem;
@@ -55,51 +57,8 @@
   [data-vigilo-incidents] button {
     font-size: 0.9rem;
   }
-  .event {
+  .event:not(.incident-row) {
     padding-block: 0.95rem;
-  }
-  .incident-row {
-    @apply relative grid min-h-13 items-center gap-x-4 text-label;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(10rem, 0.8fr);
-    padding: 0.55rem 2.45rem 0.55rem 0.4rem;
-    .history-header {
-      @apply justify-start gap-x-2 gap-y-0;
-    }
-    .history-header small,
-    small.incident-extra {
-      @apply flex basis-full flex-wrap gap-x-3;
-      span {
-        max-width: 100%;
-      }
-    }
-    .card-label {
-      gap: 0 0.75rem;
-    }
-    .row-toggle[aria-expanded="true"] {
-      top: 1.625rem;
-    }
-    .incident-extra {
-      @apply col-span-full mt-2;
-    }
-    &:has(> [aria-expanded="false"]) .incident-extra {
-      display: none;
-    }
-    @variant compact {
-      @apply grid-cols-1 gap-y-0 py-1.5 pl-0;
-      line-height: 1.3;
-      .history-header small,
-      .card-label,
-      .action-counts {
-        font-size: 0.81rem;
-      }
-      [data-owner^="evidence:"] {
-        @apply flex flex-wrap items-center gap-x-2;
-      }
-      .response {
-        margin: 0;
-        padding: 0.08rem 0.3rem;
-      }
-    }
   }
   .action-counts span {
     background: transparent;
@@ -128,12 +87,12 @@
       color: var(--color-muted);
     }
   }
-  .incident-facts dl > div {
-    padding-block: 0.55rem;
-  }
-  .open-incidents strong,
   [data-list="incidents-firing"] [data-field="reason"] {
     color: var(--color-bad);
+  }
+  [data-state="recovered"]:not(.timeline *) .response {
+    background: var(--color-neutral-bg);
+    color: var(--color-muted);
   }
   .response {
     font: 0.86rem/1.4 var(--font-mono);
@@ -152,7 +111,17 @@
     background: var(--color-amber);
     box-shadow: 0 0 0 4px var(--color-warn-bg);
   }
+  .incident-facts {
+    @apply wide:col-start-2 wide:row-start-1;
+  }
+  .check-detail {
+    @apply wide:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)];
+  }
+  .timeline li {
+    @apply relative py-3 pl-6.5 phone:pl-5;
+  }
   .timeline {
+    @apply mt-4 list-none pt-2 pl-2;
     border-top: var(--rule);
   }
   .timeline time {
@@ -177,24 +146,25 @@
   :is(.event:not(.incident-row) > div + div, [id^="history-"]) {
     margin-top: 0.55rem;
   }
-  @container (width < 39rem) {
-    .incident-snapshot thead {
-      position: absolute;
-      clip-path: inset(50%);
+  @container (width < 42rem) {
+    .history [data-caption],
+    .incident-snapshot td:last-child {
+      @apply text-small;
+      color: var(--color-muted);
     }
     .incident-snapshot tr {
-      @apply grid grid-cols-[auto_1fr] py-1;
+      @apply grid grid-cols-[auto_1fr] items-start;
       td {
         grid-column: 2;
-        padding-block: 0.15rem;
+      }
+      strong {
+        display: block;
       }
     }
   }
-  .incident-history > .table-scroll table {
-    min-width: 66rem;
-  }
-  .incident-history > .table-scroll th,
-  .incident-history > .table-scroll td:nth-child(3) {
-    overflow-wrap: normal;
+  @container (width < 17rem) {
+    .history tr {
+      grid-template-columns: 1fr 1fr;
+    }
   }
 }

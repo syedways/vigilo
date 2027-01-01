@@ -108,6 +108,7 @@ enum CheckView {
 }
 
 struct CheckSamples {
+  incident: Option<storage.CheckIncidentState>,
   summary: bool,
   probes: Map<string, storage.LatestSample>,
   jobs: Map<string, storage.JobState>,
@@ -337,6 +338,9 @@ impl History {
     let mut tx = self.snapshot(ctx)?
     defer tx.Rollback()
     let mut samples = self.query(ids, selected).read(tx, ctx)?
+    if view == CheckView.Page {
+      samples.incident = Some(storage.read_check_incident_state(tx, ctx, id)?)
+    }
     if let (CheckView.Page, Probe.Contact { name, .. }) = (view, check.probe) {
       samples.last_contact_ms = storage.last_contact_ms(tx, ctx, name)?
     }
@@ -396,6 +400,8 @@ struct CheckStatus {
 }
 
 struct CheckSnapshot {
+  open: Map<string, int64>,
+  incident: Option<storage.CheckIncidentState>,
   captured_at_ms: int64,
   last_contact_ms: Option<int64>,
   checks: Slice<CheckStatus>,
@@ -443,11 +449,15 @@ fn check_snapshot(
 ) -> Result<CheckSnapshot, error> {
   let names = history.check_ids
   if name == "" {
-    let loaded = history.load(ctx, names, None)?
+    let mut tx = history.snapshot(ctx)?
+    defer tx.Rollback()
+    let loaded = history.query(names, None).read(tx, ctx)?
+    let open = storage.open_incident_ids(tx, ctx)?
     let now = clock()
     let checks = history.summary_rows(loaded, now)?
     return Ok(
       CheckSnapshot {
+        open,
         checks,
         in_startup_grace: history.in_startup_grace(now),
         ..,
@@ -466,10 +476,18 @@ fn check_snapshot(
     clock,
   )?
   let in_startup_grace = history.in_startup_grace(now)
+  let mut open = Map.new<string, int64>()
+  if let Some(state) = loaded.incident {
+    if let storage.IncidentPhase.Firing { incident_id, .. } = state.phase {
+      open[selected] = incident_id
+    }
+  }
   let samples = loaded.selected.items
   let checks = history.summary_rows(loaded, now)?
   Ok(
     CheckSnapshot {
+      open,
+      incident: loaded.incident,
       checks,
       selected,
       settings,

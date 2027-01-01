@@ -1,0 +1,32 @@
+/* This control also appears in charts, outside the inventory toolbar. */
+.filter-group {
+  @apply max-w-full gap-[.15rem] rounded-lg p-1 phone:flex-auto phone:justify-between phone:gap-0;
+  background: var(--color-subtle);
+  button {
+    @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-[.86rem] wrap-normal;
+    color: var(--color-muted);
+    font-weight: 550;
+    @apply phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
+    @media (hover: hover) {
+      &:hover {
+        color: var(--color-brand);
+        text-decoration: underline;
+      }
+    }
+  }
+  button[aria-pressed="true"] {
+    background: #165e4d;
+    color: white;
+    border-color: light-dark(transparent, #419d82);
+    @media (forced-colors: active) {
+      text-decoration: underline 2px;
+      text-underline-offset: 0.2em;
+    }
+    strong {
+      color: inherit;
+    }
+  }
+  strong {
+    background: transparent;
+  }
+}
