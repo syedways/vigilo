@@ -97,7 +97,8 @@ const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: 
 
 function descendingIds<T extends { id: number }>(valid: Guard<T>): Guard<T[]> {
   const matches = list(valid);
-  return (value): value is T[] => matches(value) && value.every((row, i) => !i || row.id < value[i - 1]!.id);
+  return (value): value is T[] =>
+    matches(value) && value.length <= 100 && value.every((row, i) => !i || row.id < value[i - 1]!.id);
 }
 
 export const isIncidents = shape({ incidents: descendingIds(isIncident), next_cursor: cursor });
@@ -232,8 +233,10 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
 
 async function incidentPage(load: Load, params: URLSearchParams, filter: string | null) {
   const check = params.get("check");
-  const path = "/api/v1/incidents" + query({ state: filter, check, cursor: params.get("cursor") });
+  const cursor = params.get("cursor");
+  const path = "/api/v1/incidents" + query({ state: filter, check, cursor });
   const data = await load(path, isIncidents);
+  if (cursor && data.next_cursor === cursor) invalidSnapshot();
   if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
     invalidSnapshot();
   return { ...data, filter };

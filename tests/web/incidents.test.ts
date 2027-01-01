@@ -831,6 +831,30 @@ describe("Incidents dashboard", () => {
     expect(ui.main.childNodes).toHaveLength(0);
   });
 
+  it("keeps the focused incident when a page repeats its cursor or exceeds the limit", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&cursor=old");
+    let rows = [incident];
+    let next: string | null = null;
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": () => page({ incidents: rows }, next),
+      "/api/v1/action-summaries": () => summaries(rows.map(row => row.id)),
+    }));
+    await nextTurn();
+    const link = ui.get("#incident-4");
+    link.focus();
+    next = "old";
+    await refreshAndExpect(live, "Disconnected");
+    expect(document.activeElement).toBe(link);
+    expect(ui.main.querySelector("#older-firing")).toBeNull();
+    next = null;
+    rows = Array.from({ length: 101 }, (_, i) => ({ ...incident, id: 101 - i }));
+    await refreshAndExpect(live, "Disconnected");
+    expect(document.activeElement).toBe(link);
+    expect(ui.main.querySelector("#incident-101")).toBeNull();
+    rows = [incident];
+    await refreshAndExpect(live, "Live");
+  });
+
   it("returns to the expanded row after it moves past ten and avoids restoring a reused ID", async () => {
     const list = "http://localhost/incidents?state=firing&check=backup&cursor=old%2B";
     using ui = createDomHarness("incidents", list);
