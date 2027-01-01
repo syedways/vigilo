@@ -84,6 +84,7 @@ describe("Live dashboard integration", () => {
       const view = apiViews(address, `Basic ${btoa(`admin:${password}`)}`);
       await view("overview", "/", ui => {
         expect(ui.get('.metrics a[href="/resources"]').hidden).toBe(true);
+        expect(ui.get('.metrics a[href="/checks?status=attention"]').textContent).toBe("1 open");
         expect(ui.get('[data-vigilo-monitor] [data-field="active-probes"]').textContent).toBe("0");
       });
       await view("checks", "/checks?check=volume", ui => {

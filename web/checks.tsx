@@ -384,8 +384,9 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       }
       const [result] = await reads;
       if (result.status === "rejected") throw result.reason;
-      const [status, detail, history, active] = result.value;
-      const incident = active.incidents.find((item) => item.check_id === target);
+      const [summary, detail, history, active] = result.value;
+      const { status } = summary;
+      const incident = active.open.get(target);
       const validate = (current: Selection) => {
         const sources = overviewSources(status.checks, active, known.sources, []);
         const next = prepareBindings(known, status.checks, { sources, incidents: active.incidents });
@@ -443,10 +444,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
       commitBindings(known, next);
       state.server = status.server;
-      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id) }));
+      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id)?.id }));
       // Advance the generation even without list reads. A newer result can arrive in detail.
       groups.recent.update(state.selection.id ? undefined : background(), known, beforeCommit);
       updateView(returning);
+      return summary;
     },
   });
   if (!live) return;

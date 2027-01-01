@@ -165,6 +165,25 @@ describe("Live timers", () => {
     expect(polls.at(-1)).toBe(36_000);
   });
 
+  it("keeps the Checks snapshot age while paging through open incidents", async () => {
+    using ui = createDomHarness("checks");
+    const items = Array.from({ length: 101 }, (_, i) => ({
+      ...incident, id: 101 - i, check_id: "job" + i, check_name: "job" + i,
+    }));
+    let slow = true;
+    const live = ui.start(async path => {
+      if (path === statusPath) return jsonResponse({ captured_at_ms: 3000, agents: [], server, checks: [] });
+      if (slow) await new Promise(resolve => setTimeout(resolve, 16_000));
+      if (path.endsWith("&cursor=older")) return jsonResponse({ incidents: items.slice(100), next_cursor: null });
+      return jsonResponse({ incidents: items.slice(0, 100), next_cursor: "older" });
+    });
+    await jest.advanceTimersByTimeAsync(32_000);
+    expect(ui.live.dataset.state).toBe("stale");
+    slow = false;
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+  });
+
   it("retries hung reads and ignores late replies after recovering without input", async () => {
     using ui = createDomHarness("overview");
     const headers = Promise.withResolvers<Response>();

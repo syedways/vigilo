@@ -421,7 +421,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   const navigate = (target?: string, focus?: string) => {
     const next = new URL(target ?? win.location.href, win.location.href).searchParams;
-    if (next.toString() === params.toString()) {
+    // Back can change the URL before its read succeeds. Applying the rendered
+    // filters must still commit their URL when that happens.
+    if (String(next) === String(params) && (!target || !navigation || navigation.target)) {
       if (target || navigation) {
         navigation = undefined;
         busy(false);

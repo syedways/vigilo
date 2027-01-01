@@ -65,7 +65,7 @@ export const OVERVIEW_INCIDENT_LIMIT = 3;
 export async function readOpen(load: Load, limit = 100) {
   const path = "/api/v1/incidents?state=firing&limit=";
   const incidents: Incident[] = [];
-  const open = new Map<string, number>();
+  const open = new Map<string, Incident>();
   const seen = new Set<string>();
   let cursor = "";
   do {
@@ -77,7 +77,7 @@ export async function readOpen(load: Load, limit = 100) {
     for (const item of page.incidents) {
       if (item.state !== "firing" || open.has(item.check_id) || (incidents.at(-1)?.id ?? Infinity) <= item.id)
         throw new Error("Invalid incident page");
-      open.set(item.check_id, item.id);
+      open.set(item.check_id, item);
       incidents.push(item);
     }
     limit = 100;

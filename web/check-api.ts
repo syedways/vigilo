@@ -4,7 +4,13 @@ import { type CheckDetail, HISTORY_PAGE_SIZE, historyFor, isDetail, isStatus } f
 import { readOpen } from "./incident";
 
 export function readSummary(load: Load) {
-  return load("/api/v1/status?view=summary", isStatus);
+  // Paging through incidents can outlast the freshness window.
+  return load("/api/v1/status?view=summary", isStatus).then((status) => ({
+    status,
+    receivedAt: Date.now(),
+    tick: performance.now(),
+    partial: false,
+  }));
 }
 
 function historyPath(detail: string, limit = HISTORY_PAGE_SIZE) {

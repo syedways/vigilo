@@ -712,6 +712,30 @@ describe("Incidents dashboard", () => {
     expect(document.activeElement).toBe(check);
   });
 
+  it("restores the displayed filters in the URL when Apply supersedes a failed Back", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?check=a");
+    let offline = false;
+    ui.start(incidentApi({
+      "/api/v1/incidents": () => offline ? unavailable() : page({ incidents: [] }),
+      "/api/v1/action-summaries": () => summaries([]),
+    }));
+    await nextTurn();
+    offline = true;
+    ui.triggerPopState("/incidents?check=b");
+    await nextTurn();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expect(window.location.search).toBe("?check=b");
+    const check = ui.get<HTMLInputElement>("[name=check]");
+    check.value = "a";
+    check.dispatchEvent(new Event("input", { bubbles: true }));
+    offline = false;
+    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(window.location.search).toBe("?check=a");
+    expect(check.value).toBe("a");
+    expect(ui.live.dataset.state).toBe("live");
+  });
+
   it("keeps the filtered list and its URL through a failed detail read and commits them on retry", async () => {
     const list = "/incidents?state=firing&check=backup&cursor=old%2B";
     using ui = createDomHarness("incidents", "http://localhost" + list);
