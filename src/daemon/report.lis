@@ -228,7 +228,7 @@ fn collect(args: Slice<string>) -> Result<(), error> {
     Some(file) => collect_local(file, opts.source)?,
     None => read_results(opts.source)?,
   }
-  let data = json.Marshal(results)?
+  let data = agent.encode_results(results)?
   deliver(opts, Some(data as string), storage.FlushMode.Pending)
 }
 

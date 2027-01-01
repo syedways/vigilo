@@ -76,7 +76,7 @@ if [ "$#" -gt 1 ]; then
   printf 'usage: mise run dev [path]\n' >&2
   exit 2
 fi
-config=${1-vigilo.dev.toml}
+config=${1-tools/vigilo.dev.toml}
 config_dir=$(realpath -m -- "$(dirname -- "$config")")
 root=$(pwd -P)
 
@@ -97,7 +97,7 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
   --filter "$root_filter/src/**/*.lis" --filter "$root_filter/web/**/*.ts" \
   --filter "$root_filter/web/**/*.tsx" --filter "$root_filter/web/**/*.css" \
   --filter "$root_filter/assets/lookout/**" \
-  --filter "$root_filter/tools/build-web.ts" --filter "$root_filter/tools/dev-web.ts" \
+  --filter "$root_filter/tools/build-web.ts" --filter "$root_filter/tools/dev-web.ts" --filter "$root_filter/tools/dev-build.ts" \
   --filter "$root_filter/lisette.toml" --filter "$config_filter" --shell none -- sh -c '
     trap "exit 0" INT TERM
     bun run tools/dev-web.ts && lis run . --go-flags -trimpath -- server "$1" || :
@@ -106,7 +106,7 @@ exec watchexec --quiet --restart --stop-timeout 10s --wrap-process group \
 
 [tasks."dev:demo"]
 depends = ["web:deps"]
-description = "Run a populated local demo server with synthetic checks and agents"
+description = "Run the demo with synthetic checks and agents (use --fast for quicker incidents)"
 raw_args = true
 quiet = true
 run = "bun run tools/dev-demo.ts"
@@ -197,11 +197,11 @@ depends = ["build"]
 run = "go -C target run -trimpath ../tools/openapi.go"
 
 [tasks."test:integration"]
-description = "Build Vigilo and run the server and agent integration tests"
+description = "Build Vigilo and run the server and agent integration tests (set VIGILO_INTEGRATION_TEST_WORKERS to limit parallelism)"
 depends = ["build", "web:deps", "test:deps"]
 run = [
   "go -C target run -trimpath ../tools/openapi.go -check",
-  "bun test --parallel=4 ./tests/*.integration.test.ts",
+  'bun test --parallel="${VIGILO_INTEGRATION_TEST_WORKERS:-4}" ./tests/*.integration.test.ts',
 ]
 
 [tasks."test:browser"]

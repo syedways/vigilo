@@ -31,7 +31,7 @@ pub struct Job {
 
 struct JobEvaluation {
   embed Job,
-  exec: WriteSQL,
+  embed Statements,
   now: int64,
   silenced_by: Option<string>,
   dependency: fn() -> Result<Option<string>, error>,
@@ -334,9 +334,9 @@ pub fn register_checks(
   defer tx.Rollback()
   // every startup ends the previous monitoring period, including removed checks.
   close_intervals(tx, ctx, now)?
+  let statements = transaction_statements(tx, ctx, owners.length() > 1)
   for (id, owner) in owners {
-    let inserted = tx.ExecContext(
-      ctx,
+    let inserted = (statements.exec)(
       "INSERT INTO check_registrations(check_name,source,collector,registered_at_ms) VALUES(?,?,?,?)
        ON CONFLICT(check_name) DO NOTHING",
       id,
@@ -348,16 +348,14 @@ pub fn register_checks(
     let mut previous = ""
     let mut paused = false
     if count == 0 {
-      tx
-        .QueryRowContext(
-          ctx,
-          "SELECT paused, COALESCE(definition, '') FROM check_registrations
-             LEFT JOIN check_alerts USING(check_name) WHERE check_name=? AND source=? AND collector=?",
-          id,
-          owner.source,
-          owner.collector,
-        )
-        .Scan(&paused, &previous)
+      (statements.query_row)(
+        "SELECT paused, COALESCE(definition, '') FROM check_registrations
+           LEFT JOIN check_alerts USING(check_name) WHERE check_name=? AND source=? AND collector=?",
+        id,
+        owner.source,
+        owner.collector,
+      )
+        .and_then(|row| row.Scan(&paused, &previous))
         .wrap_err(f"check {id} cannot change source or collector")?
       if paused { resume_local(tx, ctx, id, now)? }
     }
@@ -437,13 +435,12 @@ fn resume_local(
 }
 
 fn job_state_reader(
-  db: Reader,
-  ctx: context.Context,
+  statements: Statements,
 ) -> fn(string, string) -> Result<JobState, error> {
   let query = select_jobs("check_name = ? AND source = ?")
   let scan = job_scanner(None)
   |id, source| {
-    let mut row = db.QueryRowContext(ctx, query, id, source)
+    let mut row = (statements.query_row)(query, id, source)?
     scan(row)
   }
 }
@@ -583,32 +580,49 @@ fn prune_local_runs(
 
 type WriteSQL = fn(string, VarArgs<Unknown>) -> Result<sql.Result, error>
 
+type QueryRow = fn(string, VarArgs<Unknown>) -> Result<mut Ref<sql.Row>, error>
+
+struct Statements { exec: WriteSQL, query_row: QueryRow }
+
 // prepare only statements reached by the batch. commit or rollback closes them.
-fn transaction_writer(
+fn transaction_statements(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
   batch: bool,
-) -> WriteSQL {
-  if !batch { return |query, args| tx.ExecContext(ctx, query, args...) }
-  let mut statements = Map.new<string, mut Ref<sql.Stmt>>()
-  |query, args| {
-    if let Some(stmt) = statements.get(query) {
-      return stmt.ExecContext(ctx, args...)
+) -> Statements {
+  if !batch {
+    return Statements {
+      exec: |query, args| tx.ExecContext(ctx, query, args...),
+      query_row: |query, args| Ok(tx.QueryRowContext(ctx, query, args...)),
     }
+  }
+  let mut statements = Map.new<string, mut Ref<sql.Stmt>>()
+  let prepare = |query: string| -> Result<mut Ref<sql.Stmt>, error> {
+    if let Some(stmt) = statements.get(query) { return Ok(stmt) }
     let mut stmt = tx.PrepareContext(ctx, query)?
     statements[query] = stmt
-    stmt.ExecContext(ctx, args...)
+    Ok(stmt)
+  }
+  Statements {
+    exec: |query, args| {
+      let mut stmt = prepare(query)?
+      stmt.ExecContext(ctx, args...)
+    },
+    query_row: |query, args| {
+      let mut stmt = prepare(query)?
+      Ok(stmt.QueryRowContext(ctx, args...))
+    },
   }
 }
 
 fn new_run(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  exec: WriteSQL,
+  statements: Statements,
   result: agent.Report,
   now: int64,
 ) -> Result<Option<string>, error> {
-  let encoded = json.Marshal(result)?
+  let encoded = result.MarshalJSON()?
   let digest = sha256.Sum256(encoded).to_slice()
   let failed_at = if result.data.verdict() == agent.Verdict.Failure {
     Some(result.observed_at_ms)
@@ -620,7 +634,7 @@ fn new_run(
   } else {
     None
   }
-  let insert = || exec(
+  let insert = || (statements.exec)(
     "INSERT INTO reporting_runs(check_name,run_id,digest,failed_at_ms,local_at_ms) VALUES(?,?,?,?,?)
      ON CONFLICT(check_name,run_id) DO NOTHING",
     result.check,
@@ -632,14 +646,12 @@ fn new_run(
   let count = insert()?.RowsAffected()?
   if count == 1 { return Ok(Some(encoded as string)) }
   let mut previous = Slice.new<byte>()
-  tx
-    .QueryRowContext(
-      ctx,
-      "SELECT digest FROM reporting_runs WHERE check_name=? AND run_id=?",
-      result.check,
-      result.run_id,
-    )
-    .Scan(&previous)?
+  let row = (statements.query_row)(
+    "SELECT digest FROM reporting_runs WHERE check_name=? AND run_id=?",
+    result.check,
+    result.run_id,
+  )?
+  row.Scan(&previous)?
   if bytes.Equal(digest, previous) { return Ok(None) }
   if local_at.is_some() {
     let expired = prune_local_runs(
@@ -787,20 +799,41 @@ pub fn process_jobs(
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
   let cutoff = retention_cutoff(now)
-  let _ = prune_local_runs(tx, ctx, now, None)?
-  let exec = transaction_writer(
+  // idle scans and retries often expire nothing. check the indexes before
+  // preparing either delete. name the columns used by each delete so an
+  // incomplete schema still fails even when the table is empty.
+  let has_expired = |query: string| -> Result<bool, error> {
+    let mut expired = false
+    tx.QueryRowContext(ctx, query, cutoff).Scan(&expired)?
+    Ok(expired)
+  }
+  let expired_runs = has_expired(
+    "SELECT EXISTS(SELECT check_name, run_id, succeeded_at_ms, credited
+       FROM reporting_runs INDEXED BY local_retention WHERE local_at_ms < ?)",
+  )?
+  if expired_runs { let _ = prune_local_runs(tx, ctx, now, None)? }
+  let statements = transaction_statements(
     tx,
     ctx,
     batches.length() > 1 || batches[0].results.length() > 1,
   )
-  let read = job_state_reader(tx, ctx)
+  let read = job_state_reader(statements)
   let mut wake = false
   for batch in batches {
     let initial = read(batch.id, batch.source)?
-    let enqueued = process_job(tx, ctx, exec, batch.*, initial, now)?
+    let enqueued = process_job(tx, ctx, statements, batch.*, initial, now)?
     if enqueued { wake = true }
   }
-  commit_history_at(tx, ctx, cutoff)?
+  // check history after ingestion, since late samples can already be expired.
+  // when local runs expire, go straight to the bounded history delete.
+  let prune_history = if expired_runs {
+    true
+  } else {
+    has_expired(
+      "SELECT EXISTS(SELECT id FROM check_results WHERE checked_at_ms < ?)",
+    )?
+  }
+  if prune_history { commit_history_at(tx, ctx, cutoff)? } else { tx.Commit()? }
   Ok(wake)
 }
 
@@ -814,7 +847,7 @@ enum JobEvidence {
 fn process_job(
   tx: mut Ref<sql.Tx>,
   ctx: context.Context,
-  exec: WriteSQL,
+  statements: Statements,
   job: Job,
   initial: JobState,
   received: int64,
@@ -838,7 +871,7 @@ fn process_job(
     let report = &results[i]
     let result = report.*
     if local && result.observed_at_ms < cutoff { continue }
-    if let Some(encoded) = new_run(tx, ctx, exec, result, retention)? {
+    if let Some(encoded) = new_run(tx, ctx, statements, result, retention)? {
       if result.data.verdict() == agent.Verdict.Failure && state.last_success_at_ms.map_or(
         false,
         |at| at >= result.observed_at_ms,
@@ -865,7 +898,7 @@ fn process_job(
   }
   let evaluation = JobEvaluation {
     Job: job,
-    exec,
+    Statements: statements,
     now,
     silenced_by: (job.silence)(now),
     dependency,
@@ -926,7 +959,7 @@ fn process_job(
       ))
       let freshness = candidate.freshness(job.deadlines, now)
       let credited = advances && !freshness.missing && !freshness.stale
-      let eligible = record_success(exec, result, credited)?
+      let eligible = record_success(statements.exec, result, credited)?
       if !eligible { continue }
       state = candidate
       if !advances { continue }
@@ -973,7 +1006,7 @@ fn process_job(
     decision.incident,
   )?
   let next = decision.freshness.next(now, reminder)
-  save_job(exec, job.id, decision.state, latest, next)?
+  save_job(statements.exec, job.id, decision.state, latest, next)?
   Ok(reminded || decision.wake || prior.map_or(false, |before| before.wake))
 }
 
@@ -1014,7 +1047,8 @@ fn evaluate_deadlines(
   } else if expired.missing || expired.stale {
     state.ignore_through_ms = Some(now)
   }
-  let mut current = read_check_incident_state(tx, ctx, job.id)?
+  let mut row = (job.query_row)(SELECT_STATE_SQL, job.id)?
+  let mut current = scan_check_state_row(row, job.id)?
   let reason = if freshness.missing && !expired.missing {
     None
   } else {
