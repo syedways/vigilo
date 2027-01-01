@@ -193,7 +193,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       </section>
       {groups.toolbar}
       {groups.host}
-      <div class="server-meta text-[.82rem]">
+      <div class="server-meta">
         <span>Server uptime {uptimeEl}</span>
         {started}
       </div>
@@ -241,10 +241,9 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     if (renderedMonitorSummary !== nextSummary || !monitorSummary.childNodes.length) {
       renderedMonitorSummary = nextSummary;
       monitorSummary.replaceChildren(
-        <span class="monitor-heading min-w-0">
+        <span class="monitor-heading">
           <span>Monitor</span> {next.ready ? pill("Ready", "ok") : pill("Not ready", "bad")}
-          {next.dry_run && [" ", pill("Dry run", "warn")]}{" "}
-          <span class="monitor-summary phone:basis-full">{summaryText}</span>
+          {next.dry_run && [" ", pill("Dry run", "warn")]} <span class="monitor-summary">{summaryText}</span>
         </span>,
       );
     }

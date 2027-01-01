@@ -126,6 +126,21 @@
   .metrics progress::-moz-progress-bar {
     background: var(--color-bar);
   }
+  .server-meta {
+    font-size: 0.82rem;
+    dl {
+      @apply flex flex-wrap gap-2;
+    }
+  }
+  .monitor-heading {
+    min-width: 0;
+  }
+  .monitor-summary {
+    @apply phone:basis-full;
+  }
+  [data-vigilo-monitor].panel {
+    @apply py-3.5;
+  }
   [data-vigilo-monitor]:has([data-tone="bad"]) {
     border-color: var(--color-fail);
   }

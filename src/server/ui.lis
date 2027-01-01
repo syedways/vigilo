@@ -110,9 +110,9 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 
 const OVERVIEW_CONTENT = "{{define \"content\"}}
 {{if .Monitor.Visible}}
-<section class='panel py-3.5' data-vigilo-monitor aria-label='Monitor diagnostics'>
+<section class='panel' data-vigilo-monitor aria-label='Monitor diagnostics'>
   <details{{if not .Monitor.Ready}} open{{end}}>
-    <summary id='monitor-summary'><span class='monitor-heading min-w-0'><span>Monitor</span> <span class='pill' data-tone='{{if .Monitor.Ready}}ok{{else}}bad{{end}}'>{{if .Monitor.Ready}}Ready{{else}}Not ready{{end}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary phone:basis-full'>{{.Monitor.Summary}}</span></span></summary>
+    <summary id='monitor-summary'><span class='monitor-heading'><span>Monitor</span> <span class='pill' data-tone='{{if .Monitor.Ready}}ok{{else}}bad{{end}}'>{{if .Monitor.Ready}}Ready{{else}}Not ready{{end}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary'>{{.Monitor.Summary}}</span></span></summary>
     <div data-owner='monitor'>
       <dl>{{range .Monitor.Fields}}
         <div><dt>{{.Label}}</dt><dd data-field='{{.Field}}'>{{if .Tone}}<span class='pill' data-tone='{{.Tone}}'>{{.Text}}</span>{{else if .Text}}{{.Text}}{{end}}{{if .Probes}} {{range $i, $id := .Probes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks?check={{$id}}'>{{$id}}</a>{{end}}{{else if .Stamp}}{{if .Text}} {{end}}{{template \"stamp\" .Stamp}}{{else if not .Text}}&mdash;{{end}}</dd></div>
@@ -126,8 +126,8 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
   <noscript><p class='panel'>Open <a href='/checks'>Checks</a> or <a href='/incidents'>Incidents</a> for a snapshot. Enable JavaScript for live updates.</p></noscript>
   <div class='skeleton' role='status'>Loading checks…<div></div><div></div><div></div><div></div></div>
 </div>
-<footer class='server-meta text-[.82rem]' data-vigilo-server-meta>
-  <dl class='flex flex-wrap gap-2'>
+<footer class='server-meta' data-vigilo-server-meta>
+  <dl>
     <dt>Started</dt>
     <dd>{{template \"stamp\" .StartedAt}}</dd>
     <dt>Uptime</dt>

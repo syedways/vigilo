@@ -728,6 +728,10 @@ describe("Incidents dashboard", () => {
     const check = ui.get<HTMLInputElement>("[name=check]");
     check.value = "a";
     check.dispatchEvent(new Event("input", { bubbles: true }));
+    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expect(window.location.search).toBe("?check=b");
     offline = false;
     ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
     await nextTurn();
