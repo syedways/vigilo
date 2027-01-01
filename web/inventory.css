@@ -108,7 +108,7 @@
   }
 
   .group-health {
-    @apply in-[summary]:ml-2;
+    @apply inline-block in-[summary]:ml-2;
   }
   .group summary {
     padding-block: 0.65rem;

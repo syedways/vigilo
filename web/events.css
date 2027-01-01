@@ -75,9 +75,6 @@
     .card-label {
       gap: 0 0.75rem;
     }
-    .action-counts span {
-      white-space: nowrap;
-    }
     .row-toggle[aria-expanded="true"] {
       top: 1.625rem;
     }
@@ -103,6 +100,9 @@
         padding: 0.08rem 0.3rem;
       }
     }
+  }
+  .action-counts span {
+    white-space: nowrap;
   }
   .incident-facts .detail-header {
     @apply flex-nowrap items-start gap-x-2;

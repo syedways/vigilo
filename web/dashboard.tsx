@@ -6,6 +6,7 @@ import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
+import { healthyGroups } from "./groups";
 import { readSummary } from "./check-api";
 import { bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
 import { type Child, h } from "./dom";
@@ -124,7 +125,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const state: Inventory & { agents: AgentInfo[]; incidents: Incident[] } = { checks: [], agents: [], incidents: [] };
   let known = createBindings();
   let uptimeClock: UptimeClock | undefined;
-  const groups = inventory(doc, state);
+  const groups = inventory(doc, state, { healthy: healthyGroups() });
   const mount = main.querySelector<HTMLElement>("[data-vigilo-overview]") ?? main;
   const footerMeta = main.querySelector<HTMLElement>("[data-vigilo-server-meta]");
   let monitorToggled = false;

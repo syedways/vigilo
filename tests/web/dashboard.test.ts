@@ -486,7 +486,20 @@ describe("Overview", () => {
       "Hosts 23 of 23 healthy", "Ungrouped 23 of 23 healthy",
     ]);
     expect(ui.main.querySelector("details[open]")).toBeNull();
+    const all = ui.get<HTMLButtonElement>('[data-group="up"] button[data-focus="all-groups"]');
+    expect(all.textContent).toBe("Expand all");
+    all.focus();
+    all.click();
+    expect(Array.from(groups(), group => group.open)).toEqual([true, true]);
+    expect(hosts().querySelectorAll("tbody tr:not([hidden])")).toHaveLength(10);
+    expect(all.textContent).toBe("Collapse all");
+    await live.refresh();
+    expect(document.activeElement).toBe(all);
+    all.click();
+    expect(Array.from(groups(), group => group.open)).toEqual([false, false]);
     hosts().open = true;
+    hosts().dispatchEvent(new Event("toggle"));
+    expect(all.textContent).toBe("Expand all");
     get("summary", hosts()).focus();
     checks = [{ ...probe(0), latest: { ...up, outcome: "down", reason: "timeout" } }, ...healthy.slice(1)];
     incidents = [{ ...incident, check_id: "probe-00", source: "server", check_name: "Probe 0", reason: "timeout" }];
@@ -510,7 +523,11 @@ describe("Overview", () => {
     expect(get("summary", ungrouped()).textContent).toContain("22 of 23 healthy");
     ui.triggerPopState("/?status=up");
     expect(ui.get('[data-config-group="__ungrouped__"] .group-health').textContent).toBe("22 of 23 healthy");
+    ui.triggerPopState("/?group=group%3AHosts");
+    expect(groups()).toHaveLength(1);
+    expect(all.hidden).toBe(true);
     ui.triggerPopState("/");
+    expect(all.hidden).toBe(false);
     timeline.focus();
     await live.refresh();
     expect(document.activeElement).toBe(ui.main.querySelector("article a"));

@@ -1,4 +1,5 @@
 import type { Load } from "./connection";
+import { identity } from "./guards";
 import { type CheckDetail, HISTORY_PAGE_SIZE, historyFor, isDetail, isStatus } from "./model";
 
 export function readSummary(load: Load) {
@@ -17,7 +18,8 @@ function checkPath(id: string) {
   return "/api/v1/checks/" + encodeURIComponent(id);
 }
 
-export function readChecks(load: Load, id: string) {
+export function readChecks(load: Load, selection: string) {
+  const id = identity(selection) ? selection : "";
   const detail = checkPath(id);
   // A check can disappear between reads. Keep 404 separate from
   // other failures here. Following an older cursor always requires a page.

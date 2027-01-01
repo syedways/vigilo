@@ -70,12 +70,65 @@ function resultSummary(visible: number, total: number) {
 
 const headingId = (id: string) => "checks-" + encodeURIComponent(id);
 
+type GroupTable = (checks: CheckInfo[], key: string, create: () => JSX.Element) => JSX.Element;
+
+// Only Overview folds the healthy rows. Keep each disclosure and its table across polls.
+export function healthyGroups() {
+  const healthy = <section class="group" data-group="up" />;
+  const closed = () => !!healthy.querySelector("details:not([open])");
+  const toggle = (
+    <button
+      type="button"
+      data-focus="all-groups"
+      aria-describedby="healthy-heading"
+      onClick={() => {
+        const open = closed();
+        for (const group of healthy.querySelectorAll("details")) group.open = open;
+        updateToggle();
+      }}
+    />
+  );
+  const header = (
+    <div class="history-header">
+      <h2 id="healthy-heading">Healthy checks by group</h2>
+      {toggle}
+    </div>
+  );
+  function updateToggle() {
+    setText(toggle, closed() ? "Expand all" : "Collapse all");
+  }
+  healthy.addEventListener("toggle", updateToggle, true);
+  return (items: CheckInfo[], table: GroupTable) => {
+    const groups = configuredGroups(items).map((g) =>
+      table(g.checks, g.key, () => (
+        <details data-config-group={g.key}>
+          <summary data-focus={g.key}>
+            <span id={headingId(g.key)} data-owner={g.key}>
+              {g.label}
+            </span>{" "}
+            <span class="group-health" />
+          </summary>
+        </details>
+      )),
+    );
+    arrange(healthy, [header, ...groups]);
+    toggle.toggleAttribute("hidden", groups.length < 2);
+    updateToggle();
+    return healthy;
+  };
+}
+
+export interface GroupActions {
+  select?: (id: string, href: string) => void;
+  healthy?: ReturnType<typeof healthyGroups>;
+}
+
 export function groupRenderer(
   state: Inventory,
   recent: ReturnType<typeof recentResults>,
   clear: JSX.Element,
   href: (id: string) => string,
-  select?: (id: string, href: string) => void,
+  { select, healthy }: GroupActions,
 ) {
   const expanded = new Set<string>();
   let layout = "";
@@ -295,7 +348,6 @@ export function groupRenderer(
     const nextRows = new Map<string, Row>();
     for (const check of visible) {
       const target = href(check.id);
-      const selected = state.selection?.id === check.id;
       const row = rows.get(check.id) ?? createRow(check);
       const { link, facts, toggle } = row;
       const title = label(check);
@@ -326,10 +378,6 @@ export function groupRenderer(
       row.check = check;
       if (layout === nextLayout) draw(row);
       if (link.getAttribute("href") !== target) link.setAttribute("href", target);
-      if (link.hasAttribute("aria-current") !== selected) {
-        if (selected) link.setAttribute("aria-current", "true");
-        else link.removeAttribute("aria-current");
-      }
       nextRows.set(check.id, row);
     }
     rows = nextRows;
@@ -413,22 +461,8 @@ export function groupRenderer(
       for (const key of STATUS_GROUP_ORDER) {
         const items = visible.filter((c) => checkGroup(c) === key);
         if (!items.length) continue;
-        if (!select && key === "up") {
-          const healthy = host.querySelector('[data-group="up"]') ?? <section class="group" data-group="up" />;
-          const groups = configuredGroups(items).map((g) =>
-            table(g.checks, g.key, () => (
-              <details data-config-group={g.key}>
-                <summary data-focus={g.key}>
-                  <span id={headingId(g.key)} data-owner={g.key}>
-                    {g.label}
-                  </span>{" "}
-                  <span class="group-health" />
-                </summary>
-              </details>
-            )),
-          );
-          arrange(healthy, [healthy.firstElementChild ?? <h2>Healthy checks by group</h2>, ...groups]);
-          content.push(healthy);
+        if (healthy && key === "up") {
+          content.push(healthy(items, table));
         } else {
           content.push(
             table(

@@ -13,11 +13,20 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 {{- $agents := eq .Title \"Agent check-ins\" -}}
 {{- $reporting := or $sources $agents -}}
 {{- $heading := .Title -}}{{if $reporting}}{{$heading = \"Reporting\"}}{{end -}}
+{{- $title := .Title -}}
+{{- $back := \"\" -}}
+{{- if and (eq .Title \"Checks\") .Selected -}}
+  {{- $title = .SelectedName -}}
+  {{- $back = \"Back to checks\" -}}
+{{- else if and (eq .Title \"Incidents\") .Selected -}}
+  {{- $title = printf \"Incident #%d\" .Selected -}}
+  {{- $back = \"Back to incidents\" -}}
+{{- end -}}
 <!doctype html>
 <html lang='en'>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
-<title>{{.Title}} (Vigilo)</title>
+<title>{{$title}} (Vigilo)</title>
 <meta name='description' content='Vigilo {{.Title}}. {{if eq .Title \"Overview\"}}Monitor server health, open incidents, checks and agent check-ins.{{else if eq .Title \"Checks\"}}Inspect network probes, reported checks, response times and recent results.{{else if eq .Title \"Incidents\"}}Follow failures, recoveries and incident actions.{{else if $sources}}Review reported checks, delivery deadlines and diagnostic evidence.{{else if eq .Title \"Resources\"}}Inspect CPU, memory and storage usage over time.{{else}}See when each agent last checked in and when it goes offline.{{end}}'>
 <link rel='icon' type='image/svg+xml' href='/assets/fav.svg'>
 <script>
@@ -64,10 +73,10 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
       </button>
     </div>
   </div>
-  <div class='page-title wrap' data-page='{{$heading}}'>
-    <div class='crumb' hidden><a>{{.Title}}</a> / Details</div>
-    <h1>{{$heading}}</h1>
-    <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{len .Sources}} source{{if ne (len .Sources) 1}}s{{end}}<span class='phone:sr-only'> · {{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{len .Agents}} agent{{if ne (len .Agents) 1}}s{{end}}{{end}}</p>
+  <div class='page-title wrap' data-page='{{$heading}}'{{if gt (len $title) 36}} data-long{{end}}>
+    <div class='crumb'{{if not $back}} hidden{{end}}><a{{if $back}} href='{{.BackHref}}'{{end}}>{{$back}}</a></div>
+    <h1>{{if $back}}{{$title}}{{else}}{{$heading}}{{end}}</h1>
+    <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{len .Sources}} source{{if ne (len .Sources) 1}}s{{end}}<span> · {{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{len .Agents}} agent{{if ne (len .Agents) 1}}s{{end}}{{end}}</p>
     <nav aria-label='Reporting' class='flow'{{if not $reporting}} hidden{{end}}>
       <a href='/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
       <a href='/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>
@@ -77,6 +86,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 <div class='sr-only' aria-live='polite' data-vigilo-announce></div>
 <div class='banner wrap mb-(--gap)' hidden data-vigilo-banner></div>
 <main id='main-content' class='wrap stack' tabindex='-1' data-vigilo-page='__PAGE_ID__'>{{template \"content\" .}}</main>
+<div class='list-return wrap'{{if not $back}} hidden{{end}}><a{{if $back}} href='{{.BackHref}}'{{end}}>{{$back}}</a></div>
 <footer class='landscape footer'>
   <div class='footbar wrap flow'>
     <a class='brand h-[2.05rem] w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>

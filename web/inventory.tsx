@@ -4,7 +4,7 @@ import { clearFilters, setCount, setFilter, statusFilter, viewParams, FilterTool
 import { h } from "./dom";
 import { currentSearch } from "./live";
 import { rememberInventory } from "./row-focus";
-import { groupRenderer } from "./groups";
+import { type GroupActions, groupRenderer } from "./groups";
 import { recentResults } from "./trends";
 import {
   type CheckFilter,
@@ -20,8 +20,7 @@ import {
 export function inventory(
   doc: Document,
   state: Inventory,
-  select?: (id: string, href: string) => void,
-  onRender?: (params: URLSearchParams) => void,
+  actions: GroupActions & { onRender?: (params: URLSearchParams) => void },
 ) {
   let sort: SortOrder;
   let query: string;
@@ -34,8 +33,8 @@ export function inventory(
     renderCheckGroups();
   });
   const host = <div data-vigilo-groups="" />;
-  const recent = recentResults(host, state, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
-  const renderer = groupRenderer(state, recent, clear, checkHref, select);
+  const recent = recentResults(host, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
+  const renderer = groupRenderer(state, recent, clear, checkHref, actions);
   const filters: [CheckFilter, string, HTMLElement][] = (
     [
       ["all", "All"],
@@ -52,19 +51,19 @@ export function inventory(
     return `/checks?${search}`;
   }
   function renderCheckGroups(initial?: string) {
-    const groups = configuredGroups(state.checks);
-    syncGroupSelect(groups);
     renderedSearch = currentSearch(doc);
     search = viewParams(doc);
-    if (!select) {
+    if (!actions.select) {
       // Only carry inventory settings into Checks.
       search = new URLSearchParams([...search].filter(([key]) => ["q", "status", "group", "by", "sort"].includes(key)));
-    }
-    if (select) {
-      onRender?.(new URLSearchParams(search));
+    } else {
+      actions.onRender?.(new URLSearchParams(search));
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
+      if (state.selection?.id) return;
     }
+    const groups = configuredGroups(state.checks);
+    syncGroupSelect(groups);
     const all = state.checks.length;
     const counts = { all, attention: 0, pending: 0, up: 0 };
     for (const check of state.checks) counts[checkGroup(check)]++;

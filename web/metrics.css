@@ -124,6 +124,16 @@
   .metrics a[href$="=pending"] {
     color: var(--color-warn);
   }
+  [data-group="up"] > .history-header {
+    column-gap: 0.5rem;
+  }
+  #healthy-heading {
+    font-size: 1rem;
+  }
+  #healthy-heading + button {
+    @apply px-2 text-label whitespace-nowrap;
+    color: var(--color-brand);
+  }
   .open-incidents {
     @apply pb-3 tablet:px-3.5 tablet:py-2.5 short:pt-4;
     border-color: var(--color-hair);

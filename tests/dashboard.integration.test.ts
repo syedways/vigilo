@@ -100,6 +100,10 @@ describe("Live dashboard integration", () => {
         expect(warning.getAttribute("href")).toBe("/checks?check=volume");
       });
       await view("incidents", "/incidents", ui => {
+        expect(ui.get("#incident-1").getAttribute("href")).toBe("/incidents?incident=1");
+        expect(ui.main.querySelector(".incident-facts")).toBeNull();
+      });
+      await view("incidents", "/incidents?incident=1", ui => {
         expect(ui.get(".incident-facts code").textContent).toBe("volume");
         expect(ui.get('[data-owner^="transition:"]').getAttribute("data-state")).toBe("firing");
       });
@@ -112,7 +116,7 @@ describe("Live dashboard integration", () => {
     });
   }, testTimeoutMs);
 
-  it("drops server-rendered incident detail when filters change before the first live response", async () => {
+  it("returns from server-rendered incident detail to the filtered list before the first live response", async () => {
     await using fixture = await temporaryDirectory();
     const token = "ab".repeat(32);
     const config = await writeConfig(fixture.path, {
@@ -121,25 +125,27 @@ describe("Live dashboard integration", () => {
       checks: { backup: { kind: "reported", source: "host", report_within: "3m", failure_threshold: 1 } },
     });
     await checkServer(config, async address => {
-      using ui = createDomHarness("incidents", address + "/incidents");
+      const route = "/incidents?state=recovered&incident=1";
+      using ui = createDomHarness("incidents", address + route);
       const result = await postResults(address, token, {
         source: "host", check: "backup", run_id: "first", observed_at_ms: Date.now() - 1000, outcome: "failure",
       });
       expect(result.status, result.body).toBe(204);
-      const page = await request(address, "/incidents");
+      const page = await request(address, route);
       expect(page.status, page.body).toBe(200);
       ui.main.innerHTML = mainContent(page.body);
-      const list = ui.get('[data-owner^="incident:"]');
-      const heading = ui.get("[data-vigilo-incidents] h2:not([id])");
+      const form = ui.get("form");
+      expect(form.hidden).toBe(true);
+      const detail = ui.get('[data-owner="detail:1"]');
       const transition = ui.get('[data-owner^="transition:"]');
       ui.start(async () => new Response(null, { status: 503 }));
       expect(transition.isConnected).toBe(true);
-      ui.get<HTMLSelectElement>('[name="state"]').value = "recovered";
-      ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
-      expect(window.location.search).toBe("?state=recovered");
-      expect(list.isConnected).toBe(true);
+      ui.triggerPopState("/incidents?state=recovered");
+      expect(form.isConnected).toBe(true);
+      expect(form.hidden).toBe(false);
+      expect(ui.get<HTMLSelectElement>('[name="state"]').value).toBe("recovered");
+      expect(detail.isConnected).toBe(false);
       expect(transition.isConnected).toBe(false);
-      expect(heading.isConnected).toBe(false);
     });
   }, testTimeoutMs);
 

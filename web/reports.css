@@ -8,6 +8,9 @@
     }
     p {
       @apply text-label;
+      span {
+        @apply phone:sr-only;
+      }
     }
     nav {
       @apply basis-full gap-6;

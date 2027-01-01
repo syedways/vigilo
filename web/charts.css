@@ -191,6 +191,17 @@
   .guest-details dl {
     @apply max-w-[45rem];
   }
+  .records td:is([data-label="Run ID"], [data-label="Evidence"]) {
+    font: 0.84rem/1.5 var(--font-mono);
+  }
+  @container (width < 36rem) {
+    #check-history [data-label="Reason"] {
+      @apply order-1 col-span-full pt-0 text-small whitespace-normal;
+    }
+    #check-history :is(th[data-label="Reason"], [data-blank]) {
+      display: none;
+    }
+  }
   @container (width >= 36rem) {
     #check-history .records {
       grid-template-columns: max-content max-content var(--reason, 1fr) var(--fields,) var(--detail,);

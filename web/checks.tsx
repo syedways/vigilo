@@ -2,6 +2,7 @@
 /** @jsx h */
 import { rememberInventory } from "./row-focus";
 import { rememberSelection, rememberView } from "./selection";
+import { listReturn } from "./list-return";
 import { pageTitle } from "./shell";
 import { localizeTimes } from "./time";
 import {
@@ -12,7 +13,7 @@ import {
   rememberInspection,
   updatePolicyTimes,
 } from "./charts";
-import { mountPage, setFilter, viewParams } from "./controls";
+import { setFilter, viewParams } from "./controls";
 import { inventory } from "./inventory";
 import { readChecks, readOlderHistory } from "./check-api";
 import { bootPage, stageMain, startLive } from "./live";
@@ -92,6 +93,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   const main = stageMain(doc, "checks");
   if (!main) return;
   localizeTimes(main);
+  const point = listReturn(doc);
   const params = viewParams(doc);
   const state: Inventory & { selection: Selection; historyFilter: HistoryFilter } = {
     selection: { kind: "pending", id: params.get("check") ?? "" },
@@ -107,30 +109,39 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   let destroyed = false;
 
   function selectCheck(id: string, href?: string) {
-    const current = state.selection.id === id;
-    if (href) doc.defaultView?.history[current ? "replaceState" : "pushState"](null, "", href);
-    if (current && state.selection.kind !== "pending") {
-      detailHost.focus();
-      return;
+    if (href && !groups.host.isConnected) return;
+    if (id && !state.selection.id && groups.host.isConnected) {
+      point.save("check:" + id);
+      groups.recent.suspend();
     }
+    if (href) doc.defaultView?.history.pushState(null, "", href);
     cancelPage();
     limit = 0;
     state.selection = { kind: "pending", id };
-    if (mounted) updateView();
-    if (href) detailHost.focus();
-    else if (!id && mounted) doc.getElementById("check-search")?.focus();
+    if (mounted) {
+      updateView(!id);
+      if (id) {
+        detailHost.focus({ preventScroll: true });
+        doc.defaultView?.scrollTo(0, 0);
+      }
+    }
     void live?.refresh();
   }
 
-  const groups = inventory(doc, state, selectCheck, (back) => {
-    const source = state.checks.find((c) => c.id === state.selection.id);
-    back.delete("check");
-    back.delete("history");
-    pageTitle(
-      doc,
-      "",
-      source ? { title: source.name, back: "/checks" + (back.size ? "?" + back.toString() : "") } : undefined,
-    );
+  const groups = inventory(doc, state, {
+    select: selectCheck,
+    onRender(back) {
+      const source = state.checks.find((c) => c.id === state.selection.id);
+      back.delete("check");
+      back.delete("history");
+      pageTitle(
+        doc,
+        "",
+        state.selection.id
+          ? { title: source?.name ?? "Check details", back: "/checks" + (back.size ? "?" + back.toString() : "") }
+          : undefined,
+      );
+    },
   });
   const detailHost = doc.createElement("div");
   const loading = <p role="status">Loading check details…</p>;
@@ -213,10 +224,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const active = doc.activeElement;
     const focus = chartFocus(active, detailHost);
     const inspection = sameCheck && rememberInspection(detailHost);
-    if (!mounted) {
-      mountPage(main, detailHost, groups.toolbar, groups.host);
-      mounted = true;
-    }
+    // The server row must still own its selection when history decides which rows to reveal.
     detailHost.replaceChildren(
       <CheckDetailPanel
         host={previous}
@@ -231,7 +239,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         limit={limit}
         onLimit={(value) => {
           limit = value;
-          renderDetail();
+          updateView();
         }}
         historyFilter={state.historyFilter}
         page={pageState}
@@ -255,13 +263,23 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     if (inspection) inspection();
   };
 
-  const updateView = () => {
-    const previous = mounted ? undefined : rememberInventory(main, state.checks.length ? undefined : "main");
+  const updateView = (returning = false) => {
+    const previous = mounted
+      ? undefined
+      : rememberInventory(main, state.selection.id || !state.checks.length ? "main" : undefined);
     renderDetail();
-    initial?.remove();
+    if (!mounted) {
+      main.replaceChildren(detailHost);
+      mounted = true;
+    }
     initial = null;
-    groups.render(previous?.check || "");
+    if (state.selection.id) {
+      groups.toolbar.remove();
+      groups.host.remove();
+    } else if (!groups.host.isConnected) detailHost.after(groups.toolbar, groups.host);
+    groups.render(returning ? point.owner.slice("check:".length) : previous?.check || "");
     previous?.restore();
+    if (returning) point.restore("#check-search");
   };
 
   async function loadMoreHistory() {
@@ -366,6 +384,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       await beforeCommit(signal);
       signal.throwIfAborted();
       const { next, timing } = staged ?? validate(state.selection);
+      const returning = !!target && !detail && detailHost.contains(doc.activeElement);
       if (detail && history) {
         const current = state.selection;
         // several polls can pass while a page stalls. compare with the snapshot that issued it.
@@ -384,14 +403,13 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };
-        if (detailHost.contains(doc.activeElement)) doc.getElementById("check-search")?.focus();
       }
 
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
-      groups.recent.update(background(), known, beforeCommit);
-      updateView();
+      if (!state.selection.id) groups.recent.update(background(), known, beforeCommit);
+      updateView(returning);
     },
   });
   if (!live) return;

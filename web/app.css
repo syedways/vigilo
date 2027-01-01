@@ -83,7 +83,7 @@
     @apply text-brand no-underline;
   }
   :is(a, summary):hover,
-  :is(p, dd, .detail-badges, [data-check-ext], .crumb) a,
+  :is(p, dd, .detail-badges, [data-check-ext], .crumb, .list-return) a,
   [aria-current="true"] {
     text-decoration: underline;
     text-underline-offset: 0.2em;

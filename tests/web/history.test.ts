@@ -298,7 +298,7 @@ describe("Check history", () => {
     historyFilter("Failures only").click();
     expect(rows()).toHaveLength(1);
     expect(window.location.search).toContain("history=failures");
-    expect(ui.get('tr[data-check-id="db"] a').getAttribute("href")).toContain("history=failures");
+    expect(ui.main.querySelector("tr[data-check-id]")).toBeNull();
     historyFilter("All").click();
     expect(rows()).toHaveLength(4);
     const breakdown = ui.get<HTMLDetailsElement>("details.chart-alt");
@@ -313,6 +313,8 @@ describe("Check history", () => {
     expect(document.activeElement).toBe(ui.main.querySelector(".history-header button"));
     expect(ui.main.querySelectorAll('.chart-point[tabindex="0"]')).toHaveLength(1);
 
+    ui.triggerPopState("/checks");
+    await nextTurn();
     ui.get('tr[data-check-id="db"] a').click();
     expect(ui.get(".check-detail h2").textContent).toBe("Primary DB");
     expect(ui.main.querySelector(".settings")).toBeNull();
@@ -326,11 +328,14 @@ describe("Check history", () => {
     expect(ui.main.querySelectorAll("rect.chart-point")).toHaveLength(1);
 
     ui.triggerPopState("/checks?check=api" + filters);
-    expect(ui.get<HTMLInputElement>("#check-search").value).toBe("public");
+    expect(ui.main.querySelector("#check-search")).toBeNull();
     await nextTurn();
     expect(ui.get(".check-detail h2").textContent).toBe("Public API");
 
     expect(ui.get(".history-header button[aria-pressed=true]").textContent).toBe("Failures only");
+    ui.triggerPopState("/checks?q=public&by=group");
+    await nextTurn();
+    expect(ui.get<HTMLInputElement>("#check-search").value).toBe("public");
     expect(ui.main.querySelectorAll("tr[data-check-id]")).toHaveLength(1);
   });
 

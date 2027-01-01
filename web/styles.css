@@ -102,8 +102,7 @@ tbody tr:hover,
 .event:has(a):hover {
   background: var(--color-subtle);
 }
-tr:has([aria-current]),
-#incident-list .event:has([aria-current]) {
+tr:has([aria-current]) {
   background: var(--color-selected);
 }
 .records tbody tr + tr,
@@ -341,8 +340,15 @@ nav a[aria-current] {
   @apply tablet:min-h-19 short:py-3 low:min-h-16 low:py-2;
   padding-inline: calc((100% - var(--content-width)) / 2);
 }
-.crumb {
-  @apply text-label text-muted [word-spacing:.25rem];
+.crumb,
+.list-return {
+  @apply text-label;
+}
+.list-return {
+  margin-top: var(--gap);
+}
+:is(.crumb, .list-return) a {
+  padding-block: 0.6rem;
 }
 main.wrap {
   @apply min-h-[calc(100svh-18rem)] text-[.92rem] focus:outline-none low:min-h-0;

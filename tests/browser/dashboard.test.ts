@@ -721,15 +721,28 @@ describe("Embedded dashboard in Chromium", () => {
     expect(new Set(positions).size).toBe(1);
   }, timeout);
 
-  it("keeps an inspected check link in view as live details move the list below the fold", async ({ dashboard: { page } }) => {
+  it("keeps focus on the same check through list hydration, detail and return", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 375, height: 740 });
     const link = page.locator('[data-check-id="ssh"] th a').first();
-    await duringRead(page, "**/api/v1/checks/api/history?limit=100", () => page.goto("/checks?check=api"), async () => {
+    await duringRead(page, "**/api/v1/status?view=summary", () => page.goto("/checks"), async () => {
       await link.focus();
       expect(await link.evaluate(inViewport)).toBe(true);
     });
     await page.locator('[data-state="live"]').waitFor();
     expect(await link.evaluate(focused)).toBe(true);
+    expect(await link.evaluate(inViewport)).toBe(true);
+    const row = page.locator('[data-check-id="ssh"]');
+    await row.locator(".row-toggle").tap();
+    await row.evaluate(element => element.scrollIntoView());
+    await link.press("Enter");
+    await page.locator(".check-detail").waitFor();
+    expect(await page.locator(".crumb a").evaluate(inViewport)).toBe(true);
+    expect(await page.locator("[data-vigilo-groups], #check-search").count()).toBe(0);
+    await page.locator(".list-return a").press("Enter");
+    await link.waitFor();
+    expect(await row.locator(".row-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(await link.evaluate(focused)).toBe(true);
+    await afterPaint(page);
     expect(await link.evaluate(inViewport)).toBe(true);
   }, timeout);
 
@@ -854,13 +867,23 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await row.getByText("1 pending").isVisible()).toBe(true);
     expect(await row.getByText(/^Duration /).isVisible()).toBe(true);
     expect(await row.getByRole("button").getAttribute("aria-expanded")).toBe("false");
+    await row.evaluate(element => element.scrollIntoView());
     await row.getByRole("link").press("Enter");
+    await page.locator("#incident-detail:focus").waitFor();
+    expect(await page.locator(".crumb a").evaluate(inViewport)).toBe(true);
     await page.locator(".incident-facts").getByRole("link", { name: "Notifications" }).press("Enter");
     // The refreshed history can replace the heading and restore focus between locator calls.
     await page.locator("#notifications:focus").waitFor();
     await page.getByText("Next attempt", { exact: false }).waitFor();
     expect(await page.locator('[data-list="notifications"] .pill').getAttribute("data-tone")).toBe("warn");
-    expect(await page.locator(".check-detail + form + #incident-list").isVisible()).toBe(true);
+    expect(await form.isVisible()).toBe(false);
+    expect(await page.locator("#incident-list").count()).toBe(0);
+    await page.locator(".list-return").getByRole("link", { name: "Back to incidents" }).press("Enter");
+    await row.waitFor();
+    expect(await row.getByRole("link").evaluate(focused)).toBe(true);
+    expect(await form.getByRole("searchbox").inputValue()).toBe("media-volume");
+    expect(await form.getByRole("combobox").inputValue()).toBe("recovered");
+    expect(await page.locator("#incident-detail").count()).toBe(0);
   }, timeout);
 
   it("moves focus to main when clearing the last filter hides the empty inventory toolbar", async ({ dashboard: { page } }) => {
@@ -884,6 +907,7 @@ describe("Embedded dashboard in Chromium", () => {
     await row.getByRole("link").first().press("Enter");
     const crumb = page.locator(".crumb a");
     await crumb.waitFor();
+    expect(await crumb.innerText()).toBe("Back to checks");
     expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
     await crumb.press("Enter");
     await row.waitFor();
@@ -909,7 +933,8 @@ describe("Embedded dashboard in Chromium", () => {
     await page.waitForURL("**/incidents");
     const incident = page.locator(".incident-row").getByRole("link", { name: /media-volume/ });
     await incident.press("Enter");
-    expect(await page.locator("#incident-detail:visible").evaluate(focused)).toBe(true);
+    await page.locator("#incident-detail:focus").waitFor();
+    expect(await page.locator(".crumb a").innerText()).toBe("Back to incidents");
     const timestamp = page.locator(".incident-facts time").first();
     const zone = await page.locator("[data-vigilo-tz]").innerText();
     expect(zone).toMatch(/^Times in \S+$/);
@@ -917,6 +942,7 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await page.locator(".stamp, .freshness").count()).toBe(0);
     await page.goBack();
     await incident.waitFor();
+    expect(await incident.evaluate(focused)).toBe(true);
     expect(new URL(page.url()).searchParams.has("incident")).toBe(false);
     await nav.getByRole("link", { name: "Reporting" }).press("Enter");
     const reporting = page.getByRole("navigation", { name: "Reporting" });
@@ -1076,8 +1102,8 @@ describe("Embedded dashboard in Chromium", () => {
     });
     await page.locator('main[data-vigilo-page="incidents"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "events"]);
-    // Use the detail already in the snapshot. Other incidents can legitimately show loading progress.
-    await page.locator('.incident-row a[aria-current="true"]').click();
+    expect(await page.locator("#incident-detail").count()).toBe(0);
+    await page.locator(".incident-row a").first().click();
     await page.locator("#incident-detail").waitFor();
     expect(await page.locator(".skeleton").count()).toBe(0);
 

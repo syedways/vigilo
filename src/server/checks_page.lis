@@ -8,7 +8,7 @@ import "go:time"
 import "storage"
 
 const CHECKS_CONTENT = "{{define \"content\"}}
-{{if .Checks}}
+{{if and .Checks (not .Selected)}}
   <div class='table-scroll' tabindex='0'>
     <table>
       <thead>
@@ -24,7 +24,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
         {{range .Checks}}
         <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'>
           <th scope='row'>
-            <a href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
+            <a href='{{.Href}}'>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
           {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
           <td data-field='kind'>{{.Kind}}</td>
@@ -35,8 +35,18 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       </tbody>
     </table>
   </div>
-  {{if .Selected}}
+{{else if .Selected}}
   <section data-check-settings='{{.Selected}}' data-owner='detail:{{.Selected}}'>
+  {{with .Current}}
+  <div class='detail-badges'>
+    <strong data-field='outcome' data-version='{{.Version}}'>{{.Outcome}}</strong>
+    {{if ne .Id .Name}}<code class='detail-id'>{{.Id}}</code>{{end}}
+    <span data-field='kind'>{{.Kind}}</span>
+    {{if .Group}}<span>{{.Group}}</span>{{end}}
+    <a data-focus='incidents' href='/incidents?check={{.Id}}'>Incidents</a>
+    {{if .Link}}<a data-focus='target' href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
+  </div>
+  {{end}}
   {{if .Guest.Runner}}
   {{with .Guest}}
   <h2>Guest {{.Name}} on {{.Source}}</h2>
@@ -125,7 +135,6 @@ const CHECKS_CONTENT = "{{define \"content\"}}
     </div>
   {{end}}
   </section>
-  {{end}}
 {{else}}
   <p>No checks configured.</p>
 {{end}}
@@ -137,6 +146,8 @@ pub struct ChecksPage {
   pub has_groups: bool,
   pub selected: string,
   pub selected_name: string,
+  pub current: CheckSummary,
+  pub back_href: string,
   pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
   pub availability: Slice<AvailabilityRow>,
@@ -303,12 +314,12 @@ fn serve_checks(
   params: url.Values,
 ) {
   let name = params.Get("check")
-  let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
-    render_page(page, response, ChecksPage { title: "Checks", .. })
+  if name != "" && !history.map_or(false, |h| h.checks.get(name).is_some()) {
+    http.NotFound(response, request)
     return
   }
-  if name != "" && history.checks.get(name).is_none() {
-    http.NotFound(response, request)
+  let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
+    render_page(page, response, ChecksPage { title: "Checks", .. })
     return
   }
   let Ok(data) = check_snapshot(history, request.Context(), name, time.Now) else {
@@ -343,12 +354,14 @@ fn probe_detail(
 
 fn check_href(id: string, params: url.Values) -> string {
   let mut query = url.Values(Map.new())
-  query.Set("check", id)
+  if id != "" { query.Set("check", id) }
   for key in ["by", "group", "history", "q", "sort", "status"] {
+    if id == "" && key == "history" { continue }
     let value = params.Get(key)
     if value != "" { query.Set(key, value) }
   }
-  f"/checks?{query.Encode()}"
+  let encoded = query.Encode()
+  if encoded == "" { "/checks" } else { f"/checks?{encoded}" }
 }
 
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
@@ -400,12 +413,17 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       .unwrap_or_else(|| probe_duration(snapshot.settings.kind, sample.Sample)),
     detail: probe_detail(sample.reason, sample.status_code, sample.detail),
   })
+  let current = checks
+    .find(|check| check.id == snapshot.selected)
+    .unwrap_or(CheckSummary { .. })
   ChecksPage {
     title: "Checks",
     checks,
     has_groups: checks.any(|check| check.group != ""),
     selected: snapshot.selected,
-    selected_name: label(snapshot.settings.name, snapshot.selected),
+    selected_name: current.name,
+    current,
+    back_href: check_href("", params),
     guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {
       name: guest.name,
       source: guest.source,

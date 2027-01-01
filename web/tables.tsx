@@ -11,8 +11,7 @@ export function reportCount(total: number, shown: number, noun: string) {
 
 export function reportTotals(doc: Document, count: string, checks = "") {
   const totals = doc.querySelector(".page-title [role=status]");
-  if (totals && totals.textContent !== count + checks)
-    totals.replaceChildren(count, <span class="phone:sr-only">{checks}</span>);
+  if (totals && totals.textContent !== count + checks) totals.replaceChildren(count, <span>{checks}</span>);
 }
 
 // The server decides whether a deadline has expired, even across clock rollback.

@@ -137,12 +137,12 @@ describe("Dashboard result windows", () => {
     }
     expect(ui.get(".chart-readout").textContent).toContain("HTTP 503");
     expect(ui.get(".chart-readout").textContent).toContain(localTime(samples[19]!.checked_at_ms));
-    await inventoryWindow(30, "90%");
+    expect(ui.get(".chart-summary").textContent).toContain("27 of 30 passed");
     expect(ui.paths).toEqual([]);
-    const search = ui.get<HTMLInputElement>("#check-search");
-    search.value = "Web";
-    search.dispatchEvent(new Event("input"));
-    expect(ui.get(".crumb a").getAttribute("href")).toBe("/checks?q=Web");
+    expect(ui.main.querySelector("#check-search, [aria-label='Inventory result window']")).toBeNull();
+    ui.get('.history-header [data-focus="failures"]').click();
+    expect(location.search).toContain("history=failures");
+    expect(ui.get(".crumb a").getAttribute("href")).toBe("/checks?q=api");
     await ui.refresh();
     expect(settings().open).toBe(false);
     expect(bars()).toHaveLength(30);
@@ -217,11 +217,9 @@ describe("Dashboard result windows", () => {
     await clickAndWait(ui.get(".history-actions button"));
     expect(ui.get(".chart-summary").textContent).toContain("1 of 101 passed");
     chartWindow(90);
-    choose(90);
-    expect(ui.get(".pass-rate").textContent).toBe("1.1%");
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 90 passed");
     retained = [pass];
     await ui.refresh();
-    expect(ui.get(".pass-rate").textContent).toBe("100%");
     expect(ui.get(".chart-summary").textContent).toContain("1 of 1 passed");
   });
 
@@ -414,15 +412,44 @@ describe("Dashboard result windows", () => {
     expect(duration.querySelector("svg")).toBeNull();
   });
 
+  it("stops inventory history reads on detail and restores the selected window on return", async () => {
+    const waiting = Promise.withResolvers<Response>();
+    let request: AbortSignal | undefined;
+    using ui = await inventoryPage([check], (path, signal) => {
+      if (path === api + "/history?limit=100") return result([pass]);
+      if (request) return result([fail]);
+      request = signal;
+      return waiting.promise;
+    }, { selected: detail, query: "api" });
+    ui.triggerPopState("/checks?q=api");
+    await nextTurn();
+    choose(15);
+    expect(request?.aborted).toBe(false);
+    await clickAndWait(get('[data-check-id="api"] a'));
+    expect(request?.aborted).toBe(true);
+    waiting.resolve(forbidden());
+    await ui.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.get("h1").textContent).toBe(check.name);
+    expect(ui.paths.filter(path => path.endsWith("limit=15"))).toHaveLength(1);
+    ui.triggerPopState("/checks?q=api");
+    await nextTurn();
+    expect(ui.get(".pass-rate").textContent).toBe("0%");
+    expect(document.activeElement).toBe(ui.get('[data-check-id="api"] a'));
+  });
+
   it("ignores a late history after Pause and clears private content when an optional view loses access", async () => {
     const waiting = Promise.withResolvers<Response>();
     let signal: AbortSignal | undefined;
-    using ui = await inventoryPage([check, { ...check, id: "api-b" }], (path, request) => {
+    using ui = await inventoryPage([check], (path, request) => {
       if (path === api + "/history?limit=100") return result([pass]);
       if (signal) return forbidden();
       signal = request;
       return waiting.promise;
     }, { selected: detail, query: "api" });
+    ui.triggerPopState("/checks?q=api");
+    await nextTurn();
+    expect(document.title).not.toContain(check.name);
     choose(60);
     const pause = get("button", ui.live);
     pause.click();
@@ -430,7 +457,7 @@ describe("Dashboard result windows", () => {
     waiting.resolve(result([fail]));
     await nextTurn();
     expect(ui.live.dataset.state).toBe("paused");
-    expect(ui.main.querySelector('[data-check-id="api-b"] .pass-rate')).toBeNull();
+    expect(ui.main.querySelector('[data-check-id="api"] .pass-rate')).toBeNull();
     await clickAndWait(pause);
     expect(ui.live.dataset.state).toBe("unauthorized");
     expect(ui.main.textContent).toBe("");
@@ -448,9 +475,7 @@ describe("Dashboard result windows", () => {
       follow_redirects: null, expected_status: null };
     using ui = await inventoryPage([archive], () => result(samples), { selected });
     chartWindow(15);
-    choose(15);
     expect(ui.main.querySelector(".avail-svg")).toBeNull();
-    expect(ui.get(".pass-rate").textContent).toBe("—");
     expect(ui.get(".results").textContent).toContain("No pass rate in this window.");
     expect(ui.get(".skipped").textContent).toStartWith("15 skipped");
     chartWindow(0);

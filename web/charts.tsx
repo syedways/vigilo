@@ -699,9 +699,6 @@ export function CheckDetailPanel({
                 Open target
               </a>
             )}
-            <a href="#check-search" data-focus="find">
-              Find a check
-            </a>
           </span>
         </div>
       </div>

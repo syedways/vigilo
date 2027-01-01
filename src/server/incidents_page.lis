@@ -11,8 +11,7 @@ import "storage"
 const INCIDENTS_CONTENT = "{{define \"content\"}}
 <div data-vigilo-incidents='{{.Selected}}'>
 {{if .DryRun}}<p class='diag-callout' data-tone='warn'><strong>Dry-run mode</strong> Notifications and automations are recorded only.</p>{{end}}
-{{if .DetailFirst}}{{template \"incident_history\" .}}{{end}}
-<form class='toolbar' action='/incidents' method='get'>
+<form class='toolbar' action='/incidents' method='get'{{if .Selected}} hidden{{end}}>
   <input name='check' type='search' aria-label='Filter by exact check ID' placeholder='Exact check ID' pattern='[a-z0-9_\\-]+' value='{{.Check}}'>
   <select name='state' aria-label='Filter by incident state'>
     <option value=''>All states</option>
@@ -22,6 +21,14 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <button type='submit'>Apply</button>
   <a href='/incidents'{{if not (or .Check .State)}} hidden{{end}}>Clear filters</a>
 </form>
+{{if .Selected}}
+  {{template \"incident_history\" .}}
+{{else}}
+  {{template \"incident_list\" .}}
+{{end}}
+</div>
+{{end}}
+{{define \"incident_list\"}}
 {{if .LatestHref}}<p><a id='latest' href='{{.LatestHref}}'>Latest incidents</a></p>{{end}}
 {{if .Sections}}
   {{range .Sections}}
@@ -43,23 +50,14 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
         <tbody>
           {{range .Items}}
           <tr data-owner='incident:{{.Id}}' data-parent='{{.Parent}}'>
-            <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'{{if eq .Id $.Selected}} aria-current='true'{{end}}>#{{.Id}}</a></th>
+            <th scope='row'><a id='incident-{{.Id}}' href='{{.Href}}'>#{{.Id}}</a></th>
             <td>
-              <strong>{{.CheckName}}</strong> <small>{{if ne .CheckId .CheckName}}{{.CheckId}} · {{end}}Source {{.Source}}</small>
-              <div data-owner='evidence:{{.Id}}:{{.EvidenceAt}}'>
-                {{if .StatusCode}}<code class='response'>HTTP {{.StatusCode}}</code>{{end}}
-                <span data-field='reason'>{{if .Reason}}{{.Reason}}{{else if not .StatusCode}}&mdash;{{end}}</span>
-                {{if .Notes}}<div>{{.Notes}}</div>{{end}}
-                {{if .ActionSummary}}<div>Actions · {{range $i, $part := .ActionSummary}}{{if $i}}, {{end}}{{if .Tone}}<span data-tone='{{.Tone}}'>{{.Label}}</span>{{else}}{{.Label}}{{end}}{{end}}</div>{{end}}
-              </div>
+              <strong>{{.CheckName}}</strong> <small>{{if ne .CheckId .CheckName}}{{.CheckId}} · {{end}}Source {{if eq .Source \"server\"}}Vigilo server{{else}}{{.Source}}{{end}}</small>
+              {{template \"incident_evidence\" .}}
             </td>
             {{if $mixed}}<td>{{.State}}</td>{{end}}
             <td>
-              <div data-field='opened'>Opened {{template \"stamp\" .OpenedAt}}</div>
-              {{if .RecoveredAt}}<div data-field='recovered'>Recovered {{template \"stamp\" .RecoveredAt}}</div>{{end}}
-              {{if .Duration}}<div>Duration {{.Duration}}</div>{{end}}
-              {{if .LastSuccessAt}}<div data-field='last_success'>Last success {{template \"stamp\" .LastSuccessAt}}</div>{{end}}
-              {{if .NextReminderAt}}<div data-field='next_reminder'>Next reminder {{template \"stamp\" .NextReminderAt}}</div>{{end}}
+              {{template \"incident_times\" .}}
             </td>
           </tr>
           {{end}}
@@ -69,9 +67,8 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     {{if .NextHref}}<p><a id='older-{{.Filter}}' href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
-  <p>{{if or .Selected .LatestHref}}No incidents on this page.{{else if or .Check .State}}No incidents match the active filters.{{else}}No incidents recorded.{{end}}</p>
+  <p>{{if .LatestHref}}No incidents on this page.{{else if or .Check .State}}No incidents match the active filters.{{else}}No incidents recorded.{{end}}</p>
 {{end}}
-{{if and .Selected (not .DetailFirst)}}{{template \"incident_history\" .}}{{end}}
 {{if .Silences}}
 <h2>Maintenance silences</h2>
   <div class='table-scroll' tabindex='0'>
@@ -99,16 +96,32 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     </table>
   </div>
 {{end}}
+{{end}}
+{{define \"incident_evidence\"}}
+<div data-owner='evidence:{{.Id}}:{{.EvidenceAt}}'>
+  {{if .StatusCode}}<code class='response'>HTTP {{.StatusCode}}</code>{{end}}
+  <span data-field='reason'>{{if .Reason}}{{.Reason}}{{else if not .StatusCode}}&mdash;{{end}}</span>
+  {{if .Notes}}<div>{{.Notes}}</div>{{end}}
+  {{if .ActionSummary}}<div class='action-counts'>Actions · {{range $i, $part := .ActionSummary}}{{if $i}}, {{end}}{{if .Tone}}<span data-tone='{{.Tone}}'>{{.Label}}</span>{{else}}{{.Label}}{{end}}{{end}}</div>{{end}}
 </div>
+{{end}}
+{{define \"incident_times\"}}
+<div data-field='opened'>Opened {{template \"stamp\" .OpenedAt}}</div>
+{{if .RecoveredAt}}<div data-field='recovered'>Recovered {{template \"stamp\" .RecoveredAt}}</div>{{end}}
+{{if .Duration}}<div>Duration {{.Duration}}</div>{{end}}
+{{if .LastSuccessAt}}<div data-field='last_success'>Last success {{template \"stamp\" .LastSuccessAt}}</div>{{end}}
+{{if .NextReminderAt}}<div data-field='next_reminder'>Next reminder {{template \"stamp\" .NextReminderAt}}</div>{{end}}
 {{end}}
 {{define \"incident_history\"}}
 <section class='stack incident-history' data-owner='detail:{{.Selected}}'>
-  <h2 data-parent='{{.SelectedParent}}'>#{{.Selected}} {{.SelectedLabel}}</h2>
+  <h2 data-parent='{{.Detail.Parent}}'>#{{.Selected}} {{.SelectedLabel}}</h2>
   <p class='detail-id'>
-    <a id='incident-check-{{.Selected}}' href='/checks?q={{.SelectedCheck}}'>Find check <code>{{.SelectedCheck}}</code></a>
-    <span>Source {{if eq .SelectedSource \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/sources?q={{.SelectedSource}}'>{{.SelectedSource}}</a>{{end}}</span>
+    <a id='incident-check-{{.Selected}}' href='/checks?q={{.Detail.CheckId}}'>Find check <code>{{.Detail.CheckId}}</code></a>
+    <span>Source {{if eq .Detail.Source \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/sources?q={{.Detail.Source}}'>{{.Detail.Source}}</a>{{end}}</span>
   </p>
-  <p>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
+  <p class='monitor-links'>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
+  {{template \"incident_evidence\" .Detail}}
+  <div>{{template \"incident_times\" .Detail}}</div>
   {{if or .Transitions .TransitionResetHref}}
   <h3>Transitions</h3>
   {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
@@ -266,11 +279,9 @@ pub struct IncidentsPage {
   pub state: string,
   pub dry_run: bool,
   pub selected: int64,
-  pub detail_first: bool,
+  pub back_href: string,
   pub selected_label: string,
-  pub selected_parent: string,
-  pub selected_check: string,
-  pub selected_source: string,
+  pub detail: IncidentSummary,
   pub latest_href: string,
   pub sections: Slice<IncidentSection>,
   pub transition_reset_href: string,
@@ -467,18 +478,13 @@ fn incident_summary(
   href: string,
   summaries: Map<int64, storage.IncidentActionSummary>,
 ) -> IncidentSummary {
-  let source = if item.source == "server" {
-    "Vigilo server"
-  } else {
-    item.source
-  }
   IncidentSummary {
     parent: incident_parent(item),
     id: item.id,
     href,
     check_name: item.check_name,
     check_id: item.check_id,
-    source,
+    source: item.source,
     status_code: item.status_code.map_or("", strconv.Itoa),
     state: state_label(item.state),
     reason: reason_label(item.reason),
@@ -546,6 +552,46 @@ fn history_nav_links(
   (reset_href, next_href)
 }
 
+fn incident_sections(
+  history: Option<History>,
+  ctx: context.Context,
+  nav: PageQueryState,
+  before: Option<int64>,
+) -> Result<Slice<IncidentSection>, ApiError> {
+  let Some(h) = history else {
+    return Ok([])
+  }
+  let mut tx = h.snapshot(ctx).map_err(storage_unavailable)?
+  defer tx.Rollback()
+  let records = Records { db: tx, checks: h.checks }
+  let filters = if nav.state == "" && nav.cursor == "" {
+    ["firing", "recovered"]
+  } else {
+    [nav.state]
+  }
+  let mut lists: Slice<(string, IncidentList)> = []
+  let mut ids: Slice<int64> = []
+  let check_name = if nav.check.is_empty() { None } else { Some(nav.check) }
+  for filter in filters {
+    let phase = if filter.is_empty() { None } else { Some(filter) }
+    let query = storage.IncidentQuery {
+      state: phase,
+      check_name,
+      before,
+      limit: storage.INCIDENTS_LIMIT,
+    }
+    let list = list_incidents(Some(records), ctx, query)?
+    if list.incidents.is_empty() { continue }
+    for item in list.incidents {
+      ids = ids.append(item.id)
+    }
+    lists = lists.append((filter, list))
+  }
+
+  let summaries = action_summaries(Some(records), ctx, ids)?
+  Ok(lists.map(|(filter, list)| incident_section(filter, nav, list, summaries)))
+}
+
 fn incidents_page(
   history: Option<History>,
   dry_run: bool,
@@ -573,108 +619,55 @@ fn incidents_page(
       _ => return Err(ApiError.Invalid("Invalid incident query")),
     }
   }
-  let notif_before = page_before(NOTIFICATIONS_CURSOR, notif_cursor)?
-  let automation_before = page_before(AUTOMATIONS_CURSOR, automation_cursor)?
   let before = page_before(INCIDENTS_CURSOR, cursor)?
   if !["", "firing", "recovered"].contains(state) || (check != "" &&
   !valid_identity(check)) {
     return Err(ApiError.Invalid("Invalid incident query"))
   }
-  let silence_list = list_silences(silences, now_ms).silences
-  let latest_href = if cursor == "" {
-    ""
-  } else {
-    build_page_href(PageQueryState { check, state, .. })
-  }
-  let page = IncidentsPage {
-    title: "Incidents",
-    check,
-    state,
-    dry_run,
-    latest_href,
-    silences: silence_list.map(silence_summary),
-    ..,
-  }
-  let nav = PageQueryState {
-    check,
-    state,
-    cursor,
-    transition_cursor,
-    notif_cursor,
-    automation_cursor,
-    ..,
-  }
-  let Some(history) = history else {
-    if selected_param != "" {
-      let id = parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
-      let _ = page_before(transition_key(id), transition_cursor)?
-      return Err(ApiError.Missing)
-    }
-    if transition_cursor != "" {
+  let list_nav = PageQueryState { check, state, cursor, .. }
+  let page = IncidentsPage { title: "Incidents", check, state, dry_run, .. }
+  if selected_param.is_empty() {
+    if transition_cursor != "" || notif_cursor != "" || automation_cursor != "" {
       return Err(ApiError.Invalid("Invalid incident query"))
     }
-    return Ok(page)
-  }
-  // pin lists, totals and histories to the same committed state. release before rendering.
-  let mut tx = history.snapshot(ctx).map_err(storage_unavailable)?
-  defer tx.Rollback()
-  let records = Records { db: tx, checks: history.checks }
-  let filters = if state == "" && cursor == "" {
-    ["firing", "recovered"]
-  } else {
-    [state]
-  }
-  let mut lists: Slice<(string, IncidentList)> = []
-  let mut selected: int64 = 0
-  if !selected_param.is_empty() {
-    selected = parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
-  }
-  let mut current = None
-  let mut ids: Slice<int64> = []
-  let check_name = if check.is_empty() { None } else { Some(check) }
-  for filter in filters {
-    let phase = if filter.is_empty() { None } else { Some(filter) }
-    let query = storage.IncidentQuery {
-      state: phase,
-      check_name,
-      before,
-      limit: storage.INCIDENTS_LIMIT,
+    let latest_href = if cursor == "" {
+      ""
+    } else {
+      build_page_href(PageQueryState { check, state, .. })
     }
-    let list = list_incidents(Some(records), ctx, query)?
-    if list.incidents.is_empty() { continue }
-    for item in list.incidents {
-      if selected == 0 { selected = item.id }
-      if selected == item.id { current = Some(item) }
-      ids = ids.append(item.id)
-    }
-    lists = lists.append((filter, list))
+    return Ok(
+      IncidentsPage {
+        sections: incident_sections(history, ctx, list_nav, before)?,
+        latest_href,
+        silences: list_silences(silences, now_ms).silences.map(silence_summary),
+        ..page,
+      },
+    )
   }
-  if selected == 0 {
-    if transition_cursor != "" {
-      return Err(ApiError.Invalid("Invalid incident query"))
-    }
-    return Ok(page)
-  }
-  let summaries = action_summaries(Some(records), ctx, ids)?
-  let sections = lists.map(|(filter, list)| incident_section(
-    filter,
-    PageQueryState { check, state, cursor, .. },
-    list,
-    summaries,
-  ))
+  let notif_before = page_before(NOTIFICATIONS_CURSOR, notif_cursor)?
+  let automation_before = page_before(AUTOMATIONS_CURSOR, automation_cursor)?
+  let selected = parse_positive_id(selected_param).map_err(|_| ApiError.Missing)?
   let request = storage.TransitionQuery {
     incident_id: selected,
     limit: storage.INCIDENTS_LIMIT,
     before: page_before(transition_key(selected), transition_cursor)?,
   }
-  let selected_item = match current {
-    Some(item) => item,
-    None => incident_info(
-      require_record(storage.incident_by_id(records.db, ctx, selected))?,
-      records.checks,
-    ),
+  let base_nav = PageQueryState {
+    incident: selected,
+    transition_cursor,
+    notif_cursor,
+    automation_cursor,
+    ..list_nav,
   }
-  let base_nav = PageQueryState { incident: selected, ..nav }
+  let h = history.ok_or(ApiError.Missing)?
+  let mut tx = h.snapshot(ctx).map_err(storage_unavailable)?
+  defer tx.Rollback()
+  let records = Records { db: tx, checks: h.checks }
+  let selected_item = incident_info(
+    require_record(storage.incident_by_id(records.db, ctx, selected))?,
+    records.checks,
+  )
+  let summaries = action_summaries(Some(records), ctx, [selected])?
   let history_page = list_incident_transitions(records, ctx, request)?
   let mut transitions = history_page.transitions.map(transition_summary)
   slices.Reverse(transitions)
@@ -723,12 +716,9 @@ fn incidents_page(
   Ok(
     IncidentsPage {
       selected,
-      detail_first: !selected_param.is_empty(),
+      back_href: build_page_href(list_nav),
       selected_label: f"{selected_item.check_name} {state_label(selected_item.state)}",
-      selected_parent: incident_parent(selected_item),
-      selected_check: selected_item.check_id,
-      selected_source: selected_item.source,
-      sections,
+      detail: incident_summary(selected_item, "", summaries),
       transition_reset_href,
       transition_next_href,
       transitions,

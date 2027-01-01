@@ -130,18 +130,30 @@ function scheduleChanged(item: Incident, current: Incident) {
   return current.state !== item.state || current.next_reminder_at_ms !== item.next_reminder_at_ms;
 }
 
-async function readDetail(load: Load, selected: number, params: URLSearchParams, visible: Map<number, Incident>) {
+async function actionTotals(load: Load, ids: number[]) {
+  const totals = await load("/api/v1/action-summaries" + query({ incidents: ids.join(",") }), isSummaries);
+  if (totals.summaries.length !== ids.length || totals.summaries.some((row, i) => row.incident_id !== ids[i])) {
+    invalidSnapshot();
+  }
+  return totals;
+}
+
+async function readDetail(load: Load, selected: number, params: URLSearchParams) {
   const path = "/api/v1/incidents/" + selected;
-  const item = visible.get(selected) ?? (await load(path, isIncident));
+  const notificationCursor = params.get("notif_cursor");
+  const automationCursor = params.get("automation_cursor");
+  const item = await load(path, isIncident);
   if (item.id !== selected) invalidSnapshot();
   const [
+    { summaries, dry_run },
     { transitions, next_cursor: nextTransitions },
     { notifications, next_cursor: nextNotifications },
     { automations, next_cursor: nextAutomations },
   ] = await Promise.all([
+    actionTotals(load, [selected]),
     load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
-    load("/api/v1/notifications" + query({ incident: selected, cursor: params.get("notif_cursor") }), isNotifications),
-    load("/api/v1/automations" + query({ incident: selected, cursor: params.get("automation_cursor") }), isAutomations),
+    load("/api/v1/notifications" + query({ incident: selected, cursor: notificationCursor }), isNotifications),
+    load("/api/v1/automations" + query({ incident: selected, cursor: automationCursor }), isAutomations),
   ]);
   if (notifications.some((n) => n.attempt_count > n.max_attempts || n.max_attempts > 20)) invalidSnapshot();
   requireUniqueIds(automations.map((row) => row.automation));
@@ -150,7 +162,39 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams,
     requireUniqueIds(rows.map((row) => row.id));
     if (rows.some((row) => row.incident_id !== selected || row.check_id !== item.check_id)) invalidSnapshot();
   }
-  return { item, transitions, notifications, automations, nextTransitions, nextNotifications, nextAutomations };
+  const counts = summaries[0]!.counts;
+  if (!countsMatchPage(counts, notifications, "", notificationCursor, nextNotifications)) return;
+  if (!countsMatchPage(counts, automations, "automation_", automationCursor, nextAutomations)) return;
+  if (item.state === "firing") {
+    if (
+      transitions.some((step) => step.to_state === "recovered") ||
+      notifications.some((n) => n.event_kind === "recover")
+    )
+      return;
+
+    // Restart or rescheduling can leave canceled actions and old reminders in history.
+    // A paged action history can hide a recovery or a new reminder.
+    const due = item.next_reminder_at_ms;
+    const dispatched = due != null && notifications.some((n) => n.event_kind === "reminder" && n.created_at_ms >= due);
+    const canceled =
+      automations.some((a) => a.status === "abandoned") ||
+      notifications.some((n) => n.suppression_reason === "superseded");
+    const partial = nextNotifications || nextAutomations || notificationCursor || automationCursor;
+    if ((partial || dispatched || canceled) && scheduleChanged(item, await load(path, isIncident))) return;
+  }
+  return {
+    dry_run,
+    detail: {
+      item,
+      counts,
+      transitions,
+      notifications,
+      automations,
+      nextTransitions,
+      nextNotifications,
+      nextAutomations,
+    },
+  };
 }
 
 async function incidentPage(load: Load, params: URLSearchParams, filter: string | null) {
@@ -209,62 +253,32 @@ function countsMatchPage(
   return true;
 }
 
-export type Detail = Awaited<ReturnType<typeof readDetail>>;
+export type Detail = NonNullable<Awaited<ReturnType<typeof readDetail>>>["detail"];
 
-async function incidentChanged(load: Load, { item, transitions, notifications, automations }: Detail) {
-  if (item.state !== "firing") return false;
-  if (
-    transitions.some((step) => step.to_state === "recovered") ||
-    notifications.some((n) => n.event_kind === "recover")
-  )
-    return true;
+export async function snapshot(load: Load, params: URLSearchParams) {
+  const raw = params.get("incident");
+  const selected = Number(raw);
+  if (raw && (!positive(selected) || String(selected) !== raw)) invalidSnapshot();
+  if (!selected && (params.get("notif_cursor") || params.get("automation_cursor") || params.get("transition_cursor")))
+    invalidSnapshot();
 
-  // restart or rescheduling can leave canceled actions and old reminders in history.
-  const due = item.next_reminder_at_ms;
-  const dispatched = due != null && notifications.some((n) => n.event_kind === "reminder" && n.created_at_ms >= due);
-  const canceled =
-    automations.some((a) => a.status === "abandoned") ||
-    notifications.some((n) => n.suppression_reason === "superseded");
-  if (!dispatched && !canceled) return false;
-  return scheduleChanged(item, await load("/api/v1/incidents/" + item.id, isIncident));
-}
-
-export async function snapshot(load: Load, params: URLSearchParams, pinned: number) {
-  const notificationCursor = params.get("notif_cursor");
-  const automationCursor = params.get("automation_cursor");
-  // recovery or action completion can commit between the list and history reads.
+  // Recovery or action completion can commit between the incident and action reads.
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (selected) {
+      const data = await readDetail(load, selected, params);
+      if (!data) continue;
+      return { data, visible: byId([data.detail.item]) };
+    }
     const [lists, { silences }] = await Promise.all([
       incidentLists(load, params),
       load("/api/v1/silences", isSilences),
     ]);
     requireUniqueIds(silences.map((row) => row.id));
     const visible = byId(lists.flatMap((page) => page.incidents));
-    const ids = [...visible.keys()];
-    const selected = Number(params.get("incident")) || pinned || ids[0];
-    const [{ summaries, dry_run }, detail] = await Promise.all([
-      load("/api/v1/action-summaries" + query({ incidents: ids.join(",") }), isSummaries),
-      selected ? readDetail(load, selected, params, visible) : undefined,
-    ]);
-    if (summaries.length !== ids.length || summaries.some((row, i) => row.incident_id !== ids[i])) {
-      invalidSnapshot();
-    }
-    if (detail && visible.has(detail.item.id)) {
-      const counts = summaries[ids.indexOf(detail.item.id)]!.counts;
-      if (!countsMatchPage(counts, detail.notifications, "", notificationCursor, detail.nextNotifications)) continue;
-      if (!countsMatchPage(counts, detail.automations, "automation_", automationCursor, detail.nextAutomations))
-        continue;
-    }
-    if (detail && (await incidentChanged(load, detail))) continue;
-    // an absent or partial action history can hide a recovery or a new reminder.
-    // bracket the totals with one more list read, regardless of the number of rows.
-    const partial =
-      detail?.nextNotifications || detail?.nextAutomations || notificationCursor !== null || automationCursor !== null;
+    const { summaries, dry_run } = await actionTotals(load, [...visible.keys()]);
+    // Bracket open incidents' action totals with one more list read, regardless of row count.
     const unchecked = summaries.filter(
-      ({ incident_id, counts }) =>
-        (incident_id !== selected || partial) &&
-        visible.get(incident_id)?.state === "firing" &&
-        Object.values(counts).some(Boolean),
+      ({ incident_id, counts }) => visible.get(incident_id)!.state === "firing" && Object.values(counts).some(Boolean),
     );
     if (unchecked.length) {
       const page = await incidentPage(load, params, lists[0]!.filter);
@@ -277,8 +291,7 @@ export async function snapshot(load: Load, params: URLSearchParams, pinned: numb
       )
         continue;
     }
-    if (detail) visible.set(detail.item.id, detail.item);
-    return { data: { lists, summaries, dry_run, detail, silences }, visible };
+    return { data: { lists, summaries, dry_run, detail: undefined, silences }, visible };
   }
   return invalidSnapshot();
 }

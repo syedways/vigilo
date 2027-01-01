@@ -123,8 +123,11 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(html.status).toBe(200);
     expect(html.body).toMatch(/>Open incidents<\/h2>.*?>Original API<\/strong> <small>api · Source runner<\/small>/s);
     expect(html.body).toContain("href='/incidents' hidden>Clear filters");
-    expect(html.body).toContain("href='/checks?q=api'>Find check");
-    expect(html.body).toContain("href='/sources?q=runner'>runner</a>");
+    expect(html.body).toContain(`href='/incidents?incident=${firstIncidentId}'>#${firstIncidentId}</a>`);
+    const detail = await request(address, `/incidents?incident=${firstIncidentId}`, adminAuth);
+    expect(detail.status).toBe(200);
+    expect(detail.body).toContain("href='/checks?q=api'>Find check");
+    expect(detail.body).toContain("href='/sources?q=runner'>runner</a>");
     const missing = await request(address, "/incidents?check=ap", adminAuth);
     expect(missing.status).toBe(200);
     expect(missing.body).toContain("value='ap'");

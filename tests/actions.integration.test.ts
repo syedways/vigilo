@@ -241,9 +241,10 @@ it("delivers opening, recovery, and failure-only automations once across restart
     );
     expect([...covered].toSorted()).toEqual(actionPaths.toSorted());
 
-    const html = await request(address, "/incidents", adminAuth);
+    const html = await request(address, "/incidents?incident=1", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("data-owner='detail:1'");
+    expect(html.body).toContain("2 sent, 1 automation ok");
     expect(html.body).toContain(">#1 Primary API Open</h2>");
     expect(html.body).toContain("Find check <code>api</code>");
     for (const section of ["notifications", "automations"]) {
