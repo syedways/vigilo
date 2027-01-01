@@ -714,6 +714,7 @@ describe("Resources", () => {
     open.focus();
     await clickAndWait(open);
     expect(ui.main.textContent).toContain("Requested view unavailable");
+    expect(get(".banner", ui.main).getAttribute("data-tone")).toBe("bad");
     expect(document.querySelector(".resource-plot")).toBeNull();
     const wrongScope = series(disk);
     expect(isResourceHistory(wrongScope, host.id, "1h")).toBe(true);

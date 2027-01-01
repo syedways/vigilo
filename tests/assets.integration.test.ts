@@ -309,12 +309,12 @@ echo 'new styles'
 
     // count every module a page loads, but only once in the binary.
     const budgets = {
-      "app.js": [100, 36],
+      "app.js": [101, 36],
       "agents.js": [66, 24],
       "sources.js": [72, 26],
       "resources.js": [80, 28],
-      "checks.js": [112, 41],
-      "incidents.js": [76, 26],
+      "checks.js": [114, 41],
+      "incidents.js": [76, 27],
     } as const;
     const styles = await measure("app.css");
     const renderer = await measure("renderer.js");
@@ -527,11 +527,11 @@ echo 'new styles'
       const readiness = await api("/readiness", isReadiness);
       expect(readiness).toMatchObject({ ready: true, storage: "writable", active_probes: 1 });
 
-      const agentsPage = await request(address, "/agents", { headers: adminHeaders });
+      const agentsPage = await request(address, "/reporting/agents", { headers: adminHeaders });
       expect(agentsPage.body).toContain("data-vigilo-page='agents'");
       expect(agentsPage.body).toContain("Never seen");
       const checksPage = await request(address, "/checks?check=downcheck", { headers: adminHeaders });
-      const sourcesPage = await request(address, "/sources", { headers: adminHeaders });
+      const sourcesPage = await request(address, "/reporting/sources", { headers: adminHeaders });
       expect(sourcesPage.body).toContain("No sources configured.");
       const resourcesPage = await request(address, "/resources", { headers: adminHeaders });
       const incidentsPage = await request(address, "/incidents", { headers: adminHeaders });

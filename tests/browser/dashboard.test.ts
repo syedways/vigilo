@@ -375,7 +375,7 @@ describe("Embedded dashboard in Chromium", () => {
     }
 
     await page.setViewportSize({ width: 375, height: 812 });
-    const agents = page.locator('.metrics a[href="/agents"]');
+    const agents = page.locator('.metrics a[href="/reporting/agents"]');
     const row = await agents.evaluate(link => {
       const label = link.firstElementChild!.getBoundingClientRect();
       const count = link.querySelector("strong")!.getBoundingClientRect();
@@ -529,7 +529,7 @@ describe("Embedded dashboard in Chromium", () => {
     await expectLine(mixed.getByRole("columnheader", { name: "Duration / Source" }), "DURATION / SOURCE");
     await expectLine(page.locator(media + ' [data-label="Source"]'), "storage");
     await page.getByRole("button", { name: "Dark theme" }).click();
-    await visit(page, "/sources");
+    await visit(page, "/reporting/sources");
     expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
     for (const width of [320, 390, 670, 735, 1078, 1440]) {
       await page.setViewportSize({ width, height: 844 });
@@ -582,7 +582,7 @@ describe("Embedded dashboard in Chromium", () => {
       expect(heartbeat.status, heartbeat.body).toBe(204);
       await withPage(browser, address, async page => {
         const machine = page.locator('[data-owner="agent:nas"]');
-        await selectBeforeLoad(page, "/agents?q=nas", "**/api/v1/agents", machine.locator("th"), "as");
+        await selectBeforeLoad(page, "/reporting/agents?q=nas", "**/api/v1/agents", machine.locator("th"), "as");
         expect(await page.title()).toBe("Agent check-ins (Vigilo)");
         await expectLine(machine.locator(".pill"), "Online");
         await machine.getByRole("button", { name: "Details for nas" }).tap();
@@ -671,7 +671,7 @@ describe("Embedded dashboard in Chromium", () => {
         // The first live snapshot replaces the server-rendered link entirely.
         const nas = page.locator('[data-source="nas"]');
         const link = nas.getByRole("link", { name: "backup" });
-        await duringRead(page, "**/api/v1/sources", () => page.goto("/sources"), async () => {
+        await duringRead(page, "**/api/v1/sources", () => page.goto("/reporting/sources"), async () => {
           await page.setViewportSize({ width: 768, height: 844 });
           const delivery = await nas.locator("summary").evaluate(el => {
             const owner = el.querySelector("span[data-owner]")!;
@@ -819,7 +819,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("retains a partial server label selection and keyboard focus through a changed report", async ({ dashboard: { page, recover } }) => {
     const row = page.locator(media);
-    await selectBeforeLoad(page, "/sources", "**/api/v1/sources", row.locator("td").first(), "avail");
+    await selectBeforeLoad(page, "/reporting/sources", "**/api/v1/sources", row.locator("td").first(), "avail");
     const toggle = row.getByRole("button", { name: "Details for media-volume" });
     await toggle.press("Space");
     await row.getByText("timeout", { exact: true }).waitFor();
@@ -980,7 +980,7 @@ describe("Embedded dashboard in Chromium", () => {
     await row.getByRole("button").tap();
     expect(await row.locator('[data-field="Last contact"]').isVisible()).toBe(true);
     await page.getByRole("link", { name: "Back to Top" }).press("Enter");
-    await page.waitForURL("**/agents#top");
+    await page.waitForURL("**/reporting/agents#top");
     await page.keyboard.press("Tab");
     expect(await page.locator("header .brand").evaluate(focused)).toBe(true);
   }, timeout);
@@ -1067,7 +1067,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   for (const destination of ["link", "main", "header"]) {
     it(`leaves focus on the ${destination} after a failed check navigation`, async ({ dashboard: { page } }) => {
-      await visit(page, "/sources");
+      await visit(page, "/reporting/sources");
       const link = page.locator(media).getByRole("link", { name: "media-volume" });
       const refresh = page.getByRole("button", { name: "Refresh", exact: true });
       await duringRead(page, "**/api/v1/checks/media-volume", () => link.press("Enter"), async () => {
@@ -1075,7 +1075,7 @@ describe("Embedded dashboard in Chromium", () => {
         if (destination === "header") await refresh.focus();
       }, 503);
       await page.locator("[data-vigilo-banner]:visible").filter({ hasText: "Couldn’t load Checks" }).waitFor();
-      expect(new URL(page.url()).pathname).toBe("/sources");
+      expect(new URL(page.url()).pathname).toBe("/reporting/sources");
       const main = page.locator('main[data-vigilo-page="sources"]');
       expect(await main.getAttribute("aria-busy")).toBeNull();
       expect(await main.getAttribute("inert")).toBeNull();
@@ -1085,6 +1085,11 @@ describe("Embedded dashboard in Chromium", () => {
         await page.keyboard.press("Enter");
         await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
         expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+        const back = page.locator(".crumb a");
+        expect(await back.textContent()).toBe("Back to source reports");
+        await back.click();
+        await page.locator('main[data-vigilo-page="sources"]').waitFor();
+        expect(new URL(page.url()).pathname).toBe("/reporting/sources");
       }
     }, timeout);
   }

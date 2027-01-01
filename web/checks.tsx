@@ -130,15 +130,18 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     select: selectCheck,
     onRender(back) {
       const { id } = state.selection;
+      const fromSources = back.get("from") === "sources";
       back.delete("check");
       back.delete("history");
+      back.delete("from");
       pageTitle(
         doc,
         "",
         id
           ? {
               title: state.checks.find((c) => c.id === id)?.name ?? "Check details",
-              back: "/checks" + (back.size ? "?" + back.toString() : ""),
+              back: fromSources ? "/reporting/sources" : "/checks" + (back.size ? "?" + back.toString() : ""),
+              backLabel: fromSources ? "Back to source reports" : undefined,
             }
           : undefined,
       );
@@ -407,6 +410,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         state.selection = refreshSelection(issued, current, detail, history, timing);
       } else if (target) {
         setFilter(doc, "check", "");
+        setFilter(doc, "from", "");
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };

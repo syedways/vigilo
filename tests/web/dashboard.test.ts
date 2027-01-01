@@ -438,7 +438,7 @@ describe("Overview", () => {
     await nextTurn();
     const search = ui.get<HTMLInputElement>("#check-search");
     expect(search.value).toBe("backup");
-    const link = ui.get<HTMLAnchorElement>('a[href="/agents"]');
+    const link = ui.get<HTMLAnchorElement>('a[href="/reporting/agents"]');
     expect(link.querySelector("strong")?.textContent).toBe("1 / 1");
     expect(link.textContent).not.toContain("All connected");
     link.focus();
@@ -942,8 +942,8 @@ describe("Overview", () => {
     expect(Array.from(groups, group => group.dataset.group)).toEqual(["attention", "pending", "up"]);
     expect(ui.main.querySelectorAll("dl")).toHaveLength(0);
     expect(ui.get(".server-meta").textContent).toContain("Server uptime");
-    expect(ui.get('a[href="/agents"] strong').textContent).toBe("1 / 2");
-    expect(ui.get('a[href="/agents"] span:last-child').textContent).toBe("1 never seen");
+    expect(ui.get('a[href="/reporting/agents"] strong').textContent).toBe("1 / 2");
+    expect(ui.get('a[href="/reporting/agents"] span:last-child').textContent).toBe("1 never seen");
     const cells = (id: string) => Array.from(ui.get(`tr[data-check-id="${id}"]`).children, cell => cell.querySelector(":scope > a")?.textContent ?? cell.textContent);
     expect(cells("db").slice(0, 5)).toEqual(["Primary DB", "Storage", "TCP", "Down", "Connection failed"]);
     expect(cells("api")).toEqual(["Public API", "HTTP", "Up", "—", "200", "12 ms"]);

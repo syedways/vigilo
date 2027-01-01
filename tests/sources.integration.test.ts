@@ -54,7 +54,14 @@ it("authorizes entire batches and exposes original evidence through sources, che
     }
     expect((await read("/server")).in_startup_grace).toBe(true);
     expect(fallback).toContain("<strong data-field='outcome' data-version=''>Pending</strong>");
-    expect((await request(address, "/sources", admin)).body).toContain("Never seen");
+    expect((await request(address, "/reporting/sources", admin)).body).toContain("Never seen");
+    const reportingRedirect = await fetch(`${address}/reporting?q=storage`, { ...admin, redirect: "manual" });
+    expect(reportingRedirect.status).toBe(303);
+    expect(reportingRedirect.headers.get("location")).toBe("/reporting/sources?q=storage");
+    expect((await request(address, "/sources", admin)).status).toBe(404);
+    expect((await request(address, "/agents", admin)).status).toBe(404);
+    const fromSources = (await request(address, "/checks?check=backup&from=sources", admin)).body;
+    expect(fromSources).toContain("<a href='/reporting/sources'>Back to source reports</a>");
     expect(await post(result)).toBe(204);
     expect(await post(result)).toBe(204);
     expect(await post({ ...result, stage: "changed" })).toBe(400);
@@ -62,7 +69,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(source.checks[0].latest).toEqual(result);
     expect(source.checks[0].processed_at_ms).toBeGreaterThanOrEqual(source.last_report_at_ms);
     expect(source.checks[0].report_due_at_ms).toBe(now + 8 * 3_600_000);
-    const page = await request(address, "/sources", admin);
+    const page = await request(address, "/reporting/sources", admin);
     expect(page.body).toContain("run-a");
     expect(page.body).toContain("copy exit 23");
     for (const ms of [source.last_report_at_ms, now, source.checks[0].report_due_at_ms]) {
@@ -138,7 +145,7 @@ it("keeps restore duration and the last verified success independent across a re
       latest: skipped, last_success_at_ms: verified.observed_at_ms,
       report_due_at_ms: now + 8 * day, success_due_at_ms: now - day, missing: false, stale: true,
     });
-    const page = (await request(address, "/sources")).body;
+    const page = (await request(address, "/reporting/sources")).body;
     expect(page).toContain("Success overdue");
     expect(page).toContain("<td data-field='Evidence'>duration 0 ms</td>");
     expect(page).toContain(new Date(verified.observed_at_ms).toISOString());
@@ -186,7 +193,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(sources[0].id).toBe("remote");
     expect(sources[1]).toEqual(await read("/sources/storage"));
     expect(sources[1].checks.map((check: { latest: unknown }) => check.latest)).toEqual([overdue, upload]);
-    const beforeFailure = await request(address, "/sources");
+    const beforeFailure = await request(address, "/reporting/sources");
     const snapshot = beforeFailure.body.match(/<tr data-check-id='snapshot'.*?<\/tr>/s)?.[0];
     expect(snapshot).toContain("Missing report");
     expect(snapshot).toContain("<td>Success</td>");
@@ -206,7 +213,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect(received.checks[0].received_at_ms).toBe(received.last_report_at_ms);
     expect(received.checks[0].latest).toBeNull();
     expect(isSources(await read("/sources"))).toBe(true);
-    const sourcesPage = await request(address, "/sources");
+    const sourcesPage = await request(address, "/reporting/sources");
     expect(sourcesPage.body).toContain("No current result");
     expect(sourcesPage.body).not.toContain("Never seen");
     for (const item of incidents) {
@@ -267,7 +274,7 @@ it("lists a registered source without checks or a storage directory", async () =
     const read = readFrom(address);
     expect(await read("/sources")).toEqual({ sources: [source] });
     expect(await read("/sources/backup")).toEqual(source);
-    const page = (await request(address, "/sources")).body;
+    const page = (await request(address, "/reporting/sources")).body;
     expect(page).toContain("<h2 data-owner='source:backup'>backup</h2>");
     expect(page).toContain("No expected checks");
     expect(page).not.toContain("Never seen");
@@ -341,7 +348,7 @@ it("links probes to current runner evidence independently of probe results and d
       { guest: { ...detail.guest, observed_at_ms: observed - 1 } }]) {
       expect(isDetail({ ...detail, ...patch })).toBe(false);
     }
-    expect((await request(address, "/sources")).body).toContain("CPU time 0 ms memory 4096 B");
+    expect((await request(address, "/reporting/sources")).body).toContain("CPU time 0 ms memory 4096 B");
     await post(observed + 1, "unhealthy", "unexpected_state", { ...active, active_state: "inactive" });
     await post(observed, "healthy", "active", active);
     await verify("stopped", observed + 1);
@@ -425,7 +432,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
     const source = await read("/sources/host");
     expect(source.checks.map((item: { latest: unknown }) => item.latest)).toEqual(batch);
     expect(source.checks.map((item: { collector: string | null }) => item.collector)).toEqual([null, "file", "systemd", "script", "mount"]);
-    const page = (await request(address, "/sources")).body;
+    const page = (await request(address, "/reporting/sources")).body;
     expect(page).toContain("exit-code");
     expect(page).toContain("uncertain");
     expect(page).toContain("<td>Unavailable</td>");

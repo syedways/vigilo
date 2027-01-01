@@ -58,6 +58,7 @@ export function inventory(
       search = new URLSearchParams([...search].filter(([key]) => ["q", "status", "group", "by", "sort"].includes(key)));
     } else {
       actions.onRender?.(new URLSearchParams(search));
+      search.delete("from");
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
       if (state.selection?.id) return;

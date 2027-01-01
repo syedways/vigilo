@@ -129,6 +129,12 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
 
         const resolveMode = () => readPref() ?? (media.matches ? "dark" : "light");
 
+        const setMode = (root, mode) => {
+          if (mode === "dark") root.setAttribute("data-mode", "dark");
+          else root.removeAttribute("data-mode");
+          root.style.colorScheme = mode;
+        };
+
         const applyTheme = () => {
           const root = document.documentElement;
           const mode = resolveMode();
@@ -138,9 +144,7 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
             still.textContent = "*,*::before,*::after{transition:none!important}";
             document.head.appendChild(still);
           }
-          if (mode === "dark") root.setAttribute("data-mode", "dark");
-          else root.removeAttribute("data-mode");
-          root.style.colorScheme = mode;
+          setMode(root, mode);
           document.querySelectorAll("[data-nb-theme-toggle]").forEach((b) => {
             b.setAttribute("data-nb-state", mode);
             b.setAttribute("aria-pressed", String(mode === "dark"));
@@ -175,6 +179,11 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
           link.href = src;
           document.head.append(link);
         }
+        // Apply theme to the incoming document before ClientRouter swaps the DOM
+        // so dark-mode navigations never flash light styles or trigger color transitions.
+        document.addEventListener("astro:before-swap", (event) => {
+          setMode(event.newDocument.documentElement, resolveMode());
+        });
         document.addEventListener("astro:after-swap", applyTheme);
         media.addEventListener("change", () => {
           if (!readPref()) applyTheme();

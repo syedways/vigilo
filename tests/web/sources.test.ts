@@ -103,6 +103,7 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(ui.live.dataset.state).toBe("live");
     expect(host.textContent).toContain("copy exit 23");
+    expect(ui.get('a[data-focus="report:backup"]').getAttribute("href")).toBe("/checks?check=backup&from=sources");
   });
 
   it("retains check ownership across removals and rejects a whole conflicting refresh", async () => {
@@ -170,13 +171,13 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(ui.get("summary h2").textContent).toBe("nas-10");
     for (const query of ["NAS", "backup"]) {
-      ui.triggerPopState("/sources?q=" + query);
+      ui.triggerPopState("/reporting/sources?q=" + query);
       expect(ui.get("summary h2").textContent).toBe("nas");
       expect(ui.main.querySelectorAll("details[open]")).toHaveLength(1);
       expect(ui.get("details[open] a").textContent).toBe("backup");
       expect(ui.get(".toolbar > button").hidden).toBe(false);
     }
-    ui.triggerPopState("/sources?q=nas&status=missing");
+    ui.triggerPopState("/reporting/sources?q=nas&status=missing");
     expect(ui.main.querySelector('[data-source="nas"]')).toBeNull();
   });
 
@@ -249,11 +250,11 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(document.activeElement).toBe(row().querySelector(".row-toggle"));
     ui.get("a", row()).focus();
-    ui.triggerPopState("/sources?q=absent#main-content");
+    ui.triggerPopState("/reporting/sources?q=absent#main-content");
     expect(document.activeElement?.id).toBe("source-search");
     expect(ui.get<HTMLInputElement>("#source-search").value).toBe("absent");
     expect(ui.main.querySelector('[data-check-id="backup"]')).toBeNull();
-    ui.triggerPopState("/sources");
+    ui.triggerPopState("/reporting/sources");
     expect(row().hidden).toBe(false);
   });
 
@@ -317,13 +318,13 @@ describe("Live Sources", () => {
     ui.get("summary", group).focus();
     await live.refresh();
     expect(group.open).toBe(false);
-    ui.triggerPopState("/sources?status=missing");
+    ui.triggerPopState("/reporting/sources?status=missing");
     expect(names()).toEqual(["nas", "archive"]);
     expect(ui.main.querySelectorAll("details[open]")).toHaveLength(2);
-    ui.triggerPopState("/sources?q=job-31");
+    ui.triggerPopState("/reporting/sources?q=job-31");
     expect(names()).toEqual(["app-41"]);
     expect(ui.get("details").hasAttribute("open")).toBe(true);
-    ui.triggerPopState("/sources");
+    ui.triggerPopState("/reporting/sources");
     expect(ui.main.querySelectorAll("details[open]")).toHaveLength(0);
   });
 
@@ -357,9 +358,9 @@ describe("Live Sources", () => {
     await live.refresh();
     const names = () => [...ui.main.querySelectorAll("a")].map(link => link.textContent);
     expect(names()).toEqual(["copy", "verify", "backup"]);
-    ui.triggerPopState("/sources?status=failures");
+    ui.triggerPopState("/reporting/sources?status=failures");
     expect(names()).toEqual(["copy", "verify"]);
-    ui.triggerPopState("/sources?status=failures&q=ver");
+    ui.triggerPopState("/reporting/sources?status=failures&q=ver");
     expect(names()).toEqual(["verify"]);
   });
 

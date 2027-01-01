@@ -130,7 +130,7 @@ it("projects effective alert settings without altering reported observations", a
       if (id === "backup") {
         expect(check.job_timing.last_success_at_ms).toBeNull();
         expect(check.job_timing.success_due_at_ms - check.job_timing.report_due_at_ms).toBe(93_600_000 - 180_000);
-        expect(html).toContain("/sources?q=backup");
+        expect(html).toContain("/reporting/sources?q=backup");
         expect(html).toContain(new Date(check.job_timing.success_due_at_ms).toISOString());
       } else {
         expect(check).not.toHaveProperty("job_timing");
@@ -139,7 +139,7 @@ it("projects effective alert settings without altering reported observations", a
           expect(html).toContain("<dd>101 B</dd>");
           expect(html).toContain("<dd>0 B</dd>");
         } else {
-          expect(html).toContain("/agents?q=machine");
+          expect(html).toContain("/reporting/agents?q=machine");
           expect(html).toContain("Never seen");
         }
       }
@@ -405,7 +405,7 @@ it("reads monitoring data through the published contract across inserts and rest
     const unseen = { name: "web", offline_after_ms: 90_000, last_contact_ms: null, online: false };
     expect(await read("/agents/web")).toEqual(unseen);
     expect((await read("/agents")).agents).toEqual([unseen]);
-    expect((await request(address, "/agents", admin)).body).toContain("Never seen");
+    expect((await request(address, "/reporting/agents", admin)).body).toContain("Never seen");
 
     using db = openServerDatabase(dbPath);
     const results = db.query("SELECT id FROM check_results");
@@ -477,10 +477,10 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(post.status).toBe(204);
     expect(post.body).toBe("");
     expect((await read("/agents/web")).online).toBe(true);
-    expect((await request(address, "/agents", admin)).body).toContain("Online");
+    expect((await request(address, "/reporting/agents", admin)).body).toContain("Online");
     db.run("UPDATE agent_contacts SET contacted_at_ns = ? * 1000000", [now - 91000]);
     expect((await read("/agents/web")).online).toBe(false);
-    expect((await request(address, "/agents", admin)).body).toContain("Offline");
+    expect((await request(address, "/reporting/agents", admin)).body).toContain("Offline");
     const liveSnapshot = await read("/status");
     expect(liveSnapshot.captured_at_ms).toBeGreaterThanOrEqual(pendingSnapshot.captured_at_ms);
     expect(liveSnapshot.server.uptime_ms).toBeGreaterThanOrEqual(0);
@@ -514,7 +514,7 @@ it("reads monitoring data through the published contract across inserts and rest
     expect(samples).toContainEqual(expect.objectContaining({ duration_ms: 52, outcome: "up" }));
     using db = openServerDatabase(dbPath);
     db.run("DROP TABLE agent_contacts");
-    const page = await request(address, "/agents", admin);
+    const page = await request(address, "/reporting/agents", admin);
     expect(page.status).toBe(503);
     expect(page.body.trim()).toBe("agent contacts unavailable");
     const failure = await request(address, "/api/v1/agents", { headers });
