@@ -226,6 +226,7 @@ function rememberPage(win: Window, main: HTMLElement, origin: Element | null) {
     (el) => el.dataset.focus!,
   );
   const href = origin && main.contains(origin) && origin.getAttribute("href");
+  const key = origin?.getAttribute("data-focus");
   const top = href ? origin.getBoundingClientRect().top : 0;
   const y = win.scrollY;
   return (next: HTMLElement) => {
@@ -237,7 +238,8 @@ function rememberPage(win: Window, main: HTMLElement, origin: Element | null) {
         toggle.parentElement.dispatchEvent(new Event("toggle"));
       } else if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
     }
-    const link = href && next.querySelector<HTMLAnchorElement>(`a[href="${CSS.escape(href)}"]`);
+    const links = href && Array.from(next.querySelectorAll<HTMLAnchorElement>(`a[href="${CSS.escape(href)}"]`));
+    const link = links && (links.find((a) => a.dataset.focus === key) ?? links[0]);
     if (!link) return win.scrollTo(0, y);
     const group = link.closest("details");
     if (group) group.open = true;
@@ -302,6 +304,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   const { location, history } = win;
   const index = () => Number(history.state) || 0;
   let current = index();
+  let rollback = false;
   const pages = new Map<number, ReturnType<typeof rememberPage>>();
   const push = (url: URL | string) => {
     current = index() + 1;
@@ -357,7 +360,10 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           return;
         }
         const delta = current - index();
-        if (mode === "pop" && delta) history.go(delta);
+        if (mode === "pop" && delta) {
+          rollback = true;
+          history.go(delta);
+        }
         // Inert drops keyboard focus. Try the link first, then the retained main if it can no longer take focus.
         if (origin instanceof HTMLElement && oldMain.contains(origin)) focusIfLost(origin);
         focusIfLost(oldMain);
@@ -506,6 +512,12 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     "popstate",
     () => {
       const url = new URL(location.href);
+      // A failed traversal returns to the view that is already mounted.
+      // Refreshing it would clear the retry for the failed destination.
+      if (rollback) {
+        rollback = false;
+        if (!state.pending && index() === current && url.pathname === state.pathname) return;
+      }
       if (url.pathname === state.pathname) {
         // Native fragment entries have no application history state.
         if (url.hash && history.state == null) history.replaceState(current + 1, "");

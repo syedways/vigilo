@@ -1162,6 +1162,35 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await link.evaluate(focused)).toBe(true);
   }, timeout);
 
+  it("retains Retry navigation after a failed Back rolls back to Resources", async ({ dashboard: { page } }) => {
+    await visit(page, "/");
+    await page.getByRole("navigation").getByRole("link", { name: "Resources" }).click();
+    await page.locator('main[data-vigilo-page="resources"]').waitFor();
+    const current = page.url();
+    await page.route("**/api/v1/incidents?state=firing&limit=3", route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goBack();
+    await page.waitForURL(current);
+    await afterPaint(page);
+    await page.getByRole("button", { name: "Retry navigation" }).press("Enter");
+    await page.locator("main [data-vigilo-overview]").waitFor();
+  }, timeout);
+
+  it("restores the policy link when two links lead to the same incidents", async ({ dashboard: { page } }) => {
+    await page.route("**/api/v1/checks/api", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.alert_policy = { name: "expiry", certificate_within_ms: 86400000 };
+      await route.fulfill({ response, json });
+    });
+    await visit(page, "/checks?check=api");
+    const policy = page.locator('[data-focus="policy-link"]');
+    await policy.press("Enter");
+    await page.locator("#incident-list").waitFor();
+    await page.goBack();
+    await policy.waitFor();
+    expect(await policy.evaluate(focused)).toBe(true);
+  }, timeout);
+
   it("keeps the history destination when a different tab fails during Back", async ({ dashboard: { page } }) => {
     await visit(page, "/?q=Edge");
     const start = page.url();

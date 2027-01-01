@@ -662,6 +662,30 @@ describe("Incidents dashboard", () => {
     expect(ui.main.textContent).toContain("No incidents match the active filters.");
   });
 
+  it("preserves a newer draft when polling resumes after a failed Apply", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents");
+    const check = ui.get<HTMLInputElement>("[name=check]");
+    let offline = false;
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": () => offline ? unavailable() : page({ incidents: [] }),
+      "/api/v1/action-summaries": () => summaries([]),
+    }));
+    await nextTurn();
+    offline = true;
+    check.value = "first";
+    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    check.focus();
+    check.value = "second";
+    check.dispatchEvent(new Event("input", { bubbles: true }));
+    offline = false;
+    await live.refresh();
+    expect(window.location.search).toBe("");
+    expect(check.value).toBe("second");
+    expect(document.activeElement).toBe(check);
+  });
+
   it("keeps the filtered list and its URL through a failed detail read and commits them on retry", async () => {
     const list = "/incidents?state=firing&check=backup&cursor=old%2B";
     using ui = createDomHarness("incidents", "http://localhost" + list);

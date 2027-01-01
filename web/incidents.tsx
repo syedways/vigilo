@@ -821,6 +821,11 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     e.preventDefault();
     navigate("/incidents" + query({ state: stateInput.value, check: checkInput.value }));
   };
+  // A draft entered after a failed push supersedes the automatic retry.
+  const edit = () => {
+    if (navigation?.target) navigation = undefined;
+  };
+  form.addEventListener("input", edit);
   form.addEventListener("submit", submit);
   return {
     refresh: live.refresh,
@@ -828,6 +833,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       navigation = undefined;
       closeAttempts();
       live.destroy();
+      form.removeEventListener("input", edit);
       form.removeEventListener("submit", submit);
     },
   };
