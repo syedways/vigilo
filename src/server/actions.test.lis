@@ -168,8 +168,9 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
           w.WriteHeader(http.StatusOK)
           return
         }
-        if u.Path == "/redirect" {
-          w.Header().Set("Location", "/other")
+        if u.Path == "/redirect" || u.Path == "/malformed" {
+          let location = if u.Path == "/redirect" { "/other" } else { "/%" }
+          w.Header().Set("Location", location)
           w.WriteHeader(http.StatusFound)
           return
         }
@@ -254,7 +255,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
     detail: Some("unexpected HTTP status 503"),
     ..,
   }
-  let mut ntfy_req = build_ntfy_request(ctx, ntfy, notif, "Public API")?
+  let ntfy_req = build_ntfy_request(ctx, ntfy, notif, "Public API")?
   let ntfy_res = classify_notification_result(send_http_request(
     timeout,
     ntfy_req,
@@ -291,25 +292,29 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
 
   let assert Some(automation) = runtime.automations.get("wake")
   let exec = storage.AutomationRecord { event_id: "automation:3:wake", .. }
-  let mut act_req = build_automation_request(ctx, automation, exec)?
+  let act_req = build_automation_request(ctx, automation, exec)?
   let assert storage.AutomationResult.Failed(storage.RequestFailure.Http(403)) = classify_automation_result(
     send_http_request(timeout, act_req),
   )
   assert saw_automation_query == secret_qtok
   assert saw_automation_auth == f"Bearer {secret_htok}"
 
-  // redirects are rejected without following them.
-  let mut redir_req = http.NewRequestWithContext(
-    ctx,
-    "GET",
-    f"{receiver.URL}/redirect",
-    None,
-  )?
-  let redir_res = classify_notification_result(send_http_request(
-    timeout,
-    redir_req,
-  ))
-  let assert NotificationResult.Permanent(storage.RequestFailure.Http(302)) = redir_res
+  // the original status is final even when Location cannot be parsed.
+  for path in ["/redirect", "/malformed"] {
+    let request = http.NewRequestWithContext(
+      ctx,
+      "GET",
+      f"{receiver.URL}{path}",
+      None,
+    )?
+    let response = send_http_request(timeout, request)
+    let assert NotificationResult.Permanent(storage.RequestFailure.Http(302)) = classify_notification_result(
+      response,
+    )
+    let assert storage.AutomationResult.Failed(storage.RequestFailure.Http(302)) = classify_automation_result(
+      response,
+    )
+  }
 
   os.WriteFile(header_token_path, "private\x1bvalue".bytes(), 0o600)?
   let assert Err(header_err) = load_action_runtime(settings, "")
@@ -354,6 +359,7 @@ fn transport_failures_preserve_automation_uncertainty_through_wrapping() {
       "TLS certificate authority unknown",
       None,
     ),
+    (http.ErrSchemeMismatch, "tls", "invalid TLS record", None),
     (syscall.ECONNREFUSED, "connect", "connection refused", None),
     (syscall.ENETUNREACH, "connect", "network unreachable", None),
     (syscall.EHOSTUNREACH, "connect", "host unreachable", None),
