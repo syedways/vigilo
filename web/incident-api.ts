@@ -134,6 +134,10 @@ function requireUniqueIds(ids: string[]) {
   if (new Set(ids).size !== ids.length) invalidSnapshot();
 }
 
+function requireProgress(current: string | null, next: string | null) {
+  if (next && next === current) invalidSnapshot();
+}
+
 function requireSameIncident(original: Incident, item: Incident) {
   if (parentKey(original) !== parentKey(item)) invalidSnapshot();
 }
@@ -159,6 +163,7 @@ async function readSilences(load: Load) {
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams) {
   const path = "/api/v1/incidents/" + selected;
+  const transitionCursor = params.get("transition_cursor");
   const notificationCursor = params.get("notif_cursor");
   const automationCursor = params.get("automation_cursor");
   const item = await load(path, isIncident);
@@ -174,10 +179,13 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
     load("/api/v1/checks/" + item.check_id, shape({ id: identity, group: maybeText }), 404),
     readSilences(load),
     actionTotals(load, [selected]),
-    load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
+    load(path + "/transitions" + query({ cursor: transitionCursor }), isTransitions),
     load("/api/v1/notifications" + query({ incident: selected, cursor: notificationCursor }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: automationCursor }), isAutomations),
   ]);
+  requireProgress(transitionCursor, nextTransitions);
+  requireProgress(notificationCursor, nextNotifications);
+  requireProgress(automationCursor, nextAutomations);
   if (check && check.id !== item.check_id) invalidSnapshot();
   const maintenance =
     check &&
@@ -236,7 +244,7 @@ async function incidentPage(load: Load, params: URLSearchParams, filter: string 
   const cursor = params.get("cursor");
   const path = "/api/v1/incidents" + query({ state: filter, check, cursor });
   const data = await load(path, isIncidents);
-  if (cursor && data.next_cursor === cursor) invalidSnapshot();
+  requireProgress(cursor, data.next_cursor);
   if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
     invalidSnapshot();
   return { ...data, filter };

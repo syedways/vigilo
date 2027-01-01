@@ -347,7 +347,7 @@ describe("Incidents dashboard", () => {
         : page({ notifications: [{ ...alert, incident_id: Number(query.get("incident")) }] }, "n/1"),
       "/api/v1/automations": query => page({ automations: actions.map(row => ({
         ...row, incident_id: Number(query.get("incident")),
-      })) }, "a+1"),
+      })) }, query.has("cursor") ? null : "a+1"),
       ...routes,
     });
     const live = ui.start((path, options) => {
@@ -829,6 +829,28 @@ describe("Incidents dashboard", () => {
     await clickAndWait(link);
     expect(ui.live.dataset.state).toBe("unauthorized");
     expect(ui.main.childNodes).toHaveLength(0);
+  });
+
+  it("keeps focus when an incident history repeats its own cursor", async () => {
+    const path = "/incidents/2?transition_cursor=t&notif_cursor=n&automation_cursor=a";
+    using ui = createDomHarness("incidents", "http://localhost" + path);
+    let repeated = "";
+    const next = (cursor: string) => repeated === cursor ? cursor : null;
+    const { live } = startHistory(ui, {
+      "/api/v1/incidents/2/transitions": () => page({ transitions: [] }, next("t")),
+      "/api/v1/notifications": () => page({ notifications: [] }, next("n")),
+      "/api/v1/automations": () => page({ automations: [] }, next("a")),
+    });
+    await nextTurn();
+    const link = ui.get("#latest-automations");
+    link.focus();
+    for (const cursor of ["t", "n", "a"]) {
+      repeated = cursor;
+      await refreshAndExpect(live, "Disconnected");
+      expect(document.activeElement).toBe(link);
+      repeated = "";
+      await refreshAndExpect(live, "Live");
+    }
   });
 
   it("keeps the focused incident when a page repeats its cursor or exceeds the limit", async () => {
