@@ -212,6 +212,7 @@ body:not(:has(.skeleton)) .landscape {
   @apply low:hidden;
 }
 .footbar a {
+  min-width: 1.5rem;
   color: var(--color-ink);
   line-height: 2.5rem;
   font-weight: 500;
@@ -355,7 +356,7 @@ main.wrap {
   border-top: var(--border);
 }
 .footbar .flow {
-  @apply justify-center gap-(--links) [--links:clamp(.65rem,8vw_-_1rem,2.375rem)];
+  @apply justify-center gap-(--links) [--links:clamp(.4rem,12vw_-_2rem,2.375rem)];
 }
 .footbar a[href="#top"] {
   padding-left: var(--links);

@@ -229,6 +229,21 @@ describe("Embedded dashboard in Chromium", () => {
     expect((await footer.boundingBox())!.y).toBeLessThan(900);
   }, timeout);
 
+  it("keeps the dashboard footer links on one line on phones", async ({ dashboard: { page } }) => {
+    await visit(page, "/incidents");
+    const links = page.locator(".footbar > .flow a");
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      const boxes = await links.evaluateAll(items => items.map(link => {
+        const { top, width, height } = link.getBoundingClientRect();
+        return { top, width, height };
+      }));
+      expect(new Set(boxes.map(box => box.top)).size, String(width)).toBe(1);
+      expect(boxes.every(box => box.width >= 24 && box.height >= 40)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }, timeout);
+
   it("keeps agent and resource links side by side on a phone with missing readings", async ({ resources: { page } }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await visit(page, "/");
