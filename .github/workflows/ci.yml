@@ -137,7 +137,8 @@ jobs:
   nixos:
     permissions:
       contents: read
-      actions: read # Detect evicted cache entries before substitution.
+      actions: read # Read previous KVM results and detect evicted cache entries.
+      pull-requests: read # Identify the merged PR for the base commit.
     name: ${{ matrix.check }}
     strategy:
       fail-fast: false
@@ -150,6 +151,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ startsWith(matrix.check, 'NixOS') && 2 || 1 }}
 
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
@@ -172,12 +174,32 @@ jobs:
         if: ${{ matrix.check == 'Nix package tests' }}
         run: nix flake check --no-build
 
+      - name: Test VM result selection
+        if: ${{ matrix.check == 'Nix package tests' }}
+        run: python3 -B nix/test_vm_reuse.py
+
+      - name: Check for an identical KVM build
+        id: previous
+        if: ${{ startsWith(matrix.check, 'NixOS') && github.run_attempt == '1' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHECK: ${{ matrix.check }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+          # Never invoke a changed decision helper with the workflow token.
+          if git diff --quiet "$BASE_SHA" HEAD -- .github/workflows/ci.yml nix; then
+            python3 -I -B nix/vm_reuse.py
+          fi
+
       - name: Build flake checks
+        if: ${{ steps.previous.outputs.reuse != 'true' }}
         env:
           CHECK: ${{ matrix.check }}
         run: |
           if [[ $CHECK == NixOS* ]]; then
             [[ -r /dev/kvm && -w /dev/kvm ]]
+            echo "KVM build $(git rev-parse 'HEAD^{tree}') ${ImageVersion:-unknown}"
           fi
           # select before traversal so each runner only evaluates its own builds.
           nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
