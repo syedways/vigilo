@@ -59,7 +59,7 @@ async function buildEntry(entry: string, plugin?: Bun.BunPlugin): Promise<string
 }
 
 const scripts: [entry: string, name: string, plugin?: Bun.BunPlugin][] = [
-  ["web/renderer.ts", "renderer.js"],
+  ["web/renderer.ts", "renderer.js", runtime],
   ["web/runtime.ts", "runtime.js"],
   ["web/dashboard.tsx", "app.js", runtime],
   ["web/resources.tsx", "resources.js", runtime],

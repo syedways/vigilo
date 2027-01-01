@@ -750,7 +750,7 @@ fn serve_incidents(
     raw_query,
     now,
   ) {
-    Ok(page) => render_page(handler.incidents_page, response, page),
+    Ok(page) => render_page(handler.incidents_page, response, request, page),
     Err(ApiError.Invalid(_)) => http.Error(
       response,
       "invalid incident query",

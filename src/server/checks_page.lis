@@ -320,7 +320,7 @@ fn serve_checks(
     return
   }
   let Some(history) = history.filter(|h| !h.checks.is_empty()) else {
-    render_page(page, response, ChecksPage { title: "Checks", .. })
+    render_page(page, response, request, ChecksPage { title: "Checks", .. })
     return
   }
   let Ok(data) = check_snapshot(history, request.Context(), name, time.Now) else {
@@ -331,7 +331,7 @@ fn serve_checks(
     )
     return
   }
-  render_page(page, response, checks_page(data, params))
+  render_page(page, response, request, checks_page(data, params))
 }
 
 fn probe_duration(kind: string, sample: storage.Sample) -> string {

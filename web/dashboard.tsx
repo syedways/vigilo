@@ -401,7 +401,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       };
       // Validate staged cross-endpoint snapshots before committing the new main element.
       const staged = !overview.isConnected ? validate() : undefined;
-      await beforeCommit(signal);
+      await beforeCommit(signal, "inventory");
       signal.throwIfAborted();
       if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
       const next = staged ?? validate();

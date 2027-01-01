@@ -462,6 +462,7 @@ fn serve_sources(
   render_page(
     handler.sources_page,
     response,
+    request,
     SourcesPage {
       title: "Source reports",
       sources,

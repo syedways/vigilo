@@ -66,6 +66,7 @@ fn serve_agents(
   render_page(
     page,
     response,
+    request,
     AgentsPage { title: "Agent check-ins", agents: rows },
   )
 }

@@ -44,6 +44,7 @@ export interface LiveControls {
 
 export interface LiveStage {
   readonly main: HTMLElement;
+  styles?: string[];
   readonly url: URL;
   commit(activate: () => void): void;
   fail(): void;
@@ -79,8 +80,9 @@ function getRouter(doc: Document): RouterState | undefined {
   return (doc.defaultView as WindowWithRouter | null)?.[ROUTER_KEY];
 }
 
-export function routeFor(pathname: string): Route | undefined {
-  return ROUTES.find((route) => route.path === pathname);
+export function routeFor(pathname: string, params?: URLSearchParams): Route | undefined {
+  const route = ROUTES.find((route) => route.path === pathname);
+  return route?.page === "checks" ? { ...route, styles: [params?.get("check") ? "charts" : "inventory"] } : route;
 }
 
 export function currentSearch(doc: Document): string {
@@ -174,6 +176,25 @@ function loadStyle(doc: Document, state: RouterState, name: string): Promise<HTM
   state.styles.set(name, promise);
   doc.head.append(link);
   return promise;
+}
+
+function activateStyles(doc: Document, styles: readonly string[]) {
+  for (const [name, link] of styleLinks(doc)) link.media = styles.includes(name) ? "" : "not all";
+}
+
+// The URL predicts a Checks layout, but a confirmed removal resolves to the list.
+// Delay switching sheets until the same commit that replaces the outgoing view.
+export function prepareStyle(doc: Document, name: string) {
+  const router = getRouter(doc);
+  if (router?.version)
+    return loadStyle(doc, router, name).then((link) => () => {
+      if (router.staging) {
+        if (router.staging.main.dataset.vigiloPage === "checks") router.staging.styles = [name];
+      } else if (link.media) {
+        if (router.pathname === "/checks") activateStyles(doc, [name]);
+        else link.media = "";
+      }
+    });
 }
 
 function importRoute(
@@ -281,7 +302,7 @@ function navTarget(
     return;
   }
   if (url.origin !== win.location.origin) return;
-  const route = routeFor(url.pathname);
+  const route = routeFor(url.pathname, url.searchParams);
   return route ? { link, url, route } : undefined;
 }
 
@@ -313,7 +334,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     styles: new Map(),
     async go(url, mode, trigger) {
       if (signal.aborted) return;
-      const route = routeFor(url.pathname);
+      const route = routeFor(url.pathname, url.searchParams);
       if (!route) return location.assign(url.href);
       state.pending?.cancel();
       const navId = ++state.seq;
@@ -393,10 +414,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           prev?.destroy();
           if (mode === "push") push(url);
           state.pathname = url.pathname;
-          if (!options.skipStyles) {
-            const wanted = new Set(route.styles);
-            for (const [name, link] of styleLinks(doc)) link.media = wanted.has(name) ? "" : "not all";
-          }
+          if (!options.skipStyles) activateStyles(doc, currentStage.styles ?? route.styles);
           oldMain.replaceWith(newMain);
           updateChrome(doc, route);
           state.active = nextHandle;
