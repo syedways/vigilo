@@ -75,14 +75,6 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
   "--lookout-night": `url(${nightBanner.src})`,
   "--lookout-day-hi": imgSet(dayBanner, dayBanner2x),
   "--lookout-night-hi": imgSet(nightBanner, nightBanner2x),
-  "--hero-day": imgSet(dayHero, dayHeroWide),
-  "--hero-night": imgSet(nightHero, nightHeroWide),
-  "--hero-day-wide": dayHeroWide && `url(${dayHeroWide.src})`,
-  "--hero-night-wide": nightHeroWide && `url(${nightHeroWide.src})`,
-  "--overview-light": imgSet(overviewLight, overviewLight2x),
-  "--overview-dark": imgSet(overviewDark, overviewDark2x),
-  "--phone-light": imgSet(phoneLight, phoneLight2x),
-  "--phone-dark": imgSet(phoneDark, phoneDark2x),
 }}>
   <head>
     <meta charset="utf-8" />
@@ -214,6 +206,24 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
       import "@/components/ui/search/search.client";
       import { codeCopy, headingAnchors, initDocumentationWebMcp, mount } from "@cloudflare/nimbus-docs/client";
 
+      // On a direct visit to the homepage, let the browser lay out the
+      // document before Astro reads the initial scroll position. Links keep
+      // their native behavior until the preloaded router takes over.
+      const router = document.querySelector<HTMLLinkElement>("link[data-home-router]");
+      if (router) {
+        const layout = new ResizeObserver(async () => {
+          layout.disconnect();
+          // Reading fonts.ready before layout can itself trigger layout.
+          await document.fonts.ready;
+          let loaded = false;
+          document.addEventListener("astro:page-load", () => { loaded = true; }, { once: true });
+          await import(/* @vite-ignore */ router.href);
+          // Astro normally emits this event from its window.load listener.
+          if (!loaded && document.readyState === "complete") document.dispatchEvent(new Event("astro:page-load"));
+        });
+        layout.observe(document.body);
+      }
+
       mount('meta[name="nimbus-webmcp"]', (element) => {
         const options = JSON.parse(element.getAttribute("content")!);
         return initDocumentationWebMcp(options);
@@ -240,7 +250,16 @@ const imgSet = (x1?: { src: string }, x2?: { src: string }) =>
       headingAnchors();
     </script>
   </head>
-  <body class="min-h-screen bg-background text-foreground">
+  <body class="min-h-screen bg-background text-foreground" style={isHome ? {
+    "--hero-day": imgSet(dayHero, dayHeroWide),
+    "--hero-night": imgSet(nightHero, nightHeroWide),
+    "--hero-day-wide": dayHeroWide && `url(${dayHeroWide.src})`,
+    "--hero-night-wide": nightHeroWide && `url(${nightHeroWide.src})`,
+    "--overview-light": imgSet(overviewLight, overviewLight2x),
+    "--overview-dark": imgSet(overviewDark, overviewDark2x),
+    "--phone-light": imgSet(phoneLight, phoneLight2x),
+    "--phone-dark": imgSet(phoneDark, phoneDark2x),
+  } : undefined}>
     <a
       href="#main-content"
       class="sr-only focus:not-sr-only focus:absolute focus:start-2 focus:top-2 focus:z-100 focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:no-underline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"

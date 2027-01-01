@@ -157,45 +157,17 @@ function initPersistence(root: HTMLElement): (() => void) | null {
     }
   }
 
-  // A hidden tree (the rail on a phone) reads scrollTop 0: keep the last
-  // scroll it had while visible.
-  function readState(): SidebarState {
-    return {
-      hash,
-      open: groupsOf(root).map((group) => group.open),
-      scroll: scrollHost.clientHeight > 0 ? scrollHost.scrollTop : (savedScroll() ?? 0),
-    };
-  }
-
-  // Shown after being hidden (the mobile drawer opening): apply the saved
-  // scroll, then bring the current page into view if it is outside it.
-  function restoreScroll() {
-    const scroll = savedScroll();
-    if (scroll !== null) scrollHost.scrollTop = scroll;
-    const active = root.querySelector("[aria-current='page']");
-    if (!active) return;
-    const box = scrollHost.getBoundingClientRect();
-    const item = active.getBoundingClientRect();
-    if (item.top < box.top + 16 || item.bottom > box.bottom - 16) {
-      scrollHost.scrollTop += item.top - box.top - box.height / 2 + item.height / 2;
-    }
-  }
-
-  let visible = scrollHost.clientHeight > 0;
-  const resize =
-    typeof ResizeObserver === "undefined"
-      ? undefined
-      : new ResizeObserver(() => {
-          const nowVisible = scrollHost.clientHeight > 0;
-          if (nowVisible && !visible) restoreScroll();
-          visible = nowVisible;
-        });
-  resize?.observe(scrollHost);
-
-  function save() {
+  // Opening groups changes the layout. Only measure the scroll position
+  // when the user has scrolled or leaves the page with the sidebar visible.
+  function save(scroll = savedScroll() ?? 0) {
+    const state: SidebarState = { hash, open: groupsOf(root).map((group) => group.open), scroll };
     try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(readState()));
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {}
+  }
+
+  function savePosition() {
+    if (scrollHost.clientHeight > 0) save(scrollHost.scrollTop);
   }
 
   // `toggle` doesn't bubble; capture on the root observes every group. A
@@ -209,23 +181,22 @@ function initPersistence(root: HTMLElement): (() => void) | null {
   root.addEventListener("toggle", handleToggle, true);
 
   function handleVisibility() {
-    if (document.visibilityState === "hidden") save();
+    if (document.visibilityState === "hidden") savePosition();
   }
   document.addEventListener("visibilitychange", handleVisibility);
-  window.addEventListener("pagehide", save);
+  window.addEventListener("pagehide", savePosition);
 
   let raf = 0;
   function handleScroll() {
     cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(save);
+    raf = requestAnimationFrame(savePosition);
   }
   scrollHost.addEventListener("scroll", handleScroll);
 
   return () => {
-    resize?.disconnect();
     root.removeEventListener("toggle", handleToggle, true);
     document.removeEventListener("visibilitychange", handleVisibility);
-    window.removeEventListener("pagehide", save);
+    window.removeEventListener("pagehide", savePosition);
     scrollHost.removeEventListener("scroll", handleScroll);
     cancelAnimationFrame(raf);
   };
