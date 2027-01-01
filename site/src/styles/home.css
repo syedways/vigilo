@@ -16,6 +16,7 @@
   position: absolute;
   inset: 0 0 auto;
   height: calc(41.3rem + 2.6vw);
+  mask-image: linear-gradient(black calc(100% - 4rem), transparent);
   background: linear-gradient(var(--sky), transparent 28%), var(--land) center bottom / 100% auto no-repeat, var(--sky);
   z-index: -1;
   pointer-events: none;
@@ -112,6 +113,7 @@
     z-index: -1;
     inset: auto 0 -38px;
     height: calc(27vw + 72px);
+    mask-image: linear-gradient(black calc(100% - 38px), transparent);
     background: linear-gradient(var(--sky),transparent 25%), var(--land) center bottom / 100% auto no-repeat;
   }
   .vigilo-home h1 { font-size: clamp(2.7rem,9.15vw,3.5rem); max-width: 11.2ch; margin: auto; line-height: 1.03; text-wrap: balance; }

@@ -14,11 +14,11 @@
 	--sky: #fefaf2;
 	--land: var(--lookout-day);
 	--wordmark: url("../../public/lookout/vigilo-logo-wordmark.svg?inline");
-	--ink-muted: #3d584f;
-	--hairline: #e6ebe5;
-	--bar: #29976b;
+	--ink-muted: #415c52;
+	--hairline: #dfe5de;
+	--bar: #1b8b6d;
 	--fail: #d65942;
-	--amber: #c98524;
+	--amber: #b4741c;
 	--veil: #fffdf5af;
 	--panel-shadow: 0 10px 32px -16px #0d342720, 0 2px 8px #0d342706;
 	--code-bg: #0b2c24;
@@ -27,17 +27,17 @@
 	--landing-width: 66.5rem;
 
 	/* Surfaces (paired with foregrounds for contrast) */
-	--nb-background: #fffef9;
-	--nb-foreground: #0b2c24;
+	--nb-background: #f5f6f1;
+	--nb-foreground: #142a26;
 
 	--nb-card: #fff;
 	--nb-card-foreground: var(--nb-foreground);
 
-	--nb-muted: #f3f7f3;
+	--nb-muted: #e9eee8;
 	/* 4.5:1 or better on every light surface, inline code included. */
-	--nb-muted-foreground: #596d63;
+	--nb-muted-foreground: #52655e;
 
-	--nb-accent: #e8f6ee;
+	--nb-accent: #d8eee6;
 	--nb-accent-foreground: var(--nb-foreground);
 
 	/* Primary action / brand */
@@ -45,12 +45,12 @@
 	--nb-primary-foreground: #ffffff;
 	--nb-primary-hover: #0c593a;
 
-	--nb-brand: #0d6349;
+	--nb-brand: #00684e;
 	/* The current page's fill: a light wash of the brand. */
 	--nb-brand-wash: var(--nb-success-muted);
 
 	/* Borders / focus */
-	--nb-border: #dae2d9;
+	--nb-border: #d5ddd4;
 	--nb-border-strong: #afc4bc;
 	--nb-selected: #cddfd6;
 	/* Inline code's tint. */
@@ -62,9 +62,9 @@
 	--nb-info-foreground: oklch(0.424 0.199 265.638);
 	--nb-info-muted: oklch(0.932 0.032 255.6 / 0.45);
 
-	--nb-success: #116d4a;
+	--nb-success: #09644c;
 	--nb-success-foreground: var(--nb-success);
-	--nb-success-muted: #e8f6ee;
+	--nb-success-muted: #d8eee6;
 
 	--nb-warning: oklch(0.597 0.144 57.5);
 	/* Darker than the line colour so text on the warning tint reads at 4.5:1. */
@@ -142,33 +142,34 @@
 	--land: var(--lookout-night);
 	--wordmark: url("../../public/lookout/vigilo-light-wordmark.svg?inline");
 	--ink-muted: #c0d3ca;
-	--hairline: #25443c;
-	--bar: #52c695;
+	--hairline: #2a3e38;
+	--bar: #57c9a7;
 	--fail: #fa8669;
 	--amber: #f9c062;
-	--veil: #12352fc9;
+	--veil: #142321cc;
+	--code-bg: var(--nb-card);
 	--panel-shadow: 0 10px 32px #0001;
 
-	--nb-background: #071d19;
-	--nb-foreground: #edf6ed;
+	--nb-background: #0e1918;
+	--nb-foreground: #e7f1ee;
 
-	--nb-card: #102c26;
+	--nb-card: #142321;
 	--nb-card-foreground: var(--nb-foreground);
 
-	--nb-muted: #16372f;
-	--nb-muted-foreground: #a2bbb3;
+	--nb-muted: #1c312e;
+	--nb-muted-foreground: #a9bfb6;
 
-	--nb-accent: #153f32;
+	--nb-accent: #163c31;
 	--nb-accent-foreground: var(--nb-foreground);
 
 	--nb-primary: var(--nb-brand);
 	--nb-primary-foreground: #10231f;
 	--nb-primary-hover: #a2eec8;
 
-	--nb-brand: #83d8b6;
+	--nb-brand: #79e0ba;
 	--nb-brand-wash: var(--nb-success-muted);
 
-	--nb-border: #305049;
+	--nb-border: #354b45;
 	--nb-border-strong: #45665e;
 	--nb-selected: #244a40;
 	--nb-code-tint: color-mix(in oklch, var(--nb-foreground) 6%, transparent);
@@ -178,17 +179,17 @@
 	--nb-info-foreground: oklch(0.707 0.165 254.624);
 	--nb-info-muted: oklch(0.38 0.145 265.5 / 0.22);
 
-	--nb-success: #90dfb8;
+	--nb-success: #93dfbb;
 	--nb-success-foreground: var(--nb-success);
-	--nb-success-muted: #153f32;
+	--nb-success-muted: #163c31;
 
 	--nb-warning: oklch(0.75 0.183 55.934);
 	--nb-warning-foreground: oklch(0.75 0.183 55.934);
 	--nb-warning-muted: oklch(0.353 0.079 65 / 0.37);
 
-	--nb-danger: #ffb39c;
+	--nb-danger: #ffab93;
 	--nb-danger-foreground: var(--nb-danger);
-	--nb-danger-muted: #512e26;
+	--nb-danger-muted: #3c2723;
 
 	/* API method palette — dark lines; text and tint follow the status tokens. */
 	--nb-m-get-line: oklch(0.765 0.177 163.223 / 0.25);
@@ -363,7 +364,7 @@ pre.astro-code > code {
 	background: transparent;
 }
 
-/* Highlight with Shiki's dark palette on the pine surface in both themes. */
+/* Use the dark Shiki palette in both themes. */
 pre.astro-code span { color: color-mix(in srgb, var(--shiki-dark, currentColor) 80%, white); }
 
 /* Copy button injected by initCodeCopy. */
@@ -669,6 +670,8 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 
 /* Shared article and API title artwork. */
 .ridge {
+	--nb-h1-weight: 500;
+	--nb-h1-tracking: -.025em;
 	isolation: isolate;
 	position: relative;
 	display: flex;
@@ -693,10 +696,8 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 }
 .ridge h1 {
 	max-width: 74%;
-	font-size: var(--nb-h1-size);
-	font-weight: 700;
-	line-height: 1.12;
-	letter-spacing: -.055em;
+	font: var(--nb-h1-weight) var(--nb-h1-size)/var(--nb-h1-leading) Georgia, serif;
+	letter-spacing: var(--nb-h1-tracking);
 	text-wrap: balance;
 	overflow-wrap: anywhere;
 }

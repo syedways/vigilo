@@ -84,7 +84,6 @@ export function inventory(
     groupMode = params.get("by") === "group" ? "group" : "status";
     const groupSelectEl = doc.createElement("select");
     groupSelectEl.id = "check-group-filter";
-    groupSelectEl.className = "max-w-[min(100%,13rem)] phone:max-w-full";
     groupSelectEl.setAttribute("aria-label", "Filter checks by configured group");
     groupSelectEl.hidden = true;
     groupSelectEl.addEventListener("change", () => {
@@ -148,7 +147,7 @@ export function inventory(
     return (
       <FilterToolbar
         id="check-search"
-        placeholder="Filter checks by name, ID, or group"
+        placeholder="Filter by name, ID, or group"
         label="Search checks"
         groupLabel="Filter checks by status"
         options={[["all", "All"], ...STATUS_GROUP_ORDER.map((key): [CheckFilter, string] => [key, GROUP_TITLES[key]])]}

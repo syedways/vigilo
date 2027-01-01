@@ -9,9 +9,6 @@
 [data-vigilo-resources] tbody tr + tr > * {
   border-top: var(--rule);
 }
-[data-vigilo-resources] th a {
-  font-weight: 700;
-}
 .resource-detail {
   margin-bottom: var(--gap);
 }
@@ -23,15 +20,32 @@
   gap: 0.75rem;
   margin: 1rem 0;
 }
-.resource-peaks a,
+.resource-peaks {
+  gap: 1rem var(--gap);
+  margin-block: 1.35rem 1.6rem;
+}
+.resource-peaks a {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  gap: 0.4rem;
+  border-top: var(--rule);
+  padding-top: 0.85rem;
+}
+.resource-peaks small {
+  align-self: end;
+}
+.resource-peaks span {
+  color: var(--color-soft);
+  font-size: 0.85rem;
+}
 .resource-series a,
 .resource-space > div,
-[data-vigilo-resources] .table-scroll {
+.resource-detail .table-scroll {
   background: var(--color-panel);
   border: var(--border);
   border-radius: 0.65rem;
 }
-.resource-peaks a,
 .resource-series a,
 .resource-space > div {
   display: flex;
@@ -41,24 +55,12 @@
   text-decoration: none;
   color: inherit;
 }
-.resource-peaks strong {
-  color: var(--color-brand);
-  font-family: var(--font-heading);
-  font-size: 1.6rem;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-  line-height: 1.16;
-  font-variant-numeric: tabular-nums;
-}
-.resource-peaks span,
-.resource-peaks small,
 .resource-series small,
 .resource-axis,
 .resource-bound {
   color: var(--color-muted);
   font-size: 0.85rem;
 }
-.resource-peaks a:hover,
 .resource-series a:hover,
 .resource-series [aria-current] {
   border-color: var(--color-brand);
@@ -165,15 +167,15 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
   }
-  .resource-peaks a,
   .resource-series a {
     padding: 0.65rem;
   }
   .resource-axis {
     text-wrap: balance;
   }
-  .resource-peaks strong {
-    font-size: 1.1rem;
+  .resource-peaks {
+    gap: 1rem 0.8rem;
+    margin-block: 1rem;
   }
   [data-focus="resource-list"] {
     thead {

@@ -107,6 +107,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     ageMs = Math.max(ageMs, nowMs - (lastOkMs ?? connectedAt), performance.now() - started);
     const eff = deriveConnectionState(conn, paused, ageMs);
     if (held && eff === "live") return;
+    const selection = doc.getSelection();
+    const range = selection && !selection.isCollapsed ? selection.getRangeAt(0) : null;
     view.tick?.(eff, nowMs, refreshing);
     liveHost.dataset.state = eff;
     const { label, tone, banner: messageText } = selectStatusMessage(eff, failures, conn);
@@ -120,6 +122,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
         ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
         : baseBanner;
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
+      // Replacing even part of a selected text node collapses the browser's range.
+      if (range?.intersectsNode(node)) continue;
       const label = relativeTime(Number(node.dataset.relative), nowMs);
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }

@@ -12,7 +12,10 @@
   @apply relative items-center pr-(--toggle-width);
 }
 .records tbody tr {
-  @apply min-h-13;
+  @apply min-h-14 tablet:min-h-13;
+}
+.records thead [data-label] {
+  padding-block: 0.72rem;
 }
 .records [data-label] {
   padding: 0.48rem clamp(0.3rem, 1cqi, 0.7rem);
@@ -33,7 +36,8 @@
   white-space: nowrap;
 }
 .row-toggle {
-  @apply absolute grid w-(--toggle-width) place-items-center border-0 bg-transparent p-0 text-muted hover:bg-ok-bg;
+  @apply absolute grid w-(--toggle-width) place-items-center bg-transparent p-0 text-muted hover:bg-ok-bg;
+  border: 0;
   inset: 50% 0 auto auto;
   translate: 0 -50%;
 }
@@ -89,6 +93,9 @@
   font: 0.84rem/1.5 var(--font-mono);
 }
 @container (width < 23rem) {
+  .records tr {
+    padding-left: 0.45rem;
+  }
   .records .pill {
     padding: 0.22rem 0.34rem;
   }
