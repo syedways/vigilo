@@ -141,17 +141,15 @@ fn sender(
     Delivery.Periodic(limit) if limit > 0 => limit,
     _ => DEFAULT_REPORT_TIMEOUT,
   }
-  let client = http.Client {
-    Transport: Some(&transport),
-    Timeout: timeout,
-    CheckRedirect: Some(|_, _| Err(http.ErrUseLastResponse)),
-    ..,
-  }
   Ok(
     ReportSender {
       token_digest: secret.digest_token(raw),
-      send: |ctx, body| report(ctx, &client, url, token, route, body),
-      close_idle: client.CloseIdleConnections,
+      send: |parent, body| {
+        let (ctx, cancel) = context.WithTimeout(parent, timeout)
+        defer cancel()
+        report(ctx, &transport, url, token, route, body)
+      },
+      close_idle: transport.CloseIdleConnections,
     },
   )
 }
@@ -169,7 +167,7 @@ impl Rejection {
 
 fn report(
   ctx: context.Context,
-  client: Ref<http.Client>,
+  transport: mut Ref<http.Transport>,
   endpoint: string,
   token: string,
   route: ReportRoute,
@@ -184,11 +182,8 @@ fn report(
   ))?
   headers.Set("Content-Type", "application/json")
   headers.Set("Authorization", f"Bearer {token}")
-  // strip net/http's *url.Error wrapper while keeping the underlying transport error.
-  let response = client
-    .Do(request)
-    .map_err(|err| errors.Unwrap(err).unwrap_or(err))
-    .wrap_err(f"{kind} request failed")?
+  // Client.Do parses Location before CheckRedirect and can echo it in errors.
+  let response = transport.RoundTrip(request).wrap_err(f"{kind} request failed")?
   if let Some(body) = response.Body { let _ = body.Close() }
   let deferred = response.StatusCode == 400 &&
   response.Header.map_or(

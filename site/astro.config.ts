@@ -4,6 +4,8 @@ import { defineConfig } from "astro/config";
 import tailwindcss from "@tailwindcss/vite";
 import nimbus, { defineConfig as defineNimbusConfig } from "@cloudflare/nimbus-docs";
 import { tableScroll } from "@cloudflare/nimbus-docs/markdown";
+import { generateExamples } from "./scripts/examples.mjs";
+import { sharedImages } from "./scripts/image-cache.mjs";
 
 export const docs = defineNimbusConfig({
   site: "https://vigilo.syed.page",
@@ -108,6 +110,17 @@ export default defineConfig({
     },
   },
   integrations: [
+    {
+      name: "vigilo:examples",
+      hooks: {
+        // The generator uses this config for the sidebar. Run it once
+        // the config is ready and before Nimbus reads the content.
+        "astro:config:setup"({ command }) {
+          if (command !== "preview") generateExamples();
+        },
+      },
+    },
+    !process.env.CI && sharedImages(),
     nimbus(docs, {
       rules: {
         "nimbus/frontmatter-shape": "error",

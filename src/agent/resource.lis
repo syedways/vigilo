@@ -51,6 +51,66 @@ pub struct ResourceEvidence {
   pub read_only: Option<bool>,
 }
 
+// the host collector supplies seven mandatory counters and gauges. encode
+// those directly. use the full evidence for any other shape so unexpected
+// measurements stay visible and cannot be silently dropped.
+#[json]
+struct HostFields {
+  #[json(omitempty)]
+  epoch: string,
+  cpu_busy_ticks: int64,
+  cpu_total_ticks: int64,
+  memory_total_bytes: int64,
+  memory_available_bytes: int64,
+  load_1_milli: int64,
+  load_5_milli: int64,
+  load_15_milli: int64,
+  #[json(omitempty)]
+  memory_pressure_milli_percent: Option<int64>,
+}
+
+fn host_fields(data: Ref<ResourceEvidence>) -> Option<HostFields> {
+  let ResourceEvidence {
+    scope: "host",
+    epoch,
+    cpu_busy_ticks: Some(cpu_busy_ticks),
+    cpu_total_ticks: Some(cpu_total_ticks),
+    memory_total_bytes: Some(memory_total_bytes),
+    memory_available_bytes: Some(memory_available_bytes),
+    load_1_milli: Some(load_1_milli),
+    load_5_milli: Some(load_5_milli),
+    load_15_milli: Some(load_15_milli),
+    memory_pressure_milli_percent,
+    read_bytes: None,
+    write_bytes: None,
+    received_bytes: None,
+    transmitted_bytes: None,
+    total_bytes: None,
+    available_bytes: None,
+    total_inodes: None,
+    available_inodes: None,
+    quota_used_bytes: None,
+    quota_limit_bytes: None,
+    temperature_millicelsius: None,
+    read_only: None,
+  } = data.* else {
+    return None
+  }
+  Some(
+    HostFields {
+      epoch,
+      cpu_busy_ticks,
+      cpu_total_ticks,
+      memory_total_bytes,
+      memory_available_bytes,
+      load_1_milli,
+      load_5_milli,
+      load_15_milli,
+      memory_pressure_milli_percent,
+    },
+  )
+}
+
 pub fn resource_collector(kind: string) -> bool {
   match kind {
     "host" | "disk" | "network" | "filesystem" | "temperature" => true,
@@ -222,7 +282,7 @@ pub fn read_resource(
   let invalid = || errors.New("invalid resource evidence")
   let mut data = ResourceEvidence { scope, .. }
   let names = resource_fields(scope)
-  let mut value: Option<int64> = None
+  let mut number: int64 = 0
   fields(decoder, |key| {
     if key == "epoch" {
       let "host" | "disk" | "network" = scope else {
@@ -236,10 +296,14 @@ pub fn read_resource(
       decoder.Decode(&data.read_only)?
       return Ok(())
     }
-    decoder.Decode(&value)?
-    if value.filter(|n| valid_resource_value(key, n)).is_none() {
+    // decoding null into a number leaves it unchanged. start outside every
+    // accepted range so null never inherits the previous measurement.
+    number = (MAX_COUNTER as int64) + 1
+    decoder.Decode(&number)?
+    if !valid_resource_value(key, number) {
       return Err(errors.New("invalid resource measurement"))
     }
+    let value = Some(number)
     match key {
       "cpu_busy_ticks" => data.cpu_busy_ticks = value,
       "cpu_total_ticks" => data.cpu_total_ticks = value,
