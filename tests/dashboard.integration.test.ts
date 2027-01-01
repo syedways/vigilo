@@ -85,6 +85,7 @@ describe("Live dashboard integration", () => {
       await view("overview", "/", ui => {
         expect(ui.get('.metrics a[href="/resources"]').hidden).toBe(true);
         expect(ui.get('.metrics a[href="/checks?status=attention"]').textContent).toBe("1 open");
+        expect(ui.get('[data-check-id="volume"] [data-field="reason"]').textContent).toBe("Incident open");
         expect(ui.get('[data-vigilo-monitor] [data-field="active-probes"]').textContent).toBe("0");
       });
       await view("checks", "/checks/volume", ui => {
@@ -124,6 +125,7 @@ describe("Live dashboard integration", () => {
         await view(page, page === "overview" ? "/" : "/checks?status=attention", ui => {
           const row = ui.get('[data-group="attention"] [data-check-id="volume"]');
           expect(row.textContent).toContain("Up");
+          expect(row.querySelector('[data-field="reason"]')?.textContent).toBe("Recovering");
           expect(row.querySelector("a[href='/incidents/1']")?.textContent).toBe("Open #1");
           if (page === "overview") expect(ui.get(".metrics").textContent).toContain("1 recovering");
         });

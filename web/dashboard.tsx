@@ -175,7 +175,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     <div class="stack">
       <div class="metrics">
         <div>
-          <a href="/checks?status=up">Latest results</a>
+          <a href="/checks?status=up">Healthy checks</a>
           {checkCount}
           {health}
           {checkNotes}
@@ -253,42 +253,17 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
 
   const updateSummary = (open: ReadonlyMap<string, Incident>) => {
     const { checks, agents, incidents } = state;
-    const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
-    // A stale check can also have failed or skipped its last run.
-    const attention = checks.length - healthy - pending;
+    const { healthy, pending, issueText } = checkCounts(checks);
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
     const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
     if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
     checksCard.hidden = !checks.length;
     metrics.hidden = empty;
-    checkCount.textContent = `${healthy} / ${checks.length} healthy`;
+    checkCount.textContent = `${healthy} / ${checks.length}`;
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
-    // A successful measurement can still breach a threshold.
-    let recovering = 0;
-    let unconfirmed = 0;
-    for (const check of checks) {
-      if (!check.open || check.stale || (check.latest && check.latest.outcome !== "up")) continue;
-      if (check.latest && open.get(check.id)?.consecutive_successes) recovering++;
-      else unconfirmed++;
-    }
-    const reasons = [
-      failed && failed + " failed",
-      stale && stale + " stale",
-      skipped && skipped + " skipped",
-      recovering && recovering + " recovering",
-      unconfirmed && unconfirmed + " open",
-    ].filter(Boolean);
-    const issueText =
-      reasons.length > 1
-        ? attention +
-          (attention === 1 ? " needs" : " need") +
-          " attention (" +
-          reasons.join(", ").replaceAll(/(\d) /g, "$1\u00a0") +
-          ")"
-        : reasons.join("");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
     issues.toggleAttribute("hidden", !issueText);
@@ -450,7 +425,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.incidents = firing.incidents.slice(0, OVERVIEW_INCIDENT_LIMIT);
       state.server = status.server;
       uptimeClock = syncUptimeClock(uptimeClock, status.server, tick);
-      state.checks = status.checks.map((check) => ({ ...check, open: firing.open.get(check.id)?.id }));
+      state.checks = status.checks.map((check) => ({ ...check, open: firing.open.get(check.id) }));
       state.agents = status.agents;
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);

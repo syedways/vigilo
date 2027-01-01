@@ -4,3 +4,4 @@ export { inspectedRows, rememberSelection, rememberView } from "./selection";
 export { axisTime, shortTime, localizeTimes, localTime, relativeTime, time } from "./time";
 export { pageTitle, countLabel } from "./shell";
 export { expandRow, rowToggle, OPEN_ROW } from "./disclosure";
+export { listReturn } from "./list-return";

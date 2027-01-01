@@ -537,7 +537,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           )}{" "}
           <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
         </p>
-        {!removed && <p>{maintenance ? "Maintenance now · " + maintenance : "No active maintenance"}</p>}
+        {!removed && maintenance && <p>Maintenance now · {maintenance}</p>}
         <p class="monitor-links">
           {notifications && (
             <a id="jump-notifications" href="#notifications">

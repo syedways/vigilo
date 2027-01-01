@@ -120,7 +120,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     <span>Source {{if eq .Detail.Source \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/reporting/sources?source={{.Detail.Source}}'>{{.Detail.Source}}</a>{{end}}</span>
   </p>
   <p class='monitor-links'>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
-  {{if not .Removed}}<p>{{if .Maintenance}}Maintenance now · {{.Maintenance}}{{else}}No active maintenance{{end}}</p>{{end}}
+  {{if and (not .Removed) .Maintenance}}<p>Maintenance now · {{.Maintenance}}</p>{{end}}
   <a href='https://vigilo.syed.page/operate/investigate/#trace-an-alert' rel='noopener noreferrer'>Trace an alert</a>
   {{template \"incident_evidence\" .Detail}}
   <div>{{template \"incident_times\" .Detail}}</div>

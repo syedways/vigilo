@@ -455,7 +455,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
       commitBindings(known, next);
       state.server = status.server;
-      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id)?.id }));
+      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id) }));
       // Advance the generation even without list reads. A newer result can arrive in detail.
       groups.recent.update(state.selection.id ? undefined : background(), known, beforeCommit);
       updateView(returning);

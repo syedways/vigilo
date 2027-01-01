@@ -559,6 +559,29 @@ describe("Embedded dashboard in Chromium", () => {
     expect(clipped).toEqual([]);
   }, timeout);
 
+  it("keeps open incident links in the check disclosure on Overview and Checks", async ({ dashboard: { page } }) => {
+    for (const path of ["/", "/checks"]) {
+      await visit(page, path);
+      const row = page.locator(media);
+      const incident = row.locator('a[href^="/incidents/"]');
+      const toggle = row.locator(".row-toggle");
+      await incident.waitFor({ state: "attached" });
+      for (const width of [375, 768, 1366]) {
+        await page.setViewportSize({ width, height: 812 });
+        expect(await incident.isVisible()).toBe(false);
+        expect(await row.locator('[data-field="reason"]').isVisible()).toBe(true);
+        if (width >= 768) {
+          const excess = await row.evaluate(el => el.getBoundingClientRect().height - parseFloat(getComputedStyle(el).minHeight));
+          expect(excess).toBeLessThanOrEqual(1);
+        }
+        await toggle.press("Enter");
+        expect(await incident.isVisible()).toBe(true);
+        expect(await incident.innerText()).toMatch(/^Open #\d+$/);
+        await toggle.press("Enter");
+      }
+    }
+  }, timeout);
+
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
     const result = page.locator(media);
@@ -598,6 +621,7 @@ describe("Embedded dashboard in Chromium", () => {
     for (const width of [320, 390, 670, 735, 1078, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       await expectLine(page.locator(media + " .pill"), "Unavailable");
+      if (width <= 390) expect(await page.locator(media + ' [data-label="Last success"]').isVisible()).toBe(false);
       const filterRows = await page.locator(".filter-group button").evaluateAll(items =>
         new Set(items.map(item => item.getBoundingClientRect().top)).size);
       expect(filterRows).toBe(1);

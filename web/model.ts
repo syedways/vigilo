@@ -35,7 +35,7 @@ export type HistorySample = Sample & { id: number };
 
 export interface CheckInfo<T = SampleSummary> {
   /** Joined from the validated open-incident list, independent of the latest result. */
-  open?: number | undefined;
+  open?: { id: number; consecutive_successes: number } | undefined;
   id: string;
   name: string;
   kind: "http" | "tcp" | "reported" | "agent";
@@ -167,23 +167,26 @@ export function checkGroup(check: CheckInfo): StatusGroup {
   return check.latest.outcome === "up" ? "up" : "attention";
 }
 
-// Stale checks need attention even without a result. Their latest outcome
-// can still contribute a failure or a skip to the summary.
+// Count each affected check once. Only name a cause when it covers the whole group.
 export function checkCounts(checks: readonly CheckInfo[]) {
   let healthy = 0;
   let pending = 0;
-  let stale = 0;
-  let skipped = 0;
-  let failed = 0;
+  const reasons = new Set<string>();
   for (const check of checks) {
     const group = checkGroup(check);
     if (group === "up") healthy++;
-    if (group === "pending") pending++;
-    if (check.stale) stale++;
-    if (check.latest?.outcome === "skipped") skipped++;
-    if (check.latest?.outcome === "down") failed++;
+    else if (group === "pending") pending++;
+    else {
+      if (check.stale) reasons.add("stale");
+      if (check.latest?.outcome === "skipped") reasons.add("skipped");
+      if (check.latest?.outcome === "down") reasons.add("failed");
+      if (check.open && !check.stale && (!check.latest || check.latest.outcome === "up"))
+        reasons.add(check.latest && check.open.consecutive_successes ? "recovering" : "open");
+    }
   }
-  return { healthy, pending, stale, skipped, failed };
+  const attention = checks.length - healthy - pending;
+  const label = reasons.size === 1 ? [...reasons][0] : attention === 1 ? "needs attention" : "need attention";
+  return { healthy, pending, issueText: attention ? attention + " " + label : "" };
 }
 
 export function isProbe(kind: CheckInfo["kind"]) {
