@@ -349,7 +349,7 @@ describe("Embedded dashboard in Chromium", () => {
         await snapshot.locator('[id^="attempts-"]').press("Enter");
         expect(await snapshot.getByRole("cell", { name: "503", exact: false }).isVisible()).toBe(true);
       }
-      for (const width of [320, 768]) {
+      for (const width of [320, 375, 768]) {
         await snapshot.setViewportSize({ width, height: 812 });
         const widths = await snapshot.locator("main .table-scroll:visible").evaluateAll(tables =>
           tables.map(table => table.scrollWidth - table.clientWidth),
