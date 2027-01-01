@@ -392,7 +392,7 @@ fn dependency_failures_follow_policy_order_in_the_current_transaction() -> Resul
   let ctx = context.Background()
   let mut tx = db.BeginTx(ctx, None)?
   defer tx.Rollback()
-  let exec = transaction_writer(tx, ctx, true)
+  let exec = transaction_statements(tx, ctx, true).exec
   for check_name in ["alpha", "zulu", "damaged", "last"] {
     let obs = Observation {
       check_name,

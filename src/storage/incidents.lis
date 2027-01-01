@@ -285,7 +285,7 @@ fn record_probe(
   }
   let current = read_check_incident_state(tx, ctx, obs.check_name)?
   let suppressed_by = active_dependency_failure(tx, ctx, obs.policy.depends_on)?
-  let exec = transaction_writer(tx, ctx, false)
+  let exec = transaction_statements(tx, ctx, false).exec
   if let Some(AlertCondition.Certificate(window)) = obs.policy.alert.map(
     |alert| alert.condition,
   ) {

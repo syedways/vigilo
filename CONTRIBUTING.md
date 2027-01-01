@@ -13,8 +13,9 @@ mise install
 mise run dev
 ```
 
-Open <http://127.0.0.1:8080/>. The default [development configuration](vigilo.dev.toml)
-listens on loopback, disables authentication, and starts with no checks.
+Open <http://127.0.0.1:8080/>. The default
+[development configuration](tools/vigilo.dev.toml) listens on loopback,
+disables authentication, and starts with no checks.
 
 The watcher builds the dashboard on startup. It restarts Vigilo when you
 change dashboard sources, artwork or fonts, the build scripts, Lisette
@@ -38,6 +39,9 @@ Wait for the demo to announce its URL. On **Agents**, look for `dedi`
 (**Online**), `nuc` (**Offline**) and `archive` (**Never seen**).
 If the server rejects either initial heartbeat, the demo stops before
 loading sample history.
+
+The demo reuses unchanged builds. To see **Flaky edge** fail and recover
+in about 12 seconds, run `mise run dev:demo --fast`.
 
 Open **Resources** and select **CPU package** to see a day of temperature
 readings with a gap in sensor coverage. Compare it with **Host usage** to
