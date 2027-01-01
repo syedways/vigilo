@@ -8,9 +8,12 @@ import "go:time"
 import "storage"
 
 const CHECKS_CONTENT = "{{define \"content\"}}
+{{if .ClearHref}}
+  <p>{{if .Search}}Search {{.Search}} · {{end}}{{if .Group}}Group {{.Group}} · {{end}}{{if .Status}}Status {{.Status}} · {{end}}{{len .Checks}} of {{.Total}} check{{if ne .Total 1}}s{{end}} · <a id='clear-filters' href='{{.ClearHref}}'>Clear filters</a></p>
+{{end}}
 {{if and .Checks (not .Selected)}}
   <div class='table-scroll' tabindex='0'>
-    <table>
+    <table class='snapshot'>
       <thead>
         <tr>
           <th scope='col'>Check</th>
@@ -26,10 +29,10 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           <th scope='row'>
             <a href='{{.Href}}'>{{.Name}}</a>{{if .Link}} <a data-field='target' data-check-ext href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
           </th>
-          {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
+          {{if $.HasGroups}}<td data-caption='Group'>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
           <td data-field='kind'>{{.Kind}}</td>
           <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span>{{if .OpenId}} <a data-focus='open:{{.Id}}' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}}</a>{{end}}</td>
-          <td data-version='{{.Version}}' data-field='duration'>{{.Duration}}</td>
+          <td data-version='{{.Version}}'{{if eq .Duration \"—\"}} class='blank'{{end}} data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}
       </tbody>
@@ -108,7 +111,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{if .Samples}}
   <h2>History for {{.SelectedName}}</h2>
     <div class='table-scroll' data-focus='samples' tabindex='0'>
-      <table>
+      <table class='snapshot'>
         <thead>
           <tr>
             <th scope='col'>Time</th>
@@ -125,11 +128,11 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           <tr data-owner='sample:{{$.Selected}}:{{.Id}}'>
             <td>{{template \"stamp\" .CheckedAt}}</td>
             <td>{{.Outcome}}</td>
-            <td>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
-            <td>{{template \"stamp\" .TlsExpiresAt}}</td>
-            <td data-field='duration'>{{.Duration}}</td>
-            {{if $.HasDetail}}<td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>{{end}}
+            <td{{if not .Reason}} class='blank'{{end}}>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-caption='HTTP'{{if not .StatusCode}} class='blank'{{end}}>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
+            <td data-caption='TLS expiry'{{if not .TlsExpiresAt}} class='blank'{{end}}>{{template \"stamp\" .TlsExpiresAt}}</td>
+            <td{{if eq .Duration \"—\"}} class='blank'{{end}} data-field='duration'>{{.Duration}}</td>
+            {{if $.HasDetail}}<td data-field='detail'{{if not .Detail}} class='blank'{{end}}>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>{{end}}
           </tr>
           {{end}}
         </tbody>
@@ -138,13 +141,18 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{end}}
   </section>
 {{else}}
-  <p>No checks configured.</p>
+  <p>{{if .Total}}No checks match the active filters.{{else}}No checks configured.{{end}}</p>
 {{end}}
 {{end}}"
 
 pub struct ChecksPage {
   pub title: string,
   pub checks: Slice<CheckSummary>,
+  pub search: string,
+  pub group: string,
+  pub status: string,
+  pub total: int,
+  pub clear_href: string,
   pub has_groups: bool,
   pub selected: string,
   pub selected_name: string,
@@ -415,6 +423,15 @@ fn check_href(id: string, params: url.Values) -> string {
   view_href("/checks", query)
 }
 
+fn inventory_status(check: CheckStatus, open: bool) -> string {
+  if open || check.stale { return "Attention" }
+  match check.latest {
+    None => "Pending",
+    Some(sample) if sample.outcome == "up" => "Healthy",
+    Some(_) => "Attention",
+  }
+}
+
 fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   let with_id = |name: string, id: string| f"{name} ({id})"
   // match how HTML renders runs of spaces and tabs while keeping the configured name.
@@ -435,7 +452,58 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       name
     }
   }
-  let checks = snapshot.checks.map(|check| CheckSummary {
+  // A detail query describes the return destination, not the selected check.
+  let list = snapshot.selected == ""
+  let search = if list { params.Get("q") } else { "" }
+  let needle = strings.ToLower(strings.TrimSpace(search))
+  let status = match (list, params.Get("status")) {
+    (true, "attention") => "Attention",
+    (true, "up") => "Healthy",
+    (true, "pending") => "Pending",
+    _ => "",
+  }
+  let group_key = |check: CheckStatus| check.group.map_or(
+    "__ungrouped__",
+    |name| f"group:{name}",
+  )
+  let key = params.Get("group")
+  let group = if list && snapshot.checks.any(|check| group_key(check) == key) {
+    key
+  } else {
+    ""
+  }
+  let filtered = search != "" || status != "" || group != ""
+  let visible_checks = if filtered {
+    snapshot.checks.filter(|check| {
+      if group != "" && group_key(check) != group { return false }
+      if status != "" && inventory_status(
+        check,
+        snapshot.open.get(check.id).is_some(),
+      ) != status {
+        return false
+      }
+      let name = check.group.unwrap_or("")
+      needle == "" ||
+      strings.ToLower(f"{check.id}\n{check.name}\n{name}").contains(needle)
+    })
+  } else {
+    snapshot.checks
+  }
+  let group_label = if group == "__ungrouped__" {
+    "Ungrouped"
+  } else {
+    strings.TrimPrefix(group, "group:")
+  }
+  let clear_href = if filtered {
+    view_href("/checks", view_filters(params, ["by", "sort"]))
+  } else {
+    ""
+  }
+  // Only the detail view has a report ID to distinguish runs at the same instant.
+  let selected_run = snapshot.settings.latest
+    .and_then(|sample| sample.result)
+    .map_or("", |report| f":{report.run_id}")
+  let checks = visible_checks.map(|check| CheckSummary {
     open_id: snapshot.open.get(check.id).unwrap_or(0),
     progress: snapshot.incident.map_or(
       "",
@@ -444,14 +512,14 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     failure: snapshot.incident.map_or(
       "",
       |s| reason_label(s.last_reason) +
-      s.last_status_code.map_or("", |status| f" HTTP {status}") +
+      s.last_status_code.map_or("", |code| f" HTTP {code}") +
       s.silenced_by.map_or("", |name| f" · Silenced then by {name}") +
       s.suppressed_by.map_or("", |name| f" · Suppressed then by {name}"),
     ),
-    version: check.latest.map_or(
-      "",
-      |sample| f"{sample.source}:{sample.checked_at_ms}",
-    ),
+    version: check.latest.map_or("", |sample| {
+      let run = if check.id == snapshot.selected { selected_run } else { "" }
+      f"{sample.source}:{format_utc_timestamp(sample.checked_at_ms)}{run}"
+    }),
     href: check_href(check.id, params),
     id: check.id,
     name: label(check.name, check.id),
@@ -497,6 +565,11 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   ChecksPage {
     title: "Checks",
     checks,
+    search,
+    status,
+    total: snapshot.checks.length(),
+    group: group_label,
+    clear_href,
     has_groups: checks.any(|check| check.group != ""),
     selected: snapshot.selected,
     selected_name: current.name,

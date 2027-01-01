@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
 /** @jsx h */
-import { pill, rowToggle, sourceName } from "./controls";
+import { pill, rowToggle, setText, sourceName } from "./controls";
 import { rememberView } from "./selection";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
@@ -163,7 +163,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const missing = summary ? summary.total - summary.current : 0;
     if (!missing && doc.activeElement === resources) focusInventory();
     resources.toggleAttribute("hidden", !missing);
-    if (missing && summary) gaps.textContent = `${missing} / ${summary.total}`;
+    if (missing && summary) setText(gaps, `${missing} / ${summary.total}`);
   }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
@@ -260,24 +260,22 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
     checksCard.hidden = !checks.length;
     metrics.hidden = empty;
-    checkCount.textContent = `${healthy} / ${checks.length}`;
+    setText(checkCount, `${healthy} / ${checks.length}`);
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
     issues.toggleAttribute("hidden", !issueText);
-    issues.textContent = issueText;
+    setText(issues, issueText);
     checkNotes.toggleAttribute("hidden", !issueText && !pending);
     pendingLink.toggleAttribute("hidden", !pending);
-    pendingLink.textContent = pending ? pending + " pending" : "";
-    incidentsCount.textContent = String(open.size);
+    setText(pendingLink, pending ? pending + " pending" : "");
+    setText(incidentsCount, String(open.size));
     incidentsCount.dataset.tone = incidents.length ? "bad" : checks.length ? "ok" : "";
     const { online, offline, never_seen: never } = agentCounts(agents);
-    onlineCount.textContent = `${online} / ${agents.length}`;
-    agentNotes.textContent = [offline && offline + " offline", never && never + " never seen"]
-      .filter(Boolean)
-      .join(", ");
+    setText(onlineCount, `${online} / ${agents.length}`);
+    setText(agentNotes, [offline && offline + " offline", never && never + " never seen"].filter(Boolean).join(", "));
     agentNotes.toggleAttribute("hidden", !offline && !never);
     onlineCount.dataset.tone = offline || never ? "warn" : "ok";
   };
@@ -357,11 +355,12 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     popstate() {
       if (groups.restoreFilters() && overview.isConnected) groups.render();
     },
-    tick(eff) {
+    tick(eff, _now, _refreshing, selection) {
       if (!uptimeClock) return;
       const nowMs = performance.now();
       if (eff !== "live") uptimeClock = freezeUptimeClock(uptimeClock, nowMs);
-      uptimeEl.textContent = formatUptime(currentUptimeMs(uptimeClock, eff, nowMs));
+      if (!selection?.intersectsNode(uptimeEl))
+        setText(uptimeEl, formatUptime(currentUptimeMs(uptimeClock, eff, nowMs)));
     },
     unauthorized() {
       groups.recent.clear();

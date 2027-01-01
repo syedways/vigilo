@@ -273,9 +273,67 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
   }, timeout);
 
+  it("keeps filtered checks and evidence readable on a phone without JavaScript", async ({ browser, dashboard: { page } }) => {
+    await page.goto("/checks");
+    await using snapshot = await browser.newPage({
+      baseURL: page.url(), javaScriptEnabled: false, viewport: { width: 320, height: 812 },
+    });
+    await snapshot.goto("/checks?q=media&status=attention");
+    expect(await snapshot.locator("tr[data-check-id]").count()).toBe(1);
+    expect(await snapshot.locator(media).innerText()).toContain("Open #");
+    await snapshot.goto("/checks?q=media&status=up");
+    expect(await snapshot.locator("tr[data-check-id]").count()).toBe(0);
+    expect(await snapshot.getByText("No checks match the active filters.").isVisible()).toBe(true);
+    await snapshot.getByRole("link", { name: "Clear filters" }).click();
+    expect(await snapshot.locator("tr[data-check-id]").count()).toBe(4);
+    const incident = await snapshot.locator(media + ' a[href^="/incidents/"]').getAttribute("href");
+    for (const route of ["/checks", "/checks/api", incident!, "/reporting/agents", "/reporting/sources"]) {
+      await snapshot.goto(route);
+      await snapshot.evaluate(() => document.fonts.ready.then(() => undefined));
+      const widths = await snapshot.locator("main .table-scroll:visible").evaluateAll(tables =>
+        tables.map(table => table.scrollWidth - table.clientWidth),
+      );
+      expect(widths.length, route).toBeGreaterThan(0);
+      expect(Math.max(...widths), route).toBeLessThanOrEqual(1);
+      expect(await snapshot.evaluate(() => document.documentElement.scrollWidth), route).toBeLessThanOrEqual(320);
+    }
+  }, timeout);
+
+  it("fits resource filters together on a tablet and marks primary links at rest", async ({ resources: { page } }) => {
+    await page.setViewportSize({ width: 768, height: 844 });
+    await visit(page, "/resources");
+    const tops = await page.locator(".toolbar input, .toolbar select").evaluateAll(controls =>
+      controls.map(control => Math.round(control.getBoundingClientRect().top)),
+    );
+    expect(tops).toHaveLength(3);
+    expect(new Set(tops).size).toBe(1);
+    await visit(page, "/checks");
+    const check = page.locator("tr[data-check-id] th a").first();
+    expect(await check.evaluate(a => getComputedStyle(a).textDecorationLine)).toBe("underline");
+  }, timeout);
+
+  it("keeps report times open and focused when the live table arrives", async ({ dashboard: { page } }) => {
+    const row = page.locator(media);
+    await duringRead(page, "**/api/v1/sources", () => page.goto("/reporting/sources"), async () => {
+      await page.setViewportSize({ width: 768, height: 844 });
+      await row.locator("summary").press("Enter");
+      const observed = row.locator('[data-field="Observed"]');
+      expect(await observed.isVisible()).toBe(true);
+      expect(await observed.evaluate(el => {
+        const table = el.closest(".table-scroll")!;
+        return el.scrollWidth <= el.clientWidth && table.scrollWidth <= table.clientWidth;
+      })).toBe(true);
+    });
+    const toggle = row.getByRole("button");
+    await toggle.waitFor();
+    expect(await toggle.evaluate(focused)).toBe(true);
+    expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(await row.locator('[data-field="Observed"]').isVisible()).toBe(true);
+  }, timeout);
+
   it("preserves Clear filters focus when live controls replace server links", async ({ resources: { page } }) => {
-    for (const route of ["/reporting/agents", "/reporting/sources", "/resources"]) {
-      const api = "**/api/v1/" + route.split("/").at(-1);
+    for (const route of ["/reporting/agents", "/reporting/sources", "/resources", "/checks"]) {
+      const api = route === "/checks" ? "**/api/v1/status?view=summary" : "**/api/v1/" + route.split("/").at(-1);
       await duringRead(page, api, () => page.goto(route + "?q=ar"), async () => {
         await page.getByRole("link", { name: "Clear filters" }).focus();
       });
@@ -314,7 +372,8 @@ describe("Embedded dashboard in Chromium", () => {
       await stamp.waitFor();
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const observed = await stamp.getAttribute("datetime");
-      expect(await stamp.innerText()).toBe(observed!.replace("T", " ").replace("Z", " UTC"));
+      expect(observed).toMatch(/\.\d{3}Z$/);
+      expect(await stamp.innerText()).toBe(observed!.slice(0, 19).replace("T", " ") + " UTC");
       expect(await stamp.evaluate(time => {
         const cell = time.closest("td")!;
         return cell.scrollWidth <= cell.clientWidth;
@@ -761,7 +820,7 @@ describe("Embedded dashboard in Chromium", () => {
         const link = nas.getByRole("link", { name: "backup" });
         await duringRead(page, "**/api/v1/sources", () => page.goto("/reporting/sources"), async () => {
           await page.setViewportSize({ width: 768, height: 844 });
-          const delivery = await nas.locator("summary").evaluate(el => {
+          const delivery = await nas.locator(":scope > details > summary").evaluate(el => {
             const owner = el.querySelector("span[data-owner]")!;
             const box = el.getBoundingClientRect();
             const stamp = owner.getBoundingClientRect();
@@ -770,7 +829,7 @@ describe("Embedded dashboard in Chromium", () => {
           expect(delivery.overflow).toBeLessThanOrEqual(1);
           expect(delivery.gap).toBeGreaterThanOrEqual(8);
           await page.setViewportSize({ width: 390, height: 844 });
-          await nas.locator("summary").tap();
+          await nas.locator(":scope > details > summary").tap();
           await link.focus();
           await link.evaluate(element => element.scrollIntoView({ block: "center" }));
           await submit(address, source, [{ ...job, run_id: "again", observed_at_ms: Date.now(), outcome: "failure" }]);
@@ -780,7 +839,7 @@ describe("Embedded dashboard in Chromium", () => {
         expect(await link.evaluate(inViewport)).toBe(true);
 
         const unseen = page.locator('[data-source="app-0"]');
-        await unseen.locator("summary").tap();
+        await unseen.locator(":scope > details > summary").tap();
         await page.setViewportSize({ width: 320, height: 844 });
         const session = await page.context().newCDPSession(page);
         await session.send("Page.setFontSizes", { fontSizes: { standard: 32 } });
@@ -936,6 +995,15 @@ describe("Embedded dashboard in Chromium", () => {
     }
   }, timeout);
 
+  it("preserves selected check badges when the live report arrives", async ({ dashboard: { page } }) => {
+    const api = "**/api/v1/checks/media-volume/history?limit=100";
+    for (const [field, text] of [["kind", "Report"], ["outcome", "Down"]] as const) {
+      const badge = page.locator('.detail-badges [data-field="' + field + '"]');
+      await selectBeforeLoad(page, "/checks/media-volume", api, badge, text);
+      expect(await badge.evaluate(el => el.contains(getSelection()?.anchorNode ?? null))).toBe(true);
+    }
+  }, timeout);
+
   it("keeps a setting selected when the live detail replaces the server snapshot", async ({ dashboard: { page } }) => {
     const loaded = "**/api/v1/checks/api/history?limit=100";
     await duringRead(page, loaded, () => page.goto("/checks/api"), async () => {
@@ -969,6 +1037,20 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await toggle.getAttribute("aria-expanded")).toBe("true");
     await toggle.press("Enter");
     expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+  }, timeout);
+
+  it("holds selected uptime across ticks and catches up after release", async ({ dashboard: { page } }) => {
+    await page.clock.install({ time: Date.now() });
+    await visit(page, "/");
+    const uptime = page.locator(".server-meta span span");
+    const text = await uptime.innerText();
+    expect(text).not.toBe("");
+    await uptime.evaluate(el => getSelection()!.selectAllChildren(el));
+    await page.clock.runFor(2_000);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe(text);
+    await page.evaluate(() => getSelection()?.removeAllRanges());
+    await page.clock.runFor(1_000);
+    expect(await uptime.innerText()).not.toBe(text);
   }, timeout);
 
   it("keeps a partial incident timestamp selection while other clocks advance", async ({ dashboard: { page } }) => {

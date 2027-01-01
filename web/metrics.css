@@ -5,8 +5,17 @@
   [data-vigilo-overview] {
     min-height: max(28rem, 100svh - 11rem);
   }
+  noscript:has(p) + .skeleton,
+  .banner:not([hidden]) + main .skeleton {
+    display: none;
+  }
   [data-vigilo-overview] .skeleton {
     min-height: inherit;
+    color: var(--color-muted);
+    > * {
+      @apply mt-[1.4rem] h-12 rounded-[.35rem] last:w-[74%];
+      background: var(--color-subtle);
+    }
     > :first-child {
       height: 5rem;
     }

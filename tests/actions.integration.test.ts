@@ -883,7 +883,7 @@ it.each(["success", "failure", "restart"] as const)(
         expect(attempts).not.toBeNull();
         expect(html).toContain("data-owner='attempt:" + attempts![1] + ":1'");
         expect(html).toContain("<td>#1</td>");
-        expect(html).toContain("<td>200</td>");
+        expect(html).toContain("<td data-caption='HTTP'>200</td>");
       }, { timeout: 25_000 });
 
       if (outcome === "restart") {

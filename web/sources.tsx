@@ -256,6 +256,15 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       <span>Last report</span>
     </div>
   );
+  const noSources = (
+    <p>
+      No sources configured.{" "}
+      <a href="https://vigilo.syed.page/reference/server/#register-a-reporting-source" rel="noopener noreferrer">
+        Register a reporting source
+      </a>
+    </p>
+  );
+  const noMatch = <p>No sources match the active filter.</p>;
   let checkQuery = "";
   function render(filtered = false) {
     if (!sources || !host) return;
@@ -304,23 +313,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     });
     sections = next;
     if (groups.length > 4) groups.unshift(header);
-    if (!groups.length)
-      groups.push(
-        <p>
-          {sources.length ? (
-            "No sources match the active filter."
-          ) : (
-            <span>
-              No sources configured.{" "}
-              <a
-                href="https://vigilo.syed.page/reference/server/#register-a-reporting-source"
-                rel="noopener noreferrer">
-                Register a reporting source
-              </a>
-            </span>
-          )}
-        </p>,
-      );
+    if (!groups.length) groups.push(sources.length ? noMatch : noSources);
     if (!mounted) {
       host.before(toolbar);
       host.replaceChildren();

@@ -20,7 +20,7 @@ export function dateFormats(locale?: string, timeZone?: string) {
       zone,
     };
   } catch {
-    const utc = (ms: number) => new Date(ms).toISOString() + " UTC";
+    const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ") + " UTC";
     return { axis: utc, dated: utc, full: utc, zone: "UTC" };
   }
 }

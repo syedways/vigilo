@@ -111,6 +111,8 @@ th > a:first-child,
 .event > .history-header > a {
   @apply text-ink hover:text-brand;
   font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 [data-check-ext] a {
   @apply inline-block text-[.81rem];
@@ -133,14 +135,6 @@ tr:has([aria-current]) {
 .group details + details,
 .event + .event {
   border-top: var(--rule);
-}
-.skeleton {
-  @apply min-h-76 text-muted;
-  @apply *:mt-[1.4rem] *:h-12 *:rounded-[.35rem] *:bg-subtle *:last:w-[74%];
-}
-noscript:has(p) + .skeleton,
-.banner:not([hidden]) + main .skeleton {
-  display: none;
 }
 [data-vigilo-sources] {
   display: contents;
@@ -250,7 +244,7 @@ body:not(:has(.skeleton)) .landscape {
   min-height: 2.5rem;
 }
 .toolbar input {
-  @apply flex-[1_1_12rem] tablet:basis-full;
+  @apply flex-[1_1_12rem];
 }
 .toolbar select {
   @apply text-ellipsis phone:flex-[1_1_8rem];

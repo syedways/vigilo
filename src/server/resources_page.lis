@@ -24,9 +24,9 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
     </p>
     {{if .Series}}
     <div class='table-scroll' data-focus='resource-history' tabindex='0'>
-      <table>
+      <table class='snapshot'>
         <thead><tr><th scope='col'>Measurement</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
-        <tbody>{{range .Series}}<tr><th scope='row'>{{.Label}}</th><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
+        <tbody>{{range .Series}}<tr><th scope='row'>{{.Label}}</th><td data-caption='Minimum'>{{.Minimum}}</td><td data-caption='Mean'>{{.Mean}}</td><td data-caption='Maximum'>{{.Maximum}}</td><td data-caption='Readings'>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
       </table>
     </div>
     <p>Each bucket contributes its last reading. Gaps are excluded.</p>
@@ -53,9 +53,9 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
           <th scope='row'><a data-focus='open:{{.Id}}' href='/resources/{{.Id}}{{$.RowQuery}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
           {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks/{{.}}{{$.CheckQuery}}'>{{.}}</a></div>{{end}}</div></th>
           <td data-label='Observed'>
-            {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}<time datetime='{{.Observed}}'>{{.DisplayTime}} UTC</time>{{end}}
+            {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}{{template \"stamp\" .Observed}}{{end}}
           </td>
-          <td>
+          <td{{if .Observed}} data-version='{{.Observed}}'{{end}}>
             {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='/checks/{{.Id}}{{$.CheckQuery}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{if eq .Status \"Stale\"}}Last report · {{end}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
             {{if .Readings}}<div class='resource-measures grid gap-3'>
               {{$id := .Id}}{{range .Readings}}
@@ -95,7 +95,6 @@ pub struct ResourceRow {
   pub services: Slice<string>,
   pub status: string,
   pub observed: string,
-  pub display_time: string,
   pub warning: string,
   pub readings: Slice<ResourceValue>,
 }
@@ -278,9 +277,6 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     status,
     warning: info.warning,
     observed: info.observed_at_ms.map_or("", format_utc_timestamp),
-    display_time: info.observed_at_ms.map_or("", |at| {
-      time.UnixMilli(at).UTC().Format("2006-01-02 15:04:05.000")
-    }),
     readings,
   }
 }

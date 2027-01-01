@@ -24,7 +24,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(tokyo.zone).toBe("Asia/Tokyo");
   expect(dateFormats("en", "Etc/UTC").zone).toBe("UTC");
   expect(dateFormats("en", "invalid").zone).toBe("UTC");
-  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
+  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01 04:00:00 UTC");
 });
 
 describe("Live Sources", () => {
@@ -447,6 +447,10 @@ describe("Live Sources", () => {
       response = jsonResponse({ sources: [] });
       await live.refresh();
       expect(ui.main.textContent).toContain("No sources configured.");
+      const register = ui.get("a", ui.main);
+      register.focus();
+      await live.refresh();
+      expect(document.activeElement).toBe(register);
       response = jsonResponse({ sources: [nas, unused] });
       await live.refresh();
       expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);

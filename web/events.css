@@ -6,9 +6,6 @@
 @source not inline("filter blur visible table hidden sr-only text-muted text-soft");
 
 @layer components {
-  [id^="history-"] table:not(.records) {
-    min-width: 51rem;
-  }
   [id^="history-"] .records {
     @container (width >= 16rem) {
       grid-template-columns: max-content minmax(4.6rem, 1fr) 1.3fr;
@@ -161,12 +158,5 @@
         padding-block: 0.15rem;
       }
     }
-  }
-  .incident-history > .table-scroll table {
-    min-width: 66rem;
-  }
-  .incident-history > .table-scroll th,
-  .incident-history > .table-scroll td:nth-child(3) {
-    overflow-wrap: normal;
   }
 }

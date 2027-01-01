@@ -781,7 +781,7 @@ describe("Checks dashboard", () => {
       expect(first.getAttribute("href")).toBe("/checks/probe-10?sort=name");
       expect(target.getAttribute("href")).toBe("https://example.org/");
       expect(duration().textContent).toBe((3 + index) + " ms");
-      expect(duration().dataset.version).toBe("server:" + (6 + index));
+      expect(duration().dataset.version).toBe("server:" + new Date(6 + index).toISOString());
     }
     failures[11]!.latest = { ...timeout(6), duration_ms: 4 };
     await live.refresh();

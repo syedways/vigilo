@@ -119,7 +119,8 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(check.latest).toMatchObject({ outcome: "skipped", reason: null, result: next });
     expect((await read("/checks/backup/history")).samples[0]).toEqual({ ...check.latest, id: expect.any(Number) });
     const skippedPage = (await request(address, "/checks/backup", admin)).body;
-    expect(skippedPage).toContain("<strong data-field='outcome' data-version='" + check.latest.source + ":" + check.latest.checked_at_ms + "'>Skipped</strong>");
+    const version = [check.latest.source, new Date(check.latest.checked_at_ms).toISOString(), next.run_id].join(":");
+    expect(skippedPage).toContain("<strong data-field='outcome' data-version='" + version + "'>Skipped</strong>");
     expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
   });
 });

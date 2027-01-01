@@ -309,8 +309,8 @@ const SOURCES_CONTENT = "{{define \"content\"}}
   <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last report · </span>{{if .Received.Iso}}{{template \"report_stamp\" .Received}}{{else}}Never seen{{end}}</span>
 </summary>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
-<table aria-labelledby='reports-for-{{.Id}}'>
-<thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Observed</th><th scope='col'>Received</th><th scope='col'>Last success</th><th scope='col'>Report due</th><th scope='col'>Success due</th></tr></thead>
+<table class='snapshot' aria-labelledby='reports-for-{{.Id}}'>
+<thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Times</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
 <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed.Iso}}'{{end}}>
   <th scope='row'><a data-focus='report:{{.Id}}' href='/checks/{{.Id}}{{$.CheckQuery}}'>{{.Id}}</a><small class='collector'> {{if .Collector}}{{.Collector}}{{else}}Job{{end}}</small>
@@ -319,12 +319,17 @@ const SOURCES_CONTENT = "{{define \"content\"}}
       {{- if .Stale}}<span data-tone='warn'>Success overdue</span>{{end -}}
     </div>{{end -}}
   </th>
-  <td>{{.Outcome}}</td><td data-field='Latest run'>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
-  <td data-field='Observed'>{{template \"report_stamp\" .Observed}}</td>
-  <td data-field='Received'>{{template \"report_stamp\" .Received}}</td>
-  <td data-field='Last success'>{{template \"report_stamp\" .Success}}</td>
-  <td data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue.Iso}}{{template \"report_stamp\" .ReportDue}}{{else}}Not set{{end}}</td>
-  <td data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue.Iso}}{{template \"report_stamp\" .SuccessDue}}{{else}}Not set{{end}}</td>
+  <td>{{.Outcome}}</td><td data-field='Latest run'{{if not .Run}} class='blank'{{end}}>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'{{if not .Evidence}} class='blank'{{end}}>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
+  <td><details>
+    <summary data-focus='fields:{{.Id}}' aria-label='Times for {{.Id}}'>Times</summary>
+    <dl>
+      <dt>Observed</dt><dd data-field='Observed'>{{template \"report_stamp\" .Observed}}</dd>
+      <dt>Received</dt><dd data-field='Received'>{{template \"report_stamp\" .Received}}</dd>
+      <dt>Last success</dt><dd data-field='Last success'>{{template \"report_stamp\" .Success}}</dd>
+      <dt>Report due</dt><dd data-field='Report due'{{if .Missing}} data-overdue{{end}}>{{if .ReportDue.Iso}}{{template \"report_stamp\" .ReportDue}}{{else}}Not set{{end}}</dd>
+      <dt>Success due</dt><dd data-field='Success due'{{if .Stale}} data-overdue{{end}}>{{if .SuccessDue.Iso}}{{template \"report_stamp\" .SuccessDue}}{{else}}Not set{{end}}</dd>
+    </dl>
+  </details></td>
 </tr>
 {{end}}</tbody></table></div>
 </details>

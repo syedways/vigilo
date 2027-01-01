@@ -640,7 +640,12 @@ export function CheckDetailPanel({
   const latestReport = detail?.latest?.result;
   const collector = (latestReport ?? samples.find((s) => s.result)?.result)?.collector;
   const evidence = latestReport && reportEvidence(latestReport);
-  const observation = { "data-version": [latest?.source, latest?.checked_at_ms, latestReport?.run_id].join(":") };
+  const revision = (id: string, at?: number | null) => id + ":" + (at == null ? "" : new Date(at).toISOString());
+  const observation = {
+    "data-version": latest
+      ? revision(latest.source, latest.checked_at_ms) + (latestReport ? ":" + latestReport.run_id : "")
+      : "",
+  };
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
   const outcomeTone = incident && latest?.outcome === "up" ? "warn" : checkOutcomeTone(source);
 
@@ -680,7 +685,7 @@ export function CheckDetailPanel({
           {source.name}
         </h2>
         <div class="detail-badges">
-          <span {...observation} class="pill" data-tone={outcomeTone}>
+          <span {...observation} data-field="outcome" class="pill" data-tone={outcomeTone}>
             {outcomeText}
           </span>
           {incident && detail && (
@@ -689,7 +694,7 @@ export function CheckDetailPanel({
             </a>
           )}
           {source.name !== source.id && <code class="detail-id">{source.id}</code>}
-          <span>{kindLabel(source.kind)}</span>
+          <span data-field="kind">{kindLabel(source.kind)}</span>
           {collector && <span>{collector}</span>}
           {source.group && <span>{source.group}</span>}
           <span class="flow">
@@ -734,7 +739,7 @@ export function CheckDetailPanel({
               "Runner",
               guestLink(guest.runner),
               " ",
-              <span data-version={guest.runner + ":" + guest.observed_at_ms}>
+              <span data-version={revision(guest.runner, guest.observed_at_ms)}>
                 {guest.state === "missing" ? "missing host evidence" : guest.state}
               </span>,
             )}
@@ -745,7 +750,7 @@ export function CheckDetailPanel({
                 "Service",
                 guestLink(service.id, service.name),
                 " ",
-                <span data-version={service.id + ":" + service.latest?.checked_at_ms}>
+                <span data-version={revision(service.id, service.latest?.checked_at_ms)}>
                   {checkOutcomeLabel(service, inStartupGrace)}
                 </span>,
               ),

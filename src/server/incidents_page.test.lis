@@ -358,7 +358,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   for number in [1, 2] {
     let attempt = row(body, f"attempt:{notification_id}:{number}")
     assert attempt.contains("Retryable error")
-    assert attempt.contains("<td>503</td>")
+    assert attempt.contains("<td data-caption='HTTP'>503</td>")
     assert strings.Count(attempt, "http_status") == 1
     assert !attempt.contains("HTTP 503")
   }

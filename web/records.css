@@ -75,12 +75,20 @@
   }
 }
 /* Keep server-rendered tables readable until the live controls are available. */
-table:not(.records) {
+@container (width >= 42rem) {
+  .snapshot td {
+    min-width: 6rem;
+  }
+  .snapshot :is(time, thead th) {
+    white-space: nowrap;
+  }
+  .snapshot [data-field="detail"] {
+    min-width: 10rem;
+  }
+}
+:where(table:not(.records)) {
   :is(td, th) {
     @apply px-3 py-[.6rem] align-middle;
-  }
-  td {
-    min-width: 6rem;
   }
   tbody :is(th, td) {
     height: 3.5rem;
@@ -89,12 +97,26 @@ table:not(.records) {
     border-top: var(--rule);
   }
 }
-table:not(.records) :is(time, thead th) {
-  white-space: nowrap;
-}
-table:not(.records) [data-field="detail"] {
-  min-width: 10rem;
-}
-main > .table-scroll table {
-  min-width: 42rem;
+@container (width < 42rem) {
+  .snapshot .blank {
+    display: none;
+  }
+  .snapshot thead {
+    @apply absolute size-px overflow-hidden;
+    clip-path: inset(50%);
+  }
+  .snapshot tbody tr {
+    @apply flex flex-wrap items-baseline gap-x-3 p-2;
+    + tr {
+      border-top: var(--rule);
+    }
+    > * {
+      @apply min-w-0 h-auto p-0;
+      border: 0;
+    }
+  }
+  .snapshot [data-caption]::before {
+    content: attr(data-caption) " ";
+    color: var(--color-muted);
+  }
 }
