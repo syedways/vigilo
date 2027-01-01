@@ -1,13 +1,13 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 import { type Child, h } from "./dom";
-import { clearFilters, DataTable, setFilter, sourceHref, viewParams } from "./controls";
+import { clearFilters, DataTable, detailId, setFilter, sourceHref, viewParams } from "./controls";
 import { viewFilters } from "./origin";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
 import { rememberView } from "./selection";
 import { countLabel } from "./shell";
-import { localizeTimes, relative, time } from "./time";
+import { localizeTimes, relativeTime, time } from "./time";
 import {
   type Metric,
   type Resource,
@@ -249,7 +249,7 @@ function detailView(
   link: Link,
   inspection: Inspection | undefined,
   inspected: Set<string>,
-  checkPrefix: string,
+  checkQuery: string,
   remember: (value?: Inspection) => void,
 ) {
   const series = order.flatMap((key) => data.series.filter((s) => s.metric === key));
@@ -298,7 +298,7 @@ function detailView(
         {row.observed_at_ms !== null && time(row.observed_at_ms)}
       </p>
       <p>
-        <a href={checkPrefix + row.id} data-focus="resource-check">
+        <a href={"/checks/" + row.id + checkQuery} data-focus="resource-check">
           Check diagnostics
         </a>
         {" · "}
@@ -307,7 +307,7 @@ function detailView(
         </a>
         {row.services.map((service) => [
           " · ",
-          <a data-focus={"service:" + service} href={checkPrefix + service}>
+          <a data-focus={"service:" + service} href={"/checks/" + service + checkQuery}>
             Service {service}
           </a>,
         ])}
@@ -365,7 +365,7 @@ function detailView(
 
 function comparison(
   rows: Resource[],
-  checkPrefix: string,
+  checkQuery: string,
   link: Link,
   id: string,
   size: WindowSize,
@@ -398,7 +398,7 @@ function comparison(
                 )}
                 {row.services.map((service) => (
                   <div>
-                    <a data-focus={"row-service:" + service} href={checkPrefix + service}>
+                    <a data-focus={"row-service:" + service} href={"/checks/" + service + checkQuery}>
                       {service}
                     </a>
                   </div>
@@ -406,11 +406,14 @@ function comparison(
               </div>
             </th>
             <td data-label="Observed">
-              {stamp(row)} {row.observed_at_ms !== null && relative(row.observed_at_ms, true)}
+              {stamp(row)} {row.observed_at_ms !== null && observedAge(row.observed_at_ms)}
             </td>
             <td data-version={row.observed_at_ms}>
               {(row.warning || gap(row)) && (
-                <a data-focus={"check:" + row.id} href={checkPrefix + row.id} class={row.warning && "resource-warning"}>
+                <a
+                  data-focus={"check:" + row.id}
+                  href={"/checks/" + row.id + checkQuery}
+                  class={row.warning && "resource-warning"}>
                   {row.stale && row.warning && "Last report · "}
                   {row.warning || "Check diagnostics"}
                 </a>
@@ -424,10 +427,18 @@ function comparison(
   );
 }
 
+function observedAge(ms: number) {
+  const stamp = time(ms);
+  stamp.dataset.relative = String(ms);
+  stamp.toggleAttribute("data-compact", true);
+  stamp.textContent = relativeTime(ms, Date.now(), true);
+  return stamp;
+}
+
 function requested(doc: Document) {
   const params = viewParams(doc);
   const size = params.get("window");
-  return { id: params.get("resource") || "", size: named(windows, size) ? size : ("24h" as const) };
+  return { id: detailId(doc), size: named(windows, size) ? size : ("24h" as const) };
 }
 
 function select(doc: Document, name: string, options: Record<string, string>) {
@@ -497,16 +508,15 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
   restoreControls();
 
   const link: Link = (id, metric, windowSize, focus, body, current) => {
-    const params = viewParams(doc);
+    const params = viewFilters(viewParams(doc), "resources");
     for (const [key, val] of [
-      ["resource", id],
       ["metric", metric],
       ["window", id && windowSize !== "24h" ? windowSize : ""],
     ] as const) {
       if (val) params.set(key, val);
       else params.delete(key);
     }
-    const href = "/resources" + (params.size ? "?" + params.toString() : "");
+    const href = "/resources" + (id && "/" + id) + (params.size ? `?${params}` : "");
     return (
       <a
         href={href}
@@ -532,7 +542,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     );
   };
 
-  function renderList(state: Snapshot, inspected: Set<string>, checkPrefix: string) {
+  function renderList(state: Snapshot, inspected: Set<string>, checkQuery: string) {
     const query = search.value.trim().toLowerCase();
     const order = named(sortOptions, sort.value) ? sort.value : "source";
     clear.toggleAttribute("hidden", !scope.value && !search.value);
@@ -579,7 +589,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       .join(" · ");
     if (rows.length) {
       const table = (items: Resource[], group?: string) =>
-        comparison(items, checkPrefix, link, state.id, state.size, order, scope.value, group);
+        comparison(items, checkQuery, link, state.id, state.size, order, scope.value, group);
       const body =
         !groups.size || (groups.size === 1 && rows.length === total)
           ? table(rows)
@@ -655,8 +665,9 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     }));
     const filters = viewFilters(viewParams(doc), "resources");
     filters.set("from", "resources");
+    if (state.id) filters.set("resource", state.id);
     filters.sort();
-    const checkPrefix = `/checks?${filters}&check=`;
+    const checkQuery = `?${filters}`;
     if (!toolbar.isConnected) host.replaceChildren(detailHost, toolbar, summary, results);
     if (updateDetail) {
       if (state.detail && row) {
@@ -670,7 +681,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
             link,
             inspection,
             inspected,
-            checkPrefix,
+            checkQuery,
             (i) => {
               inspection = i;
             },
@@ -683,7 +694,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
       } else detailHost.replaceChildren();
       if (!state.detail?.series.length) inspection = undefined;
     }
-    if (updateList) renderList(state, inspected, checkPrefix);
+    if (updateList) renderList(state, inspected, checkQuery);
     listKey = list;
     detailKey = detail;
     restore(

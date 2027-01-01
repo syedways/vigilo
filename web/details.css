@@ -1,10 +1,10 @@
 .check-detail {
-  @apply *:min-w-0 wide:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)];
+  @apply items-start *:min-w-0;
 }
 .check-detail dl > div {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
   border-top: var(--rule);
-  @apply grid items-baseline gap-[.8rem] py-[.8rem] phone:gap-2;
+  @apply grid items-baseline gap-x-[.8rem] gap-y-1 py-2 phone:gap-x-2;
 }
 .check-detail dl:not(.latest) {
   margin-top: 1rem;

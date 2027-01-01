@@ -330,7 +330,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   let assert [Measurement { metric: "temperature", .. }] = resource.measurements
 
   // a delayed sample commits between the inventory read and the selected chart.
-  let params = url.ParseQuery("resource=web")?
+  let params = url.ParseQuery("")?
   let history = History {
     db,
     reports: Some(storage.new_report_reader()),
@@ -344,13 +344,15 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
     committed = record(1300, 44000).is_ok()
     time.UnixMilli(1350)
   }
-  let assert Ok(page) = resources_page(h, ctx, params, capture)
+  let assert Ok(page) = resources_page(h, ctx, "web", params, capture)
   assert committed
   let assert [ResourceGroup { rows: [row], .. }] = page.groups
   assert row.observed == format_utc_timestamp(1200)
   let assert [series] = page.series
   assert series.maximum == "42°C"
-  let assert Ok(next) = resources_page(h, ctx, params, || time.UnixMilli(1350))
+  let assert Ok(next) = resources_page(h, ctx, "web", params, || time.UnixMilli(
+    1350,
+  ))
   let assert [ResourceGroup { rows: [updated], .. }] = next.groups
   assert updated.observed == format_utc_timestamp(1300)
   let assert [refreshed] = next.series

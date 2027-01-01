@@ -284,7 +284,7 @@
       .collector,
       .report-dash,
       [data-unseen] [data-label="Last contact"],
-      [data-unreported] [data-label="Last success"] {
+      [data-label="Last success"]:not(:has(time)) {
         display: none;
       }
       tr:first-child {

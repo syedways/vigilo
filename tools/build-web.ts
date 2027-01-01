@@ -31,7 +31,7 @@ export const builtAssets = new Map<string, string>();
 const runtime: Bun.BunPlugin = {
   name: "shared-runtime",
   setup(build) {
-    build.onResolve({ filter: /^\.\/(dom|live|selection|time|shell|disclosure)$/ }, () => ({ path: "./runtime.js", external: true }));
+    build.onResolve({ filter: /^\.\/(dom|live|selection|time|shell|disclosure|list-return)$/ }, () => ({ path: "./runtime.js", external: true }));
   },
 };
 

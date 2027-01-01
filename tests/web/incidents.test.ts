@@ -138,7 +138,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("shows clock differences for open and recovered incidents without clamping to zero", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/1");
     const form = ui.get("form");
     const input = ui.get<HTMLInputElement>("[name=check]");
     const future = Date.now() + 60_000;
@@ -173,7 +173,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("keeps later failures distinct from the opening transition", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const item = { ...incident, last_evidence_at_ms: 1000 };
     const step = {
       ...evidenceFields, check_id: "backup", id: 10, incident_id: 4, reason: "missing_report",
@@ -196,7 +196,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("shares a recovery time while retaining an earlier observation on a delayed report", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const item = {
       ...recovered, last_success_at_ms: 2000, consecutive_failures: 0, consecutive_successes: 2,
     };
@@ -219,7 +219,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("uses the recovery timeline for matching evidence and preserves a different last failure", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const probe = { ...evidenceFields, check_id: "api", incident_id: 4, source: "server" };
     const opening = {
       ...probe, id: 10, occurred_at_ms: 1000, from_state: "pending", to_state: "firing",
@@ -256,7 +256,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("accepts extra incident fields but rejects unknown action counters", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const item = { ...firing, new_field: true };
     let counts: Record<string, number> = {};
     const live = ui.start(incidentApi({
@@ -434,7 +434,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("distinguishes historical suppression, active group maintenance and removed checks", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const maintenance = { reason: null, starts_at_ms: null, ends_at_ms: now, expired: false, checks: ["backup"], groups: [] };
     let removed = false;
     const live = ui.start(incidentApi({
@@ -449,7 +449,7 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     expect(ui.main.textContent).toContain("Silenced then by old");
     expect(ui.main.textContent).toContain("Maintenance now · new");
-    expect(ui.get("#incident-check-4").getAttribute("href")).toBe("/checks?check=backup");
+    expect(ui.get("#incident-check-4").getAttribute("href")).toBe("/checks/backup");
     removed = true;
     await live.refresh();
     expect(ui.main.textContent).toContain("Removed check");
@@ -458,7 +458,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("validates only the requested incident and its actions and retains the last consistent detail", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/2");
     const message = { ...alert, incident_id: 2 };
     const executions = actions.map(row => ({ ...row, incident_id: 2 }));
     const step = { ...selected, id: 100, incident_id: 2, occurred_at_ms: now, from_state: "pending", to_state: "firing" };
@@ -505,7 +505,7 @@ describe("Incidents dashboard", () => {
       Object.assign(row, before);
     }
     await refreshAndExpect(live, "Live");
-    expect(ui.main.querySelector("#incident-check-2")?.getAttribute("href")).toBe("/checks?check=backup");
+    expect(ui.main.querySelector("#incident-check-2")?.getAttribute("href")).toBe("/checks/backup");
     const text = ui.main.textContent;
     expect(ui.get('[data-owner="notification:7"] .pill').dataset.tone).toBe("bad");
     expect(ui.get('[data-owner="automation:1"]').textContent).toContain("HTTP GET");
@@ -522,7 +522,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("retains paused attempt history through expansion errors and duplicate rows", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/2");
     const sample = { ...result, notification_id: 7 };
     const attemptsPage = [
       { ...sample, id: 8, attempt_number: 3, attempted_at_ms: now + 200, outcome: "sent",
@@ -554,8 +554,8 @@ describe("Incidents dashboard", () => {
     expect(Array.from(failed.children, cell => cell.textContent).slice(-3)).toEqual(["Retryable error", "502", "http_status"]);
     expect(requests.slice(beforeExpand)).toEqual(["/api/v1/notifications/7/attempts"]);
     expect(ui.main.textContent).not.toContain("newer-attempt");
-    ui.triggerPopState("/incidents?incident=2#main-content");
-    ui.triggerPopState("/incidents?incident=2");
+    ui.triggerPopState("/incidents/2#main-content");
+    ui.triggerPopState("/incidents/2");
     await nextTurn();
     expect(requests).toHaveLength(beforeExpand + 1);
     expectDetail(2);
@@ -597,7 +597,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("cancels a pending route when an open attempt history loses authorization", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/2");
     const attempts = Promise.withResolvers<Response>();
     const agents = Promise.withResolvers<Response>();
     let pending: AbortSignal | null | undefined;
@@ -627,13 +627,13 @@ describe("Incidents dashboard", () => {
     expect(ui.main.hasAttribute("aria-busy")).toBe(false);
     agents.resolve(jsonResponse({ captured_at_ms: now, agents: [] }));
     await nextTurn();
-    expect(window.location.pathname).toBe("/incidents");
+    expect(window.location.pathname).toBe("/incidents/2");
     expect(ui.get("main").childNodes).toHaveLength(0);
     expect(ui.live.dataset.state).toBe("unauthorized");
   });
 
   it("cancels an attempt read on navigation and pages each history independently", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/2");
     let delayedAttempt: AbortSignal | undefined;
     const { live, requests } = startHistory(ui, {
       "/api/v1/notifications/7/attempts": async (_, { signal }) => {
@@ -668,7 +668,7 @@ describe("Incidents dashboard", () => {
     expect(ui.get("#incident-list h2").textContent).toBe("Open incidents 1 on this page");
     const list = window.location.href;
     const row = ui.get("#incident-1");
-    expect(row.getAttribute("href")).toBe("/incidents?state=firing&cursor=old%2B&incident=1");
+    expect(row.getAttribute("href")).toBe("/incidents/1?state=firing&cursor=old%2B");
     await clickAndWait(row);
     expectDetail(1);
     expect(ui.main.querySelector("#incident-list")).toBeNull();
@@ -771,7 +771,7 @@ describe("Incidents dashboard", () => {
     expect(ui.get(".crumb").hidden).toBe(true);
     retry = true;
     await clickAndWait(get("button", ui.banner));
-    expect(window.location.href).toBe("http://localhost" + list + "&incident=4");
+    expect(window.location.href).toBe("http://localhost" + list.replace("/incidents?", "/incidents/4?"));
     expect(ui.get("#incident-detail").textContent).toStartWith("#4 ");
     const top = ui.get<HTMLAnchorElement>(".crumb a");
     const bottom = ui.get<HTMLAnchorElement>(".list-return a");
@@ -787,7 +787,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("keeps expanded delivery evidence on failed pagination and ignores an obsolete denial", async () => {
-    const list = "http://localhost/incidents?incident=2";
+    const list = "http://localhost/incidents/2";
     using ui = createDomHarness("incidents", list);
     const obsolete = Promise.withResolvers<Response>();
     const older = mock<() => Promise<Response> | Response>(() => unavailable());
@@ -834,7 +834,7 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     const fields = () => ui.get("#incident-fields-4");
     const link = () => ui.get<HTMLAnchorElement>("#incident-4");
-    expect(link().href).toBe(list + "&incident=4");
+    expect(link().href).toBe(list.replace("/incidents?", "/incidents/4?"));
     fields().click();
     link().focus();
     await clickAndWait(link());
@@ -873,7 +873,7 @@ describe("Incidents dashboard", () => {
     "keeps focus on %s when taking over the server list", async selector => {
       using ui = createDomHarness("incidents", "http://localhost/incidents");
       ui.get("[data-vigilo-incidents]").insertAdjacentHTML("beforeend", `
-        <a id="incident-4" data-parent="4:backup:host:1000" href="?incident=4">4</a>
+        <a id="incident-4" data-parent="4:backup:host:1000" href="/incidents/4">4</a>
         <a id="older-firing" href="?cursor=old">Older</a>`);
       ui.get(selector).focus();
       ui.start(incidentApi({
@@ -886,9 +886,9 @@ describe("Incidents dashboard", () => {
     },
   );
 
-  it.each(["incident=01", "incident=0", "transition_cursor=x", "notif_cursor=x", "automation_cursor=x"])(
+  it.each(["/01", "/0", "?transition_cursor=x", "?notif_cursor=x", "?automation_cursor=x"])(
     "does not read a different incident or list for %s", async query => {
-      using ui = createDomHarness("incidents", "http://localhost/incidents?" + query);
+      using ui = createDomHarness("incidents", "http://localhost/incidents" + query);
       const read = mock(async () => unavailable());
       ui.start(read);
       await nextTurn();
@@ -898,7 +898,7 @@ describe("Incidents dashboard", () => {
   );
 
   it("keeps the last valid detail during page changes and never substitutes a default for an invalid ID", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/2");
     const { live } = startHistory(ui, {});
     await nextTurn();
     await clickAndWait(ui.get("#older-notifications"));
@@ -913,13 +913,13 @@ describe("Incidents dashboard", () => {
     expect(ui.main.querySelector("#attempts-7")).not.toBeNull();
 
     // Invalid selectors keep the last valid, explicitly identified evidence.
-    ui.triggerPopState("/incidents?incident=abc");
+    ui.triggerPopState("/incidents/abc");
     expectDetail(2);
     await live.refresh();
     expect(ui.live.textContent).toContain("Disconnected");
     expect(ui.banner.textContent).toContain("Showing the previous view");
     expectDetail(2);
-    ui.triggerPopState("/incidents?incident=2");
+    ui.triggerPopState("/incidents/2");
     await nextTurn();
     expectDetail(2);
     ui.triggerPopState("/incidents");
@@ -930,7 +930,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("protects paused navigation during interruptions, retries and access loss", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=3");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/3");
     const read = (id: number) => mock<() => Response | Promise<Response>>(() => jsonResponse({ ...selected, id }));
     const second = read(2);
     const third = read(3);
@@ -944,7 +944,7 @@ describe("Incidents dashboard", () => {
     }
     await nextTurn();
     const pause = get("button", ui.live);
-    ui.triggerPopState("/incidents?incident=2");
+    ui.triggerPopState("/incidents/2");
     await nextTurn();
     summary.mockImplementationOnce(unavailable);
     await refreshAndExpect(live, "Disconnected");
@@ -956,14 +956,14 @@ describe("Incidents dashboard", () => {
     ui.setVisibility("visible");
     await nextTurn();
     expect(ui.live.textContent).toContain("Live");
-    ui.triggerPopState("/incidents?incident=3");
+    ui.triggerPopState("/incidents/3");
     await clickAndWait(pause);
-    expect(window.location.href).toContain("incident=3");
+    expect(window.location.pathname).toBe("/incidents/3");
     expectDetail(2);
     expect(ui.main.inert).toBe(false);
     expect(ui.banner.textContent).toContain("Refresh to retry");
     summary.mockImplementationOnce(unavailable);
-    ui.triggerPopState("/incidents?incident=3");
+    ui.triggerPopState("/incidents/3");
     await nextTurn();
     expect(ui.banner.textContent).toContain("Refresh to retry");
     expectDetail(2);
@@ -974,11 +974,11 @@ describe("Incidents dashboard", () => {
     releaseRefresh();
     await retry;
     expectDetail(3);
-    ui.triggerPopState("/incidents?incident=2");
+    ui.triggerPopState("/incidents/2");
     await nextTurn();
     expectDetail(2);
     const releaseNavigation = holdNextRead(3, third);
-    ui.triggerPopState("/incidents?incident=3");
+    ui.triggerPopState("/incidents/3");
     await nextTurn();
     expectDetail(2);
     expect(ui.main.inert).toBe(true);
@@ -1026,7 +1026,7 @@ describe("Incidents dashboard", () => {
   ] as const;
 
   it("rechecks selected totals when an older notification page hides a recovery", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4&notif_cursor=older");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4?state=firing&notif_cursor=older");
     const opening = { ...transition, id: 1, from_state: "pending", to_state: "firing", occurred_at_ms: 1000 };
     const read = Promise.withResolvers<void>();
     let closed = false;
@@ -1076,7 +1076,7 @@ describe("Incidents dashboard", () => {
 
   for (const [evidence, path, counts, rows] of recoverySignals) {
     it("retries a selected incident when recovery appears in a " + evidence, async () => {
-      using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4");
+      using ui = createDomHarness("incidents", "http://localhost/incidents/4?state=firing");
       let closed = false;
       let rescheduling = false;
       let deadline = 2000;
@@ -1108,7 +1108,7 @@ describe("Incidents dashboard", () => {
   }
 
   it.each(["dispatch", "supersession"])("rechecks the reminder deadline after %s", async cause => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     let deadline = 2000;
     let reads = 0;
     const row = () => ({ ...firing, opened_at_ms: 500, last_evidence_at_ms: 1000, next_reminder_at_ms: deadline });
@@ -1137,7 +1137,7 @@ describe("Incidents dashboard", () => {
 
   it.each(["restart", "recovery"])(
     "rechecks an off-list pinned incident when an automation is abandoned on %s", async cause => {
-      using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&incident=4&transition_cursor=old");
+      using ui = createDomHarness("incidents", "http://localhost/incidents/4?state=firing&transition_cursor=old");
       let closed = false;
       let reads = 0;
       ui.start(incidentApi({
@@ -1160,7 +1160,7 @@ describe("Incidents dashboard", () => {
   );
 
   it("retries when selected action totals and detail disagree in either read order", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/1");
     let reads = 0;
     let staleSummary = true;
     let automationFailed = false;
@@ -1228,7 +1228,7 @@ describe("Incidents dashboard", () => {
   });
 
   it.each([401, 403])("clears incident evidence when expanding an attempt returns %i", async denied => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=1");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/1");
     let attemptReads = 0;
     ui.start(incidentApi({
       "/api/v1/incidents/1": () => jsonResponse({ ...firing, id: 1, check_name: "private", last_evidence_at_ms: 1000 }),
@@ -1255,7 +1255,7 @@ describe("Incidents dashboard", () => {
     ["detail", '[data-owner="detail:4"] [data-field="detail"]'],
     ["notification", '[data-owner="notification:7"] [data-field="detail"]'],
   ] as const)("does not carry repeated %s text to later evidence", async (kind, selector) => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents" + (kind === "list" ? "" : "?incident=4"));
+    using ui = createDomHarness("incidents", "http://localhost/incidents" + (kind === "list" ? "" : "/4"));
     const row = { ...incident, detail: "Repeated error" };
     let count = 1;
     const live = ui.start(incidentApi({
@@ -1287,7 +1287,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("refreshes paused duration and keeps inspected incidents visible until Show less", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const rows = elevenIncidents();
     onTestFinished(() => setSystemTime());
     setSystemTime(11_000);
@@ -1338,7 +1338,7 @@ describe("Incidents dashboard", () => {
   const validAttempts = () => attemptPage([latest, earliest]);
 
   it("rejects attempts for a reused notification id after a restore while paused", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     let parent = owner;
     ui.start(incidentApi({
       "/api/v1/incidents/4": () => jsonResponse(firing),
@@ -1374,7 +1374,7 @@ describe("Incidents dashboard", () => {
         </details>
       </article>
       <h2 data-parent="4:backup:host:1000">#4 Backup</h2>
-      <a id="incident-check-4" href="/checks?check=backup">Find check</a>
+      <a id="incident-check-4" href="/checks/backup">Find check</a>
       <a id="incident-source-4" href="/reporting/sources?source=host">Source</a>`);
     const incidents = elevenIncidents();
     const parent = incidents[0]!;
@@ -1413,7 +1413,7 @@ describe("Incidents dashboard", () => {
 
   const focusTargets = ["#attempts-7", "#incident-check-4", "#incident-source-4"];
   it.each(focusTargets)("keeps focus on %s when taking over expanded server history", async selector => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { parent, host, attempts, start } = serverHistory(ui);
     ui.get(selector).focus();
     parent.check_id = "reassigned";
@@ -1432,7 +1432,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("blocks new and in-flight attempt reads when the incident or notification changes owner", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { host, parent, first, attempts, retry, start } = serverHistory(ui);
     const live = start();
     await nextTurn();
@@ -1480,7 +1480,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("preserves server attempts across invalid counts, malformed responses and retry", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { host, first, attempts, retry, start } = serverHistory(ui);
     const live = start();
     await nextTurn();
@@ -1535,7 +1535,7 @@ describe("Incidents dashboard", () => {
   });
 
   it.each([1, 2])("keeps the selected time only for the same server attempt (initial ID %i)", async id => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { host, attempts, start } = serverHistory(ui);
     const row = get('[data-owner="attempt:7:1"]', host);
     row.dataset.version = String(id);
@@ -1552,7 +1552,7 @@ describe("Incidents dashboard", () => {
   });
 
   it.each([1, 2])("keeps focus and expansion only for the same live attempt (new ID %i)", async id => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { first, attempts, start } = serverHistory(ui);
     attempts.mockImplementation(validAttempts);
     const live = start();
@@ -1569,7 +1569,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("preserves scroll and removes obsolete attempts immediately on rollback", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { host, first, attempts, start } = serverHistory(ui);
     attempts.mockImplementation(validAttempts);
     const live = start();
@@ -1600,7 +1600,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("flags hidden notifications and automations that need attention", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { host, alerts, start } = serverHistory(ui);
     const hidden = alerts.at(-1)!;
     const live = start();
@@ -1625,7 +1625,7 @@ describe("Incidents dashboard", () => {
   });
 
   it("reveals moved attempts until collapsed and ignores retries after removal", async () => {
-    using ui = createDomHarness("incidents", "http://localhost/incidents?incident=4");
+    using ui = createDomHarness("incidents", "http://localhost/incidents/4");
     const { host, parent, first, alerts, attempts, retry, start } = serverHistory(ui);
     const toggle = () => get("#more-notifications", host);
     alerts.at(-1)!.status = "sent";

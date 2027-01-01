@@ -115,7 +115,7 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
     <summary id='monitor-summary'><span class='monitor-heading'><span>Monitor</span> <span class='pill' data-tone='{{if .Monitor.Ready}}ok{{else}}bad{{end}}'>{{if .Monitor.Ready}}Ready{{else}}Not ready{{end}}</span>{{if .Monitor.DryRun}} <span class='pill' data-tone='warn'>Dry run</span>{{end}} <span class='monitor-summary'>{{.Monitor.Summary}}</span></span></summary>
     <div data-owner='monitor'>
       <dl>{{range .Monitor.Fields}}
-        <div><dt>{{.Label}}</dt><dd data-field='{{.Field}}'>{{if .Tone}}<span class='pill' data-tone='{{.Tone}}'>{{.Text}}</span>{{else if .Text}}{{.Text}}{{end}}{{if .Probes}} {{range $i, $id := .Probes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks?check={{$id}}'>{{$id}}</a>{{end}}{{else if .Stamp}}{{if .Text}} {{end}}{{template \"stamp\" .Stamp}}{{else if not .Text}}&mdash;{{end}}</dd></div>
+        <div><dt>{{.Label}}</dt><dd data-field='{{.Field}}'>{{if .Tone}}<span class='pill' data-tone='{{.Tone}}'>{{.Text}}</span>{{else if .Text}}{{.Text}}{{end}}{{if .Probes}} {{range $i, $id := .Probes}}{{if $i}}, {{end}}<a data-focus='overdue:{{$id}}' href='/checks/{{$id}}'>{{$id}}</a>{{end}}{{else if .Stamp}}{{if .Text}} {{end}}{{template \"stamp\" .Stamp}}{{else if not .Text}}&mdash;{{end}}</dd></div>
       {{end}}</dl>
       {{if .Monitor.ShowIncidentsLink}}<p class='monitor-links'><a data-focus='monitor-incidents' href='/incidents'>View incidents and actions</a></p>{{end}}
     </div>

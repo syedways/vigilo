@@ -564,9 +564,9 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(hosts().querySelector("summary"));
     expect(ui.get(".metrics a[href*=attention]").textContent).toBe("1 failed");
     const failed = ui.get('[data-group="attention"] a');
-    expect(failed.getAttribute("href")).toBe("/checks?check=probe-00");
+    expect(failed.getAttribute("href")).toBe("/checks/probe-00");
     const timeline = ui.get("article a");
-    expect(timeline.getAttribute("href")).toBe("/incidents?incident=4");
+    expect(timeline.getAttribute("href")).toBe("/incidents/4");
     expect(timeline.textContent).toContain("Probe 0");
     expect(ui.get("article").textContent).toContain("Timed out");
     expect(ui.get("article time").title).toBe(localTime(1000));
@@ -612,7 +612,7 @@ describe("Overview", () => {
     expect(document.activeElement).toBe(warning);
     expect(ui.main.textContent).toContain("Missing report");
     expect(ui.main.textContent).toContain("Success overdue");
-    expect(warning.textContent.replaceAll("\u00a0", " ")).toBe("5 need attention (1 failed, 5 stale, 1 skipped)");
+    expect(warning.textContent).toBe("5 need attention");
     expect(ui.get(".metrics a[href*=pending]").textContent).toBe("1 pending");
     expect(ui.main.querySelectorAll('[data-group="attention"] tbody tr')).toHaveLength(5);
     expect(ui.main.querySelectorAll('[data-group="pending"] tbody tr')).toHaveLength(1);
@@ -902,7 +902,15 @@ describe("Overview", () => {
     expect(ui.main.textContent).toContain("Fourth");
     expect(ui.main.querySelectorAll('a[href="/incidents?state=firing"]')).toHaveLength(1);
     expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("4");
-    expect(ui.get('[data-check-id="fourth"]').textContent).toContain("Open #1");
+    const row = ui.get('[data-check-id="fourth"]');
+    const toggle = ui.get<HTMLButtonElement>(".row-toggle", row);
+    toggle.click();
+    const open = () => ui.get('[data-focus="open:fourth"]', row);
+    expect(open().textContent).toBe("Open #1");
+    open().focus();
+    await live.refresh();
+    expect(document.activeElement).toBe(open());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it.each([overviewPath, statusPath, readinessPath])("clears overview evidence on delayed denial from %s", async deniedPath => {
@@ -1030,9 +1038,9 @@ describe("Overview", () => {
     const live = ui.start(overview(() => inventory));
     await live.refresh();
     const target = new URL(ui.get<HTMLAnchorElement>('tr[data-check-id="db"] a').href);
-    expect(target.pathname).toBe("/checks");
+    expect(target.pathname).toBe("/checks/db");
     expect(Object.fromEntries(target.searchParams)).toEqual({
-      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db", check: "db",
+      by: "group", sort: "name", status: "attention", group: "group:Storage", q: "db",
     });
     const search = ui.get<HTMLInputElement>("#check-search");
     search.value = "absent";

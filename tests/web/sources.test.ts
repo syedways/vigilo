@@ -103,7 +103,7 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(ui.live.dataset.state).toBe("live");
     expect(host.textContent).toContain("copy exit 23");
-    expect(ui.get('a[data-focus="report:backup"]').getAttribute("href")).toBe("/checks?from=sources&check=backup");
+    expect(ui.get('a[data-focus="report:backup"]').getAttribute("href")).toBe("/checks/backup?from=sources");
   });
 
   it("retains check ownership across removals and rejects a whole conflicting refresh", async () => {
@@ -188,9 +188,9 @@ describe("Live Sources", () => {
     query.value = "backup ";
     query.dispatchEvent(new Event("input"));
     expect(ui.get("details a")).toBe(link);
-    expect(link.getAttribute("href")).toBe("/checks?from=sources&q=backup+&source=nas&check=backup");
+    expect(link.getAttribute("href")).toBe("/checks/backup?from=sources&q=backup+&source=nas");
     ui.triggerPopState("/reporting/sources?source=nas-10&status=missing");
-    expect(ui.get("details a").getAttribute("href")).toBe("/checks?from=sources&source=nas-10&status=missing&check=backup-10");
+    expect(ui.get("details a").getAttribute("href")).toBe("/checks/backup-10?from=sources&source=nas-10&status=missing");
     ui.triggerPopState("/reporting/sources?source=na");
     expect(ui.main.textContent).toContain("No sources match");
     ui.get<HTMLButtonElement>(".toolbar > button").click();
@@ -311,7 +311,7 @@ describe("Live Sources", () => {
       id: "app-" + i, last_report_at_ms: null, checks: [{ ...quiet, id: "job-" + i }],
     }));
     ui.get("[data-vigilo-sources]").innerHTML = `<section data-source="app-2"><details open>
-      <summary>app-2</summary><a href="/checks?check=job-2" data-focus="report:job-2">job-2</a>
+      <summary>app-2</summary><a href="/checks/job-2" data-focus="report:job-2">job-2</a>
       </details></section>`;
     ui.get("details a").focus();
     const live = ui.start(async () => jsonResponse({ sources }));

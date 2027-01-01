@@ -28,7 +28,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           </th>
           {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
           <td data-field='kind'>{{.Kind}}</td>
-          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span>{{if .OpenId}} <a data-focus='open:{{.Id}}' href='/incidents?incident={{.OpenId}}'>Open #{{.OpenId}}</a>{{end}}</td>
+          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span>{{if .OpenId}} <a data-focus='open:{{.Id}}' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}}</a>{{end}}</td>
           <td data-version='{{.Version}}' data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}
@@ -40,7 +40,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{with .Current}}
   <div class='detail-badges'>
     <strong data-field='outcome' data-version='{{.Version}}'>{{.Outcome}}</strong>
-    {{if .OpenId}}<a data-focus='open' href='/incidents?incident={{.OpenId}}'>Open #{{.OpenId}} · Recovery {{.Progress}}</a>{{end}}
+    {{if .OpenId}}<a data-focus='open' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}} · Recovery {{.Progress}}</a>{{end}}
     {{if ne .Id .Name}}<code class='detail-id'>{{.Id}}</code>{{end}}
     <span data-field='kind'>{{.Kind}}</span>
     {{if .Group}}<span>{{.Group}}</span>{{end}}
@@ -321,9 +321,9 @@ fn serve_checks(
   history: Option<History>,
   response: http.ResponseWriter,
   request: Ref<http.Request>,
+  name: string,
   params: url.Values,
 ) {
-  let name = params.Get("check")
   if name != "" && !history.map_or(false, |h| h.checks.get(name).is_some()) {
     http.NotFound(response, request)
     return
@@ -380,20 +380,27 @@ fn origin_filters(origin: string, params: url.Values) -> mut url.Values {
   if origin == "sources" {
     view_filters(params, ["q", "source", "status"])
   } else {
-    view_filters(params, ["metric", "q", "resource", "scope", "sort", "window"])
+    view_filters(params, ["metric", "q", "scope", "sort", "window"])
   }
 }
 
-fn check_prefix(origin: string, params: url.Values) -> string {
+fn check_query(origin: string, params: url.Values, resource: string) -> string {
   let mut query = origin_filters(origin, params)
   query.Set("from", origin)
-  f"/checks?{query.Encode()}&check="
+  if valid_identity(resource) { query.Set("resource", resource) }
+  f"?{query.Encode()}"
 }
 
 fn check_href(id: string, params: url.Values) -> string {
   let origin = params.Get("from")
   if id != "" && (origin == "sources" || origin == "resources") {
-    return check_prefix(origin, params) + id
+    let resource = if origin == "resources" {
+      params.Get("resource")
+    } else {
+      ""
+    }
+    let query = check_query(origin, params, resource)
+    return f"/checks/{id}{query}"
   }
   let mut query = view_filters(params, [
     "by",
@@ -403,7 +410,8 @@ fn check_href(id: string, params: url.Values) -> string {
     "sort",
     "status",
   ])
-  if id == "" { query.Del("history") } else { query.Set("check", id) }
+  if id != "" { return view_href(f"/checks/{id}", query) }
+  query.Del("history")
   view_href("/checks", query)
 }
 
@@ -478,7 +486,10 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
       "Back to source reports",
     ),
     "resources" => (
-      view_href("/resources", origin_filters(origin, params)),
+      view_href(
+        resource_path(params.Get("resource")),
+        origin_filters(origin, params),
+      ),
       "Back to resources",
     ),
     _ => (check_href("", params), "Back to checks"),

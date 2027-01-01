@@ -90,9 +90,6 @@
       color: var(--color-muted);
     }
   }
-  .incident-facts dl > div {
-    padding-block: 0.55rem;
-  }
   [data-list="incidents-firing"] [data-field="reason"] {
     color: var(--color-bad);
   }
@@ -121,7 +118,7 @@
     @apply wide:col-start-2 wide:row-start-1;
   }
   .check-detail {
-    align-items: start;
+    @apply wide:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)];
   }
   .timeline li {
     @apply relative py-3 pl-6.5 phone:pl-5;

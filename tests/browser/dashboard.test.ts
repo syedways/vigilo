@@ -292,7 +292,7 @@ describe("Embedded dashboard in Chromium", () => {
     const link = page.locator('[data-focus="report:sensor"]');
     await duringRead(page, "**/api/v1/sources", () => page.goto("/reporting/sources?" + query), async () => {
       expect(await page.locator("[data-check-id]").count()).toBe(1);
-      expect(await link.getAttribute("href")).toBe("/checks?from=sources&" + query + "&check=sensor");
+      expect(await link.getAttribute("href")).toBe("/checks/sensor?from=sources&" + query);
       await link.focus();
     });
     await page.locator('[data-state="live"]').waitFor();
@@ -338,13 +338,13 @@ describe("Embedded dashboard in Chromium", () => {
       await page.locator('[data-resource="spare"]').getByText("No reading", { exact: true }).waitFor();
       const sensor = page.locator('[data-resource="sensor"]');
       await sensor.getByText("Unavailable", { exact: true }).waitFor();
-      expect(await sensor.getByRole("link", { name: "Collector query failed" }).getAttribute("href")).toBe("/checks?from=resources&check=sensor");
+      expect(await sensor.getByRole("link", { name: "Collector query failed" }).getAttribute("href")).toBe("/checks/sensor?from=resources");
       await sensor.getByRole("link", { name: "sensor", exact: true }).press("Enter");
       await page.getByText("No measurements in this window.").waitFor();
       expect(await page.getByRole("slider").count()).toBe(0);
       await page.getByRole("link", { name: "Back to results" }).press("Enter");
       await page.locator("#resource-results:focus").waitFor();
-      expect(new URL(page.url()).searchParams.get("resource")).toBe("sensor");
+      expect(new URL(page.url()).pathname).toBe("/resources/sensor");
       await page.keyboard.press("Tab");
       expect(await page.getByRole("searchbox").evaluate(focused)).toBe(true);
       await page.getByRole("link", { name: "All resources" }).press("Enter");
@@ -559,6 +559,29 @@ describe("Embedded dashboard in Chromium", () => {
     expect(clipped).toEqual([]);
   }, timeout);
 
+  it("keeps open incident links in the check disclosure on Overview and Checks", async ({ dashboard: { page } }) => {
+    for (const path of ["/", "/checks"]) {
+      await visit(page, path);
+      const row = page.locator(media);
+      const incident = row.locator('a[href^="/incidents/"]');
+      const toggle = row.locator(".row-toggle");
+      await incident.waitFor({ state: "attached" });
+      for (const width of [375, 768, 1366]) {
+        await page.setViewportSize({ width, height: 812 });
+        expect(await incident.isVisible()).toBe(false);
+        expect(await row.locator('[data-field="reason"]').isVisible()).toBe(true);
+        if (width >= 768) {
+          const excess = await row.evaluate(el => el.getBoundingClientRect().height - parseFloat(getComputedStyle(el).minHeight));
+          expect(excess).toBeLessThanOrEqual(1);
+        }
+        await toggle.press("Enter");
+        expect(await incident.isVisible()).toBe(true);
+        expect(await incident.innerText()).toMatch(/^Open #\d+$/);
+        await toggle.press("Enter");
+      }
+    }
+  }, timeout);
+
   it("keeps check identities and source warnings readable from phone to desktop", async ({ dashboard: { page } }) => {
     await visit(page, "/checks?by=group");
     const result = page.locator(media);
@@ -598,6 +621,7 @@ describe("Embedded dashboard in Chromium", () => {
     for (const width of [320, 390, 670, 735, 1078, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       await expectLine(page.locator(media + " .pill"), "Unavailable");
+      if (width <= 390) expect(await page.locator(media + ' [data-label="Last success"]').isVisible()).toBe(false);
       const filterRows = await page.locator(".filter-group button").evaluateAll(items =>
         new Set(items.map(item => item.getBoundingClientRect().top)).size);
       expect(filterRows).toBe(1);
@@ -787,6 +811,20 @@ describe("Embedded dashboard in Chromium", () => {
     expect(new Set(positions).size).toBe(1);
   }, timeout);
 
+  it("reveals the original incident link on Back after leaving Checks before hydration", async ({ dashboard: { page } }) => {
+    const link = page.locator(media + ' a[href^="/incidents/"]');
+    await duringRead(page, "**/api/v1/status?view=summary", () => page.goto("/checks"), async () => {
+      await link.press("Enter");
+      await page.locator("#incident-detail").waitFor();
+    });
+    await page.goBack();
+    const toggle = page.locator(media + " .row-toggle");
+    await toggle.waitFor();
+    expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(await link.evaluate(focused)).toBe(true);
+    expect(await link.evaluate(inViewport)).toBe(true);
+  }, timeout);
+
   it("keeps focus on the same check through list hydration, detail and return", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 375, height: 740 });
     const link = page.locator('[data-check-id="ssh"] th a').first();
@@ -813,7 +851,7 @@ describe("Embedded dashboard in Chromium", () => {
   }, timeout);
 
   it("only activates inventory styles when returning from a cold detail during a paused, failed refresh", async ({ dashboard: { page } }) => {
-    const detail = "/checks?check=api";
+    const detail = "/checks/api";
     await visit(page, detail);
     expect(await page.locator('link[href*="inventory.css"]').count()).toBe(0);
     const row = page.locator('[data-check-id="api"] th a').first();
@@ -850,7 +888,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("follows server-rendered check links before hydration and recovers from a failed return", async ({ dashboard: { page } }) => {
     const list = "/checks?q=api";
-    const detail = list + "&check=api";
+    const detail = "/checks/api?q=api";
     const row = page.locator('[data-check-id="api"] th a').first();
     await duringRead(page, "**/api/v1/status?view=summary", () => page.goto(list), async () => {
       await row.press("Enter");
@@ -874,7 +912,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("jumps to history and keeps an expanded sample aligned with its result", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 320, height: 844 });
-    await visit(page, "/checks?check=api");
+    await visit(page, "/checks/api");
     await page.getByRole("link", { name: "History", exact: true }).tap();
     const history = page.locator("#check-history");
     const row = history.locator("tbody tr").first();
@@ -900,7 +938,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("keeps a setting selected when the live detail replaces the server snapshot", async ({ dashboard: { page } }) => {
     const loaded = "**/api/v1/checks/api/history?limit=100";
-    await duringRead(page, loaded, () => page.goto("/checks?check=api"), async () => {
+    await duringRead(page, loaded, () => page.goto("/checks/api"), async () => {
       await page.locator("#settings").press("Enter");
       await page.locator('[data-field="Interval"] dd').evaluate(cell => window.getSelection()!.selectAllChildren(cell));
       expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("1h");
@@ -912,7 +950,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("reveals a selected server diagnostic past row ten in a hidden column", async ({ dashboard: { page } }) => {
     const cell = page.locator('[data-field="detail"]').filter({ hasText: "HTTP status 503" });
-    await selectBeforeLoad(page, "/checks?check=api", "**/api/v1/checks/api/history?limit=100", cell, "status 503");
+    await selectBeforeLoad(page, "/checks/api", "**/api/v1/checks/api/history?limit=100", cell, "status 503");
     expect(await cell.isVisible()).toBe(true);
     expect(await page.locator("tr").filter({ has: cell }).getByRole("button").getAttribute("aria-expanded")).toBe("true");
   }, timeout);
@@ -1036,7 +1074,7 @@ describe("Embedded dashboard in Chromium", () => {
     const crumb = page.locator(".crumb a");
     await crumb.waitFor();
     expect(await crumb.innerText()).toBe("Back to checks");
-    expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+    expect(new URL(page.url()).pathname).toBe("/checks/media-volume");
     await crumb.press("Enter");
     await row.waitFor();
     await page.locator('[data-state="live"]').waitFor();
@@ -1088,7 +1126,7 @@ describe("Embedded dashboard in Chromium", () => {
   }, timeout);
 
   it("inspects a failed sample using touch and moves the chart cursor with the keyboard", async ({ dashboard: { page } }) => {
-    await visit(page, "/checks?check=api");
+    await visit(page, "/checks/api");
     await page.getByLabel("Chart sample window").selectOption("90");
     const bars = page.locator(".avail-bar");
     expect(await bars.count()).toBe(90);
@@ -1148,7 +1186,7 @@ describe("Embedded dashboard in Chromium", () => {
     const list = page.url();
     const row = page.locator(".incident-row a").first();
     const selected = await row.getAttribute("href");
-    const id = new URL(selected!, list).searchParams.get("incident");
+    const id = new URL(selected!, list).pathname.split("/")[2];
     await duringRead(page, "**/api/v1/incidents/" + id, () => row.press("Enter"), async () => {
       expect(page.url()).toBe(list);
       expect(await page.locator("main").getAttribute("aria-busy")).toBe("true");
@@ -1169,7 +1207,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("keeps the connection warning and retry reachable from a long history", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 375, height: 640 });
-    await visit(page, "/checks?check=api");
+    await visit(page, "/checks/api");
     const evidence = page.locator("#check-history tbody tr").nth(9);
     await evidence.waitFor();
     await page.route("**/api/v1/status?*", route => route.fulfill({ status: 503 }), { times: 1 });
@@ -1236,7 +1274,7 @@ describe("Embedded dashboard in Chromium", () => {
       json.alert_policy = { name: "expiry", certificate_within_ms: 86400000 };
       await route.fulfill({ response, json });
     });
-    await visit(page, "/checks?check=api");
+    await visit(page, "/checks/api");
     const policy = page.locator('[data-focus="policy-link"]');
     await policy.press("Enter");
     await page.locator("#incident-list").waitFor();
@@ -1288,7 +1326,7 @@ describe("Embedded dashboard in Chromium", () => {
       if (destination === "link") {
         await page.keyboard.press("Enter");
         await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
-        expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+        expect(new URL(page.url()).pathname).toBe("/checks/media-volume");
         const back = page.locator(".crumb a");
         expect(await back.textContent()).toBe("Back to source reports");
         await back.click();
@@ -1365,7 +1403,7 @@ describe("Embedded dashboard in Chromium", () => {
 
     await page.locator(media).getByRole("link", { name: "media-volume" }).click();
     await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
-    expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
+    expect(new URL(page.url()).pathname).toBe("/checks/media-volume");
     expect(await activeStyles(page)).toEqual(["app", "charts"]);
 
     await page.goBack();

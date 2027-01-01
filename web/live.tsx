@@ -197,7 +197,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     // Earlier routers stop all activity on destroy.
     router?.destroy("navigation");
     suspend();
-    pageTitle(doc, "");
+    pageTitle(doc);
     pillEl.removeAttribute("title");
     conn = "unauthorized";
     navError = "";

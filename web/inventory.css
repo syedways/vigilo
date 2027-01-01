@@ -35,8 +35,9 @@
   .group > h2 {
     @apply text-[1.08rem];
   }
-  .outcome a {
-    @apply block text-small font-semibold text-bad underline;
+  .check-extra a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
   .group td[data-tone],
   .records tr[data-attention] td[data-label="HTTP status"]:not([data-blank]) {

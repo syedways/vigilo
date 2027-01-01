@@ -85,26 +85,27 @@ describe("Live dashboard integration", () => {
       await view("overview", "/", ui => {
         expect(ui.get('.metrics a[href="/resources"]').hidden).toBe(true);
         expect(ui.get('.metrics a[href="/checks?status=attention"]').textContent).toBe("1 open");
+        expect(ui.get('[data-check-id="volume"] [data-field="reason"]').textContent).toBe("Incident open");
         expect(ui.get('[data-vigilo-monitor] [data-field="active-probes"]').textContent).toBe("0");
       });
-      await view("checks", "/checks?check=volume", ui => {
+      await view("checks", "/checks/volume", ui => {
         const trend = ui.get("[data-policy-trend]");
         expect(trend.textContent).toContain("60 B");
         expect(trend.textContent).toContain("50 B");
-        expect(trend.querySelector("a")?.getAttribute("href")).toBe("/resources?resource=volume&metric=available_bytes");
+        expect(trend.querySelector("a")?.getAttribute("href")).toBe("/resources/volume?metric=available_bytes");
       });
-      await view("resources", "/resources?resource=volume&metric=available_bytes&window=1h", ui => {
+      await view("resources", "/resources/volume?metric=available_bytes&window=1h", ui => {
         expect(ui.get(".resource-plot").textContent).toContain("2 / 60 readings");
         expect(ui.get("#resource-reading").textContent).toContain("50 B");
         const warning = ui.get('[data-resource="volume"] .resource-warning');
         expect(warning.textContent).toBe("Free space below 100 B");
-        expect(warning.getAttribute("href")).toBe("/checks?from=resources&metric=available_bytes&resource=volume&window=1h&check=volume");
+        expect(warning.getAttribute("href")).toBe("/checks/volume?from=resources&metric=available_bytes&resource=volume&window=1h");
       });
       await view("incidents", "/incidents", ui => {
-        expect(ui.get("#incident-1").getAttribute("href")).toBe("/incidents?incident=1");
+        expect(ui.get("#incident-1").getAttribute("href")).toBe("/incidents/1");
         expect(ui.main.querySelector(".incident-facts")).toBeNull();
       });
-      await view("incidents", "/incidents?incident=1", ui => {
+      await view("incidents", "/incidents/1", ui => {
         expect(ui.get(".incident-facts code").textContent).toBe("volume");
         expect(ui.get('[data-owner^="transition:"]').getAttribute("data-state")).toBe("firing");
       });
@@ -124,11 +125,12 @@ describe("Live dashboard integration", () => {
         await view(page, page === "overview" ? "/" : "/checks?status=attention", ui => {
           const row = ui.get('[data-group="attention"] [data-check-id="volume"]');
           expect(row.textContent).toContain("Up");
-          expect(row.querySelector("a[href='/incidents?incident=1']")?.textContent).toBe("Open #1");
+          expect(row.querySelector('[data-field="reason"]')?.textContent).toBe("Recovering");
+          expect(row.querySelector("a[href='/incidents/1']")?.textContent).toBe("Open #1");
           if (page === "overview") expect(ui.get(".metrics").textContent).toContain("1 recovering");
         });
       }
-      await view("checks", "/checks?check=volume", ui => {
+      await view("checks", "/checks/volume", ui => {
         expect(ui.get('[data-focus="open"]').textContent).toContain("Open #1 · Recovery 1 / 2");
         expect(ui.main.textContent).toContain("Last failure · Measurement threshold");
       });
@@ -144,7 +146,7 @@ describe("Live dashboard integration", () => {
       checks: { backup: { kind: "reported", source: "host", report_within: "3m", failure_threshold: 1 } },
     });
     await checkServer(config, async address => {
-      const route = "/incidents?state=recovered&incident=1";
+      const route = "/incidents/1?state=recovered";
       using ui = createDomHarness("incidents", address + route);
       const result = await postResults(address, token, {
         source: "host", check: "backup", run_id: "first", observed_at_ms: Date.now() - 1000, outcome: "failure",
@@ -194,7 +196,7 @@ describe("Live dashboard integration", () => {
       },
     });
     await checkServer(config, async address => {
-      const route = "/resources?resource=volume&window=1h&metric=available_bytes&q=a";
+      const route = "/resources/volume?window=1h&metric=available_bytes&q=a";
       using ui = createDomHarness("resources", address + route);
       const at = Date.now() - 5000;
       const response = await postResults(address, token, {
@@ -211,12 +213,14 @@ describe("Live dashboard integration", () => {
       expect(ui.main.textContent).toContain("1 of 2 resources");
       expect(ui.main.querySelector('[data-focus="open:backup"]')).toBeNull();
       expect(ui.get('#resource-results p a').getAttribute("href")).toBe("/resources?sort=available_percent&window=1h");
-      for (const key of ["open:volume", "reading:volume:available_bytes"])
-        expect(Object.fromEntries(params(key))).toMatchObject({ ...filterState, resource: "volume", window: "1h" });
+      for (const key of ["open:volume", "reading:volume:available_bytes"]) {
+        expect(ui.get('[data-focus="' + key + '"]').getAttribute("href")).toStartWith("/resources/volume?");
+        expect(Object.fromEntries(params(key))).toMatchObject({ ...filterState, window: "1h" });
+      }
       const page = await request(address, route);
       expect(page.status, page.body).toBe(200);
-      expect((await request(address, "/resources?resource=unknown")).status).toBe(404);
-      expect((await request(address, "/resources?resource=volume&window=1y")).status).toBe(400);
+      expect((await request(address, "/resources/unknown")).status).toBe(404);
+      expect((await request(address, "/resources/volume?window=1y")).status).toBe(400);
       const summary: unknown = JSON.parse((await request(address, statusPath)).body);
       if (!isStatus(summary)) throw new Error("unexpected resource status");
       expect(summary.resources).toMatchObject({ total: 2, current: 1, least_free_percent: 25 });
@@ -230,10 +234,11 @@ describe("Live dashboard integration", () => {
         expect(ui.get('[data-focus="resource-sources"]').getAttribute("href")).toBe("/reporting/sources?source=host");
         expect(ui.get('[data-focus="resource-results"]').getAttribute("href")).toBe("#resource-results");
         expect(Object.fromEntries(params("resource-check"))).toEqual({
-          from: "resources", check: "volume", q: "a", resource: "volume", metric: "available_bytes", window: "1h",
+          from: "resources", q: "a", resource: "volume", metric: "available_bytes", window: "1h",
         });
+        expect(link().getAttribute("href")).toStartWith("/resources/volume?");
         expect(Object.fromEntries(params("window:7d"))).toEqual({
-          q: "a", resource: "volume", metric: "available_bytes", window: "7d",
+          q: "a", metric: "available_bytes", window: "7d",
         });
         expect(Object.fromEntries(params("close-resource"))).toEqual({ q: "a" });
       };
@@ -307,7 +312,7 @@ describe("Live dashboard integration", () => {
       const success = JSON.parse(history.body).samples.find(
         (sample: { result: { run_id: string } | null }) => sample.result?.run_id === "success",
       );
-      const route = "/checks?check=backup";
+      const route = "/checks/backup";
       const html = mainContent((await request(address, route)).body);
       for (const [selector, text] of [
         ['[data-field="Last success"]', "No qualifying success"],
@@ -350,7 +355,7 @@ describe("Live dashboard integration", () => {
       db.run("INSERT INTO probe_intervals VALUES ('api',?1,?2,1),('api',?2,?3,0)", [
         now - 10 * hour, now - 2 * hour, now - hour,
       ]);
-      using ui = createDomHarness("checks", address + "/checks?check=api");
+      using ui = createDomHarness("checks", address + "/checks/api");
       const api = await request(address, "/api/v1/checks/api");
       const detail: unknown = JSON.parse(api.body);
       validate(spec.components.schemas.CheckDetail, detail);
@@ -358,7 +363,7 @@ describe("Live dashboard integration", () => {
       expect(detail.availability?.windows[0]).toEqual({
         days: 1, up_ms: 8 * hour, down_ms: hour, unknown_ms: 15 * hour, uptime_percent: 800 / 9,
       });
-      ui.main.innerHTML = mainContent((await request(address, "/checks?check=api")).body);
+      ui.main.innerHTML = mainContent((await request(address, "/checks/api")).body);
       const rows = () => Array.from(ui.main.querySelectorAll("[data-availability] > div"), row =>
         Array.from(row.children, cell => cell.textContent));
       const initial = rows();
@@ -517,7 +522,7 @@ describe("Live dashboard integration", () => {
       expect(tables().item(1).scrollLeft).toBe(240);
       expect(ssr).toHaveLength(reports.length);
       for (const report of reports) {
-        const link = ui.get<HTMLAnchorElement>(`a[href="/checks?from=sources&check=${report.check}"]`);
+        const link = ui.get<HTMLAnchorElement>(`a[href="/checks/${report.check}?from=sources"]`);
         expect(link.closest("[data-check-id]")!.textContent).toContain(report.run_id);
         expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
       }

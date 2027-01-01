@@ -51,14 +51,6 @@ export function relativeTime(ms: number, now = Date.now(), compact = false) {
   return "now";
 }
 
-export function relative(ms: number, compact = false) {
-  const stamp = time(ms);
-  stamp.dataset.relative = String(ms);
-  stamp.toggleAttribute("data-compact", compact);
-  stamp.textContent = relativeTime(ms, Date.now(), compact);
-  return stamp;
-}
-
 export function time(ms: number): HTMLTimeElement;
 export function time(ms: number | null): HTMLTimeElement | string;
 export function time(ms: number | null) {

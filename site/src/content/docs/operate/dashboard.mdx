@@ -8,6 +8,11 @@ On **Overview**, check the [connection status](#hold-a-view-while-you-investigat
 before reading the counts. If you see **No checks configured**, [add your
 first check](/start/first-website/). The dashboard is read-only.
 
+To share a check, resource or incident, open it and copy the address.
+The path identifies the item, for example `/checks/backup`,
+`/resources/disk-1` or `/incidents/42`. Keep the query string to share
+the current filters and time window.
+
 | Question | Where to look |
 | --- | --- |
 | What needs attention? | On **Overview**, choose [**Attention**](#triage-an-outage). |
@@ -24,14 +29,15 @@ also report results without an agent. Even if both are named `nas`, their
 
 ## Triage an outage
 
-1. On **Overview**, compare **Latest results** with **Open incidents**.
+1. On **Overview**, compare **Healthy checks** with **Open incidents**.
    A check can be **Up** while an incident is still open. A failed or
    skipped check can also be stale. Pending checks have no result yet
    and haven't been marked stale.
 2. Select **Attention** to see the affected checks. Open **View options** and
    choose **By group** to spot failures in the same group. Expand a row to
-   see the check ID and the exact time of the latest result. When names
-   repeat, the ID is always visible. Select the name to open the check.
+   see the check ID, the exact time of the latest result and a link to
+   any open incident. When names repeat, the ID is always visible.
+   Select the name to open the check.
 3. Choose **Open incidents** for the full list. **Latest open incidents**
    shows at most three. An incident can stay open after a successful
    result while Vigilo waits for more consecutive successes. Open the check

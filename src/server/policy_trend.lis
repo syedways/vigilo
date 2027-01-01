@@ -181,7 +181,7 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
     let name = strings.ReplaceAll(metric, "_", " ")
     PolicyTrend {
       heading: f"Recent {name}",
-      href: f"/resources?resource={id}&metric={metric}",
+      href: f"/resources/{id}?metric={metric}",
       action: "View resource history",
       readings,
       ..,

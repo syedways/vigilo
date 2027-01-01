@@ -216,38 +216,42 @@ export function groupRenderer(
   // Trend requests finish independently. Keep the row, link and any open disclosure in place.
   function draw(row: Row) {
     const { check, element, kind: type, http } = row;
-    const { latest, kind } = check;
+    const { latest, kind, open } = check;
     const trend = recent.limit ? recent.read(check) : undefined;
     const drawing = JSON.stringify(trend);
+    let reason = reasonLabel(latest?.reason);
+    if (!reason && check.stale && kind === "reported") reason = "Report or success overdue";
+    if (!reason && open) reason = latest && open.consecutive_successes ? "Recovering" : "Incident open";
     const reading = JSON.stringify([
       kind,
       latest,
       check.stale,
-      check.open,
+      open?.id,
+      reason,
       !latest && state.server?.in_startup_grace,
       http,
       !!recent.limit,
     ]);
     if (row.reading === reading && row.drawing === drawing) return;
-    const reason =
-      reasonLabel(latest?.reason) || (check.stale && kind === "reported" ? "Report or success overdue" : "");
     const code = latest?.status_code;
     const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
     if (row.reading !== reading) {
       setText(type, kindLabel(kind) + (recent.limit && code ? " " + code : ""));
       if (recent.limit && code) type.dataset.version = observation["data-version"];
       else delete type.dataset.version;
-      setText(row.sampled, latest ? "Latest check · " + localTime(latest.checked_at_ms) : "No results yet");
+      row.sampled.replaceChildren(latest ? "Latest check · " + localTime(latest.checked_at_ms) : "No results yet");
+      if (open)
+        row.sampled.append(
+          " · ",
+          <a data-focus={"open:" + check.id} href={"/incidents/" + open.id}>
+            Open #{open.id}
+          </a>,
+        );
       while (type.nextElementSibling) type.nextElementSibling.remove();
       element.append(
         <>
           <td {...observation} data-field="outcome" class="outcome" data-label="Status">
             {pill(checkOutcomeLabel(check, state.server?.in_startup_grace), checkOutcomeTone(check))}
-            {check.open && (
-              <a data-focus={"open:" + check.id} href={"/incidents?incident=" + check.open}>
-                Open #{check.open}
-              </a>
-            )}
             {recent.limit > 0 && reason && <small class="check-reason">{reason}</small>}
           </td>
           {!recent.limit && (

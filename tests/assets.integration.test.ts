@@ -590,7 +590,7 @@ echo 'new styles'
       const agentsPage = await request(address, "/reporting/agents", { headers: adminHeaders });
       expect(agentsPage.body).toContain("data-vigilo-page='agents'");
       expect(agentsPage.body).toContain("Never seen");
-      const checksPage = await request(address, "/checks?check=downcheck", { headers: adminHeaders });
+      const checksPage = await request(address, "/checks/downcheck", { headers: adminHeaders });
       const sourcesPage = await request(address, "/reporting/sources", { headers: adminHeaders });
       expect(sourcesPage.body).toContain("No sources configured.");
       const resourcesPage = await request(address, "/resources", { headers: adminHeaders });

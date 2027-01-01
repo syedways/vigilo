@@ -48,8 +48,7 @@ export function inventory(
   let renderedSearch: string | undefined;
   let search: URLSearchParams;
   function checkHref(id: string) {
-    search.set("check", id);
-    return `/checks?${search}`;
+    return "/checks/" + id + (search.size ? `?${search}` : "");
   }
   function renderCheckGroups(initial?: string) {
     renderedSearch = currentSearch(doc);

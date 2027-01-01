@@ -123,10 +123,10 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(html.status).toBe(200);
     expect(html.body).toMatch(/>Open incidents<\/h2>.*?>Original API<\/strong> <small>api · Source runner<\/small>/s);
     expect(html.body).toContain("href='/incidents' hidden>Clear filters");
-    expect(html.body).toContain(`href='/incidents?incident=${firstIncidentId}'>#${firstIncidentId}</a>`);
-    const detail = await request(address, `/incidents?incident=${firstIncidentId}`, adminAuth);
+    expect(html.body).toContain(`href='/incidents/${firstIncidentId}'>#${firstIncidentId}</a>`);
+    const detail = await request(address, `/incidents/${firstIncidentId}`, adminAuth);
     expect(detail.status).toBe(200);
-    expect(detail.body).toContain("href='/checks?check=api'>Check");
+    expect(detail.body).toContain("href='/checks/api'>Check");
     expect(detail.body).toContain("href='/reporting/sources?source=runner'>runner</a>");
     const missing = await request(address, "/incidents?check=ap", adminAuth);
     expect(missing.status).toBe(200);
@@ -155,12 +155,12 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
 
     await report(address, "api", "success");
     expect((await readValidated(address, `/incidents/${firstIncidentId}`)).state).toBe("firing");
-    const recovering = await request(address, "/checks?check=api", adminAuth);
+    const recovering = await request(address, "/checks/api", adminAuth);
     expect(recovering.body).toContain("Open #1 · Recovery 1 / 2");
     expect(recovering.body).toContain("Last failure · Job failed");
-    expect((await request(address, "/checks", adminAuth)).body).toContain("href='/incidents?incident=1'>Open #1");
+    expect((await request(address, "/checks", adminAuth)).body).toContain("href='/incidents/1'>Open #1");
     await report(address, "api", "success");
-    expect((await request(address, "/checks?check=api", adminAuth)).body).not.toContain("Open #1");
+    expect((await request(address, "/checks/api", adminAuth)).body).not.toContain("Open #1");
     const recovered = await readValidated(address, `/incidents/${firstIncidentId}`);
     expect(recovered.state).toBe("recovered");
     expect(recovered.recovered_at_ms).toBeNumber();
@@ -214,7 +214,7 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(childIncident.state).toBe("firing");
     expect(childIncident.suppressed_by).toBe("gw");
     expect(childIncident.silenced_by).toBe("active_child");
-    const childDetail = await request(address, "/incidents?incident=" + childIncident.incident_id, adminAuth);
+    const childDetail = await request(address, "/incidents/" + childIncident.incident_id, adminAuth);
     expect(childDetail.body).toContain("Maintenance now · active_child");
     expect(childDetail.body).toContain("Silenced then by active_child");
     const childHistory = JSON.parse((await request(address, "/api/v1/checks/child/history", monAuth)).body);
@@ -242,9 +242,9 @@ it("tracks incidents across flapping, restart, recovery, dependencies, silences,
     expect(open).toMatch(/>Open incidents<\/h2>.*?>#2<\/a>.*?>api<\/strong> <small>Source runner<\/small>/s);
     expect(recovered).toContain("data-field='recovered'>Recovered <time");
     expect(recovered).toContain(">#1</a>");
-    const removed = await request(address, "/incidents?incident=1", adminAuth);
+    const removed = await request(address, "/incidents/1", adminAuth);
     expect(removed.body).toContain("Removed check <code>api</code>");
-    expect(removed.body).not.toContain("href='/checks?check=api'");
+    expect(removed.body).not.toContain("href='/checks/api'");
   });
 
   // Invalid storage paths fail startup instead of hiding persisted storage errors.

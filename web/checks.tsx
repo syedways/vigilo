@@ -13,7 +13,8 @@ import {
   rememberInspection,
   updatePolicyTimes,
 } from "./charts";
-import { setFilter, viewParams } from "./controls";
+import { detailId, setFilter, viewParams } from "./controls";
+import { identity } from "./guards";
 import { viewFilters } from "./origin";
 import { inventory } from "./inventory";
 import { type Incident, overviewSources } from "./incident";
@@ -101,7 +102,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   const point = listReturn(doc);
   const params = viewParams(doc);
   const state: Inventory & { selection: Selection; historyFilter: HistoryFilter } = {
-    selection: { kind: "pending", id: params.get("check") ?? "" },
+    selection: { kind: "pending", id: detailId(doc) },
     historyFilter: params.get("history") === "failures" ? "failures" : "all",
     checks: [],
   };
@@ -139,10 +140,14 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       const filters = viewFilters(back, origin);
       const sources = origin === "sources";
       const resources = origin === "resources";
-      const path = sources ? "/reporting/sources" : resources ? "/resources" : "/checks";
+      const resource = back.get("resource");
+      const path = sources
+        ? "/reporting/sources"
+        : resources
+          ? "/resources" + (identity(resource) ? "/" + resource : "")
+          : "/checks";
       pageTitle(
         doc,
-        "",
         id
           ? {
               title: state.checks.find((c) => c.id === id)?.name ?? "Check details",
@@ -280,7 +285,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     if (!state.server && !state.selection.id) {
       initial = null;
       main.replaceChildren(loading);
-      pageTitle(doc, "");
+      pageTitle(doc);
       main.focus();
       return;
     }
@@ -346,8 +351,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   const onPopState = () => {
     const next = viewParams(doc);
-    const nextCheck = next.get("check") ?? "";
-    if (!groups.restoreFilters()) return;
+    const nextCheck = detailId(doc);
+    if (!groups.restoreFilters() && nextCheck === state.selection.id) return;
     state.historyFilter = next.get("history") === "failures" ? "failures" : "all";
     lastSignature = "";
     if (nextCheck !== state.selection.id) selectCheck(nextCheck);
@@ -372,8 +377,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       const target = issued.id;
       // Start the read immediately, but show the styled cache independently of
       // a stalled or failed response. Superseding this poll cancels both.
-      const reads = Promise.allSettled([readChecks(load, target)]);
+      const reads = readChecks(load, target);
       if (selecting) {
+        // Observe early rejection even if navigation aborts while awaiting styles.
+        void reads.catch(() => undefined);
         const ready = beforeCommit(signal, target ? "charts" : "inventory");
         if (ready) await ready;
         signal.throwIfAborted();
@@ -384,9 +391,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           doc.defaultView?.scrollTo(0, 0);
         }
       }
-      const [result] = await reads;
-      if (result.status === "rejected") throw result.reason;
-      const [summary, detail, history, active] = result.value;
+      const [summary, detail, history, active] = await reads;
       const { status } = summary;
       const incident = active.open.get(target);
       const validate = (current: Selection) => {
@@ -437,11 +442,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           cancelPage();
         state.selection = refreshSelection(issued, current, detail, incident, history, timing);
       } else if (target) {
-        if (viewParams(doc).has("from")) {
-          const win = doc.defaultView;
-          win?.history.replaceState(win.history.state, "", "/checks");
-          groups.restoreFilters();
-        } else setFilter(doc, "check", "");
+        const win = doc.defaultView!;
+        const url = new URL(win.location.href);
+        url.pathname = "/checks";
+        if (url.searchParams.has("from")) url.search = "";
+        win.history.replaceState(win.history.state, "", url);
+        groups.restoreFilters();
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };
@@ -449,7 +455,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
       commitBindings(known, next);
       state.server = status.server;
-      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id)?.id }));
+      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id) }));
       // Advance the generation even without list reads. A newer result can arrive in detail.
       groups.recent.update(state.selection.id ? undefined : background(), known, beforeCommit);
       updateView(returning);

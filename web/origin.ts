@@ -4,7 +4,7 @@ export function viewFilters(params: URLSearchParams, from?: string | null) {
     from === "sources"
       ? ["q", "source", "status"]
       : from === "resources"
-        ? ["metric", "q", "resource", "scope", "sort", "window"]
+        ? ["metric", "q", "scope", "sort", "window"]
         : ["by", "group", "q", "sort", "status"];
   const filters = new URLSearchParams();
   for (const key of keys) {

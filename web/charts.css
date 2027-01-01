@@ -23,9 +23,6 @@
     @apply mt-4 pt-3;
     border-top: var(--rule);
   }
-  .check-detail dl > div {
-    @apply gap-y-1 py-2;
-  }
   @media (width < 19rem) {
     .check-detail dl > div {
       grid-template-columns: minmax(0, 1fr);
@@ -48,7 +45,6 @@
   }
   .check-detail {
     grid-template-columns: minmax(0, 1fr);
-    align-items: start;
   }
   @media (width >= 46rem) {
     .check-detail {

@@ -242,14 +242,18 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   if (!win || !main || !host || !form || !checkInput || !stateInput) return;
 
   localizeTimes(main);
-  let params = new URL(currentHref(doc)).searchParams;
+  function locationOf(url: URL) {
+    return { id: url.pathname.split("/")[2] ?? "", params: url.searchParams, key: url.pathname + url.search };
+  }
+  let view = locationOf(new URL(currentHref(doc)));
+  let params = view.params;
   const clear = form.querySelector("a");
   const syncForm = (update: boolean) => {
     if (update) {
       checkInput.value = params.get("check") ?? "";
       stateInput.value = params.get("state") ?? "";
     }
-    form.hidden = Boolean(params.get("incident"));
+    form.hidden = Boolean(view.id);
     clear?.toggleAttribute("hidden", !params.get("check") && !params.get("state"));
   };
   syncForm(!main.isConnected);
@@ -258,7 +262,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   let signature = "";
   let focusAfterNavigation = "";
   let activeAtNavigation: Element | null = null;
-  let navigation: { next: URLSearchParams; target: string | undefined; focus: string } | undefined;
+  let navigation: { next: typeof view; target: string | undefined; focus: string } | undefined;
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
   function busy(value: boolean) {
     main!.inert = value;
@@ -271,7 +275,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   function title(id: number | undefined) {
-    pageTitle(doc, "", id ? { title: "Incident #" + id, back: "/incidents" + listKey(params) } : undefined);
+    pageTitle(doc, id ? { title: "Incident #" + id, back: "/incidents" + listKey(params) } : undefined);
   }
 
   let blocked = false;
@@ -421,10 +425,10 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   const navigate = (target?: string, focus?: string) => {
     const current = new URL(win.location.href);
-    const next = target ? new URL(target, current).searchParams : current.searchParams;
+    const next = locationOf(target ? new URL(target, current) : current);
     // Back can change the URL before its read succeeds. Applying the rendered
     // filters must still commit their URL when that happens.
-    if (String(next) === String(params) && String(next) === String(current.searchParams)) {
+    if (next.key === view.key && next.key === locationOf(current).key) {
       if (target || navigation) {
         navigation = undefined;
         busy(false);
@@ -432,8 +436,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       }
       return;
     }
-    const id = next.get("incident");
-    if (!params.has("incident") && id) point.save("incident:" + id);
+    const id = next.id;
+    if (!view.id && id) point.save("incident:" + id);
     navigation = { next, target, focus: focus ?? (id ? "incident-detail" : "incident-list") };
     activeAtNavigation = doc.activeElement;
     blockAttempts(true);
@@ -442,15 +446,16 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   // Only the request whose snapshot has validated owns the form, title and URL.
   function commit({ next, target, focus }: NonNullable<typeof navigation>) {
-    const from = params.get("incident");
-    const to = next.get("incident");
-    if (listKey(next) !== listKey(params) || (from && to && from !== to)) returnToRow = false;
+    const from = view.id;
+    const to = next.id;
+    if (listKey(next.params) !== listKey(params) || (from && to && from !== to)) returnToRow = false;
     else if (!from) returnToRow = !!to;
     if (target) {
       if (live?.push) live.push(target);
       else win!.history.pushState(null, "", target);
     }
-    params = next;
+    view = next;
+    params = view.params;
     navigation = undefined;
     busy(false);
     signature = "";
@@ -481,7 +486,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       const copy = new URLSearchParams(params);
       if (cursor) copy.set(key, cursor);
       else copy.delete(key);
-      return "?" + copy.toString();
+      return "/" + view.id + (copy.size ? `?${copy}` : "");
     };
     return (
       <>
@@ -526,13 +531,13 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           {removed ? (
             <span>Removed check {check}</span>
           ) : (
-            <a id={"incident-check-" + item.id} href={"/checks?check=" + item.check_id}>
+            <a id={"incident-check-" + item.id} href={"/checks/" + item.check_id}>
               Check {check}
             </a>
           )}{" "}
           <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
         </p>
-        {!removed && <p>{maintenance ? "Maintenance now · " + maintenance : "No active maintenance"}</p>}
+        {!removed && maintenance && <p>Maintenance now · {maintenance}</p>}
         <p class="monitor-links">
           {notifications && (
             <a id="jump-notifications" href="#notifications">
@@ -669,11 +674,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                           class="event incident-row"
                           data-attention={i.state === "firing" || action.attention}>
                           <div class="history-header">
-                            {link(
-                              query({ state, check, cursor, incident: i.id }),
-                              incidentTitle(i),
-                              "incident-" + i.id,
-                            )}
+                            {link("/" + i.id + query({ state, check, cursor }), incidentTitle(i), "incident-" + i.id)}
                             {!filter && statePill(i.state)}
                             <small>
                               {i.check_id !== i.check_name && <span>{i.check_id}</span>}
@@ -806,12 +807,8 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       }
       let data: Snapshot;
       try {
-        const result = await snapshot(load, navigation?.next ?? params);
-        if (
-          !navigation ||
-          (navigation.next.has("incident") &&
-            (!params.has("incident") || navigation.next.get("incident") === params.get("incident")))
-        )
+        const result = await snapshot(load, navigation?.next ?? view);
+        if (!navigation || (navigation.next.id && (!view.id || navigation.next.id === view.id)))
           validateOwners(host, result);
         await beforeCommit(signal);
         if (signal.aborted) return;
@@ -838,7 +835,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   // A draft entered after a failed push supersedes the automatic retry.
   const edit = () => {
     if (navigation?.target) navigation = undefined;
-    else if (navigation && !navigation.next.has("incident")) navigation.focus = "";
+    else if (navigation && !navigation.next.id) navigation.focus = "";
   };
   form.addEventListener("input", edit);
   form.addEventListener("submit", submit);

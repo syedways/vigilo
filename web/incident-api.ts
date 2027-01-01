@@ -273,8 +273,7 @@ function countsMatchPage(
 
 export type Detail = NonNullable<Awaited<ReturnType<typeof readDetail>>>["detail"];
 
-export async function snapshot(load: Load, params: URLSearchParams) {
-  const raw = params.get("incident");
+export async function snapshot(load: Load, { id: raw, params }: { id: string; params: URLSearchParams }) {
   const selected = Number(raw);
   if (raw && (!positive(selected) || String(selected) !== raw)) invalidSnapshot();
   if (!selected && (params.get("notif_cursor") || params.get("automation_cursor") || params.get("transition_cursor")))

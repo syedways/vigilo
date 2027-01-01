@@ -428,7 +428,7 @@ function availabilityLegend(stats: SampleStats, bars: number) {
 
 function guestLink(id: string, name = id) {
   return (
-    <a data-field={"guest:" + id} data-focus={"guest:" + id} data-check={id} href={`/checks?check=${id}`}>
+    <a data-field={"guest:" + id} data-focus={"guest:" + id} data-check={id} href={`/checks/${id}`}>
       {name}
     </a>
   );
@@ -543,7 +543,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
   } else if ("measurement" in rule) {
     const metric = gaugeMetric(rule.measurement);
     heading = "Recent " + metric.replaceAll("_", " ");
-    link = "/resources?resource=" + id + "&metric=" + metric;
+    link = "/resources/" + id + "?metric=" + metric;
     action = "View resource history";
   }
   const signal = (sample: HistorySample): string => {
@@ -684,7 +684,7 @@ export function CheckDetailPanel({
             {outcomeText}
           </span>
           {incident && detail && (
-            <a data-focus="open" href={"/incidents?incident=" + incident.id}>
+            <a data-focus="open" href={"/incidents/" + incident.id}>
               Open #{incident.id} · Recovery {incident.consecutive_successes} / {detail.recovery_threshold}
             </a>
           )}
