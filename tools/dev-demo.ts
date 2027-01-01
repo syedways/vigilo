@@ -5,13 +5,20 @@ import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import type { FailureReason } from "../web/model";
+import { refreshDemoBinary } from "./dev-build";
 
 const args = process.argv.slice(2).values();
 let port = 8080;
+let fast = false;
 for (const arg of args) {
   if (arg === "--help" || arg === "-h") {
-    console.log("usage: bun run tools/dev-demo.ts [--port <1-65535>]");
+    console.log("usage: bun run tools/dev-demo.ts [--fast] [--port <1-65535>]");
+    console.log("  --fast  speed up synthetic failures and recovery");
     process.exit(0);
+  }
+  if (arg === "--fast") {
+    fast = true;
+    continue;
   }
   if (arg !== "--port") {
     console.error(`unknown argument: ${arg}`);
@@ -26,6 +33,10 @@ for (const arg of args) {
 }
 
 const root = resolve(import.meta.dir, "..");
+const issueInterval = (seconds: number) => fast ? "1s" : `${seconds}s`;
+const flakySeconds = fast ? 5 : 45;
+const warmupSeconds = fast ? 2 : 25;
+
 await using directory = await mkdtempDisposable(join(tmpdir(), "vigilo-demo-"));
 const demoDir = directory.path;
 await chmod(demoDir, 0o700);
@@ -35,6 +46,7 @@ const { signal } = lifetime;
 for (const event of ["SIGINT", "SIGTERM"]) process.on(event, () => lifetime.abort());
 
 const startedAt = Date.now();
+let flakyStartedAt = startedAt;
 // A delayed mock response must not keep the demo alive after its clients disconnect.
 const latency = (ms: number) => sleep(ms, undefined, { ref: false });
 
@@ -50,7 +62,7 @@ const httpFixture = Bun.serve({
       case "/auth":
         return new Response("unauthorized\n", { status: 401 });
       case "/flaky": {
-        const up = Math.floor((Date.now() - startedAt) / 45_000) % 2 === 0;
+        const up = Math.floor((Date.now() - flakyStartedAt) / (flakySeconds * 1000)) % 2 === 0;
         return new Response(up ? "ok\n" : "degraded\n", { status: up ? 200 : 503 });
       }
       case "/down":
@@ -61,7 +73,7 @@ const httpFixture = Bun.serve({
         await latency(2_000);
         return new Response("slow ok\n");
       case "/pending":
-        await latency(25_000);
+        await latency(warmupSeconds * 1000);
         return new Response("finally ready\n");
       default:
         return new Response("not found\n", { status: 404 });
@@ -114,13 +126,13 @@ const config = {
       "smlight-auth": {
         name: "SMLight coordinator", group: "Hardware", url: `${httpBase}/auth`, expected_status: [401], interval: "20s",
       },
-      "flaky-edge": { name: "Flaky edge", group: "Web", url: `${httpBase}/flaky`, interval: "15s" },
-      "legacy-redirect": { name: "Legacy redirect", group: "Web", url: `${httpBase}/redirect`, interval: "20s" },
-      "failing-api": { name: "Failing API", group: "API", url: `${httpBase}/down`, interval: "15s" },
-      "slow-upstream": { name: "Slow upstream", group: "API", url: `${httpBase}/slow`, timeout: "500ms", interval: "20s" },
+      "flaky-edge": { name: "Flaky edge", group: "Web", url: `${httpBase}/flaky`, interval: issueInterval(15) },
+      "legacy-redirect": { name: "Legacy redirect", group: "Web", url: `${httpBase}/redirect`, interval: issueInterval(20) },
+      "failing-api": { name: "Failing API", group: "API", url: `${httpBase}/down`, interval: issueInterval(15) },
+      "slow-upstream": { name: "Slow upstream", group: "API", url: `${httpBase}/slow`, timeout: "500ms", interval: issueInterval(20) },
       "cold-warmup": { name: "Cold warmup", group: "API", url: `${httpBase}/pending`, timeout: "30s", interval: "45s" },
       "ssh-dedi": { name: "Dedi SSH", group: "Hosts", address: `127.0.0.1:${tcpFixture.port}`, interval: "15s" },
-      "ssh-unreachable": { name: "Unreachable SSH", group: "Hosts", address: `127.0.0.1:${refused.localPort}`, interval: "20s" },
+      "ssh-unreachable": { name: "Unreachable SSH", group: "Hosts", address: `127.0.0.1:${refused.localPort}`, interval: issueInterval(20) },
       "status-ping": { name: "Ungrouped health ping", url: `${httpBase}/ok`, interval: "20s" },
     },
   },
@@ -219,77 +231,97 @@ function measurements(i: number) {
   return values;
 }
 
-async function sendMeasurements(url: string, latest: number, count: number) {
-  const reports = Array.from({ length: count }, (_, index) => measurements(latest - index)).flat();
-  const response = await fetch(url + "/api/v1/report/results", {
-    method: "POST", signal, proxy: false,
-    headers: { "content-type": "application/json", authorization: "Bearer " + sourceToken },
-    body: JSON.stringify(reports),
+const serverUrl = `http://127.0.0.1:${port}`;
+const stopped = new AbortController();
+const reportSignal = AbortSignal.any([signal, stopped.signal]);
+
+async function sendReport(route: "heartbeat" | "results", token: string, data: unknown, label: string) {
+  const response = await fetch(`${serverUrl}/api/v1/report/${route}`, {
+    method: "POST", signal: reportSignal, proxy: false, redirect: "manual",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify(data),
   });
-  if (response.status !== 204) throw new Error(`demo measurements failed with HTTP ${response.status}`);
+  if (response.status !== 204) throw new Error(`${label} failed with HTTP ${response.status}`);
 }
 
-function spawn(cmd: string[]) {
-  return Bun.spawn(cmd, { cwd: root, stdout: "inherit", stderr: "inherit", signal });
+function sendMeasurements(latest: number, count: number) {
+  const reports = Array.from({ length: count }, (_, index) => measurements(latest - index)).flat();
+  return sendReport("results", sourceToken, reports, "demo measurements");
 }
 
-async function runStep(cmd: string[], label: string) {
-  const code = await spawn(cmd).exited;
+function sendHeartbeat(name: keyof typeof tokens) {
+  return sendReport("heartbeat", tokens[name], { name }, `${name} heartbeat`);
+}
+
+async function runStep(cmd: string[], label: string, stdout: "inherit" | "pipe" = "inherit") {
+  signal.throwIfAborted();
+  const child = Bun.spawn(cmd, { cwd: root, stdout, stderr: "inherit", signal });
+  const [code, output] = await Promise.all([
+    child.exited,
+    child.stdout ? new Response(child.stdout).text() : "",
+  ]);
   signal.throwIfAborted();
   if (code !== 0) throw new Error(`${label} failed with exit code ${code}`);
+  return output;
 }
 
-async function waitForServer(server: Bun.Subprocess, url: string) {
-  for (let i = 0; i < 60; i++) {
-    signal.throwIfAborted();
-    if (server.exitCode !== null || server.signalCode !== null) break;
-    const response = await fetch(`${url}/healthz`, { proxy: false, signal }).catch(() => undefined);
-    if (response?.ok) return;
-    await Bun.sleep(100);
-  }
-  throw new Error("vigilo demo server did not become ready");
+// A successful health check could belong to another process on the requested port.
+function watchServer(stdout: ReadableStream<Uint8Array<ArrayBuffer>>) {
+  const started = Promise.withResolvers<boolean>();
+  let firstLine = "";
+  const done = stdout.pipeThrough(new TextDecoderStream()).pipeTo(new WritableStream<string>({
+    write(chunk) {
+      process.stdout.write(chunk);
+      if (firstLine.includes("\n")) return;
+      firstLine += chunk;
+      if (firstLine.includes("\n")) started.resolve(firstLine.startsWith(`server: listening on ${serverUrl}\n`));
+    },
+  }));
+  const timeout = setTimeout(() => started.resolve(false), 6_000);
+  const ready = Promise.race([started.promise, done]).finally(() => clearTimeout(timeout));
+  return { ready, done };
 }
 
-let server: Bun.Subprocess | undefined;
+let server: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
+let output: ReturnType<typeof watchServer> | undefined;
 let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let reportTimer: ReturnType<typeof setInterval> | undefined;
 
 try {
-  await runStep(["bun", "run", "tools/build-web.ts"], "web:build");
-  await runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build");
+  await runStep(["bun", "run", "tools/dev-web.ts"], "web:build");
+  // Include effective settings, even when configured with go env -w.
+  const goSettings = await runStep([
+    "go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "GOAMD64", "GOARM64", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS", "GOWORK",
+  ], "go env", "pipe");
+  const binary = await refreshDemoBinary(root, JSON.parse(goSettings), async () => {
+    await runStep(["lis", "build", "--go-flags", "-trimpath"], "lis build");
+  });
 
-  const binary = join(root, "target/.lisette/bin/vigilo");
-  server = spawn([binary, "server", configPath]);
-  const serverUrl = `http://127.0.0.1:${port}`;
-  await waitForServer(server, serverUrl);
-
-  async function sendHeartbeat(name: keyof typeof tokens): Promise<void> {
-    const response = await fetch(`${serverUrl}/api/v1/report/heartbeat`, {
-      method: "POST",
-      signal,
-      proxy: false,
-      headers: { "content-type": "application/json", authorization: `Bearer ${tokens[name]}` },
-      body: JSON.stringify({ name }),
-    });
-    if (response.status !== 204) throw new Error(`${name} heartbeat failed with HTTP ${response.status}`);
-  }
+  // a cold build can outlast a whole fast cycle.
+  if (fast) flakyStartedAt = Date.now();
+  signal.throwIfAborted();
+  server = Bun.spawn([binary, "server", configPath], {
+    cwd: root, env: {}, signal, onExit: () => stopped.abort(),
+  });
+  output = watchServer(server.stdout);
+  if (!(await output.ready)) throw new Error("vigilo demo server did not become ready");
 
   await sendHeartbeat("dedi");
   await sendHeartbeat("nuc");
   seedHistory();
   // backfill the last day, newest first, within the 64-result batch limit.
-  for (let i = 288; i > 0; i -= 16) await sendMeasurements(serverUrl, i, 16);
+  for (let i = 288; i > 0; i -= 16) await sendMeasurements(i, 16);
   reportTimer = setInterval(() => {
     const latest = 288 + Math.floor((Date.now() - startedAt) / fiveMinutes);
-    void sendMeasurements(serverUrl, latest, 1).catch(() => {});
+    void sendMeasurements(latest, 1).catch(() => {});
   }, fiveMinutes);
 
   heartbeatTimer = setInterval(() => void sendHeartbeat("dedi").catch(() => {}), 25_000);
 
   console.log(`\nVigilo demo running at ${serverUrl}/ (Ctrl-C to stop)`);
-  console.log("  Checks: web-home (200), smlight-auth (401), flaky-edge (toggles 45s),");
+  console.log(`  Checks: web-home (200), smlight-auth (401), flaky-edge (toggles ${flakySeconds}s),`);
   console.log("          legacy-redirect (302), failing-api (503 + expiring TLS), slow-upstream (timeout),");
-  console.log("          cold-warmup (starts Pending ~25s), ssh-dedi (TCP up), ssh-unreachable (TCP refused),");
+  console.log(`          cold-warmup (starts Pending ~${warmupSeconds}s), ssh-dedi (TCP up), ssh-unreachable (TCP refused),`);
   console.log("          status-ping (ungrouped 200)");
   console.log("  Resources: host, data volume, web VM and CPU temperature");
   console.log("  Agents: dedi (Online), nuc (Offline), archive (Never seen)\n");
@@ -302,6 +334,6 @@ try {
   clearInterval(reportTimer);
   clearInterval(heartbeatTimer);
   lifetime.abort();
-  await server?.exited;
+  await Promise.all([server?.exited, output?.done]);
   await httpFixture.stop(true);
 }
