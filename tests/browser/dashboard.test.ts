@@ -468,7 +468,7 @@ describe("Embedded dashboard in Chromium", () => {
     await options.press("Space");
     await search.fill("media-volume");
     expect(await page.locator(".result-tools [role=status]").textContent()).toMatch(/^1 of \d+ checks$/);
-    expect(await clear.isVisible()).toBe(false);
+    expect(await clear.isVisible()).toBe(true);
     await filters.getByRole("button", { name: /^Attention \d+$/ }).click();
     await clear.waitFor();
     await options.press("Enter");
@@ -938,7 +938,7 @@ describe("Embedded dashboard in Chromium", () => {
     );
     const row = page.locator(".incident-row");
     expect(await row.evaluate(element => parseFloat(getComputedStyle(element).paddingBlockStart))).toBeLessThanOrEqual(6);
-    expect(await row.getByText("1 pending").isVisible()).toBe(true);
+    expect(await row.getByText("1 notification pending").isVisible()).toBe(true);
     expect(await row.getByText(/^Duration /).isVisible()).toBe(true);
     expect(await row.getByRole("button").getAttribute("aria-expanded")).toBe("false");
     await row.evaluate(element => element.scrollIntoView());

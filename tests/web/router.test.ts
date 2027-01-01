@@ -64,7 +64,7 @@ function apiFetch(overrides: Record<string, () => Promise<Response> | Response> 
     const custom = overrides[path];
     if (custom) return custom();
     if (path === statusPath) return jsonResponse(statusBody);
-    if (path === overviewPath) return jsonResponse(emptyIncidents);
+    if (path === overviewPath || path === "/api/v1/incidents?state=firing&limit=100") return jsonResponse(emptyIncidents);
     if (path === readinessPath) return jsonResponse(ready);
     if (path === "/api/v1/agents") return jsonResponse({ captured_at_ms: 1700000100000, agents: statusBody.agents });
     if (path === "/api/v1/sources") return jsonResponse({ sources: [] });

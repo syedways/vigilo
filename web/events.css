@@ -6,6 +6,9 @@
 @source not inline("filter blur visible table hidden sr-only text-muted text-soft");
 
 @layer components {
+  [id^="history-"] table:not(.records) {
+    min-width: 51rem;
+  }
   [id^="history-"] .records {
     @container (width >= 16rem) {
       grid-template-columns: max-content minmax(4.6rem, 1fr) 1.3fr;
@@ -93,6 +96,10 @@
   [data-list="incidents-firing"] [data-field="reason"] {
     color: var(--color-bad);
   }
+  [data-state="recovered"]:not(.timeline *) .response {
+    background: var(--color-neutral-bg);
+    color: var(--color-muted);
+  }
   .response {
     font: 0.86rem/1.4 var(--font-mono);
     @apply mr-[.45rem] inline-block rounded-md;
@@ -110,7 +117,17 @@
     background: var(--color-amber);
     box-shadow: 0 0 0 4px var(--color-warn-bg);
   }
+  .incident-facts {
+    @apply wide:col-start-2 wide:row-start-1;
+  }
+  .check-detail {
+    align-items: start;
+  }
+  .timeline li {
+    @apply relative py-3 pl-6.5 phone:pl-5;
+  }
   .timeline {
+    @apply mt-4 list-none pt-2 pl-2;
     border-top: var(--rule);
   }
   .timeline time {

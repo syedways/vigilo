@@ -69,11 +69,30 @@
     }
   }
   @variant compact {
+    [data-vigilo-overview] > .stack {
+      gap: 0.7rem;
+    }
+    .open-incidents {
+      padding: 0.65rem 0.85rem;
+    }
+    .open-incidents .incident-row {
+      grid-template-columns: 1fr auto;
+      column-gap: 0.5rem;
+      min-height: 2.75rem;
+      padding-block: 0.35rem;
+      > strong,
+      > small {
+        grid-column: 1 / -1;
+      }
+      .card-label {
+        grid-area: 1 / 2;
+      }
+    }
     .metrics {
       @apply block text-left;
     }
     .metrics > * {
-      @apply flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 px-0 py-1;
+      @apply flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 px-0 py-0.5;
     }
     .metrics > :not([hidden]) ~ * {
       border: 0;

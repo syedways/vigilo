@@ -1,6 +1,7 @@
 import type { Load } from "./connection";
 import { identity } from "./guards";
 import { type CheckDetail, HISTORY_PAGE_SIZE, historyFor, isDetail, isStatus } from "./model";
+import { readOpen } from "./incident";
 
 export function readSummary(load: Load) {
   return load("/api/v1/status?view=summary", isStatus);
@@ -27,6 +28,7 @@ export function readChecks(load: Load, selection: string) {
     readSummary(load),
     id ? load(detail, (body): body is CheckDetail => isDetail(body) && body.id === id, 404) : null,
     id ? load(historyPath(detail), historyFor(id), 404) : null,
+    readOpen(load),
   ]);
 }
 

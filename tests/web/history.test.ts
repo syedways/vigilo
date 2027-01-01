@@ -45,7 +45,7 @@ function startHistory(ui: ReturnType<typeof checksPage>) {
   const status = { ...inventory, checks: [api, summary, queue] };
   const historyPath = "/api/v1/checks/api/history?limit=100";
   const requests: { denied: boolean; pending?: AbortSignal } = { denied: false };
-  const { refresh } = ui.start(async (input, { signal }) => {
+  const { refresh } = ui.startChecks(async (input, { signal }) => {
     if (requests.denied) return forbidden();
     if (input === statusPath) return jsonResponse(status);
     if (input === "/api/v1/checks/api") return jsonResponse(detail);

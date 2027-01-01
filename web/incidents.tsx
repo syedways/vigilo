@@ -89,11 +89,11 @@ function counters(item: Evidence) {
     .join(" and ");
 }
 
-function notes(item: Evidence) {
+function notes({ suppressed_by, silenced_by }: Evidence) {
   return (
     <>
-      {item.suppressed_by && <div>Suppressed by {item.suppressed_by}</div>}
-      {item.silenced_by && <div>Silenced by {item.silenced_by}</div>}
+      {suppressed_by && <div>Suppressed then by {suppressed_by}</div>}
+      {silenced_by && <div>Silenced then by {silenced_by}</div>}
     </>
   );
 }
@@ -133,7 +133,10 @@ function incidentDiagnostic({ item, transitions }: Detail) {
   )
     return null;
   return (
-    <div class="diagnostic" data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
+    <div
+      class="diagnostic"
+      data-state={item.state}
+      data-owner={"diagnostic:" + item.id + ":" + item.last_evidence_at_ms}>
       {!countsShown && <p>Consecutive results · {counters(item)}</p>}
       {item.reason && <p>Failure evidence</p>}
       {evidence(item)}
@@ -158,7 +161,8 @@ function actionSummary(counts: Counts) {
       return [
         index > 0 && ", ",
         <span data-tone={tone === "ok" ? undefined : tone}>
-          {count} {text}
+          {count} {status.startsWith("automation_") ? "" : count === 1 ? "notification " : "notifications "}
+          {text}
         </span>,
       ];
     });
@@ -194,9 +198,7 @@ function actionHeader(item: Action, name: string, kind: string, event?: string) 
           {label(kind)}
           {event && " · " + label(event)}
         </span>
-        <span class="pill" data-tone={actionTone(item.status)}>
-          {label(item.status)}
-        </span>
+        {pill(label(item.status), actionTone(item.status))}
         {item.suppression_reason && "(" + label(item.suppression_reason) + ")"}
       </div>
       <div class="card-label">
@@ -221,7 +223,7 @@ function validateOwners(host: Element, { data: { detail }, visible }: Awaited<Re
 }
 
 const INCIDENTS_FORM =
-  '<div data-vigilo-incidents=""><form class="toolbar" action="/incidents" method="get">' +
+  '<div data-vigilo-incidents><form class="toolbar">' +
   '<input name="check" type="search" aria-label="Filter by exact check ID" placeholder="Exact check ID" pattern="[a-z0-9_\\-]+">' +
   '<select name="state" aria-label="Filter by incident state">' +
   '<option value="">All states</option><option value="firing">Open</option><option value="recovered">Recovered</option>' +
@@ -450,7 +452,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     busy(false);
     signature = "";
     focusAfterNavigation = focus;
-    syncForm(true);
+    syncForm(!!focus);
     closeAttempts();
   }
 
@@ -493,7 +495,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
         )}
         {title === "transitions" ? (
           rows.length > 0 && (
-            <ol class="timeline mt-4 list-none pt-2 pl-2" data-list={title}>
+            <ol class="timeline" data-list={title}>
               {rows}
             </ol>
           )
@@ -505,11 +507,12 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   }
 
   function incidentFacts(detail: Detail) {
-    const { item } = detail;
+    const { item, removed, maintenance } = detail;
+    const check = <code>{item.check_id}</code>;
     const notifications = !!detail.notifications.length || params.has("notif_cursor");
     const automations = !!detail.automations.length || params.has("automation_cursor");
     return (
-      <div class="incident-facts panel wide:col-start-2 wide:row-start-1">
+      <div class="incident-facts panel">
         <div class="detail-header">
           <h2 id="incident-detail" tabindex="-1">
             {incidentTitle(item)}
@@ -517,11 +520,16 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           {statePill(item.state)}
         </div>
         <p class="detail-id mt-1.5">
-          <a id={"incident-check-" + item.id} href={"/checks?q=" + encodeURIComponent(item.check_id)}>
-            Find check <code>{item.check_id}</code>
-          </a>{" "}
+          {removed ? (
+            <span>Removed check {check}</span>
+          ) : (
+            <a id={"incident-check-" + item.id} href={"/checks?check=" + item.check_id}>
+              Check {check}
+            </a>
+          )}{" "}
           <span>Source {sourceLink(item.source, "incident-source-" + item.id)}</span>
         </p>
+        {!removed && <p>{maintenance ? "Maintenance now · " + maintenance : "No active maintenance"}</p>}
         <p class="monitor-links">
           {notifications && (
             <a id="jump-notifications" href="#notifications">
@@ -533,7 +541,10 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
               Automations
             </a>
           )}
-          {!notifications && !automations && "No notifications or automations recorded."}
+          {!notifications && !automations && "No notifications or automations recorded. "}
+          <a href="https://vigilo.syed.page/operate/investigate/#trace-an-alert" rel="noopener noreferrer">
+            Trace an alert
+          </a>
         </p>
         {actionSummary(detail.counts).label}
         <dl class="detail-grid">{incidentDates(item)}</dl>
@@ -551,7 +562,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
           "transition_cursor",
           detail.nextTransitions,
           transitions.toReversed().map((step) => (
-            <li class="relative py-3 pl-6.5 phone:pl-5" data-owner={"transition:" + step.id} data-state={step.to_state}>
+            <li data-owner={"transition:" + step.id} data-state={step.to_state}>
               <strong class="mr-2.5 text-[1.07rem]">
                 {label(step.from_state)} → {label(step.to_state)}
               </strong>{" "}
@@ -607,7 +618,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       <section
         data-parent={parentKey(item)}
         data-owner={"detail:" + item.id}
-        class="check-detail stack items-start"
+        class="check-detail stack"
         aria-labelledby="incident-detail">
         {incidentFacts(detail)}
         {incidentEvents(detail)}
@@ -666,7 +677,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
                               <span>Source {sourceName(i.source)}</span>
                             </small>
                           </div>
-                          <div data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
+                          <div data-state={i.state} data-owner={"evidence:" + i.id + ":" + i.last_evidence_at_ms}>
                             {i.status_code && <code class="response">HTTP {i.status_code}</code>}
                             <span data-field="reason">{reasonLabel(i.reason) || (!i.status_code && "—")}</span>
                             {notes(i)}
@@ -788,7 +799,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     async update(load, signal, beforeCommit) {
       if (navigation) {
         if (doc.activeElement?.closest("[data-vigilo-banner]")) activeAtNavigation = doc.activeElement;
-        busy(true);
+        if (navigation.focus) busy(true);
       }
       let data: Snapshot;
       try {
@@ -824,6 +835,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   // A draft entered after a failed push supersedes the automatic retry.
   const edit = () => {
     if (navigation?.target) navigation = undefined;
+    else if (navigation && !navigation.next.has("incident")) navigation.focus = "";
   };
   form.addEventListener("input", edit);
   form.addEventListener("submit", submit);

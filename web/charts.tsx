@@ -5,6 +5,7 @@ import { axisTime, localTime, relativeTime, time } from "./time";
 import { inspectedRows, rememberView } from "./selection";
 import { DataTable, limitList, pill, rowToggle, sourceLink, ToggleGroup } from "./controls";
 import { type Child, Fragment, h } from "./dom";
+import type { Incident } from "./incident";
 import type { Gauge } from "./report";
 import { gaugeMetric } from "./resource-api";
 import {
@@ -241,10 +242,13 @@ export function availabilityRows(id: string, coverage: Availability) {
     <div data-owner={`availability:${id}:${days}`}>
       <dt>{days === 1 ? "24 hours" : days + " days"}</dt>
       <dd>
-        <strong>{uptimeLabel(uptime_percent)}</strong>
+        <strong>
+          {uptimeLabel(uptime_percent)}
+          {unknown_ms > 0 && uptime_percent !== null && " · " + elapsed(up_ms + down_ms) + " covered"}
+        </strong>
       </dd>
       <dd>{elapsed(up_ms) + " up\n" + elapsed(down_ms) + " down"}</dd>
-      <dd>{elapsed(up_ms + down_ms) + " covered\n" + elapsed(unknown_ms) + " unknown"}</dd>
+      <dd>{elapsed(unknown_ms) + " unknown"}</dd>
     </div>
   ));
 }
@@ -599,6 +603,7 @@ export function CheckDetailPanel({
   expanded,
   source,
   detail,
+  incident,
   contact,
   services,
   tls,
@@ -615,6 +620,7 @@ export function CheckDetailPanel({
   expanded: Set<string>;
   source: CheckInfo | undefined;
   detail: CheckDetail | undefined;
+  incident: Incident | undefined;
   contact: ContactTiming | undefined;
   services: CheckInfo[];
   tls: ReturnType<typeof formatTlsExpiry> | null;
@@ -636,7 +642,7 @@ export function CheckDetailPanel({
   const evidence = latestReport && reportEvidence(latestReport);
   const observation = { "data-version": [latest?.source, latest?.checked_at_ms, latestReport?.run_id].join(":") };
   const outcomeText = checkOutcomeLabel(source, inStartupGrace);
-  const outcomeTone = checkOutcomeTone(source);
+  const outcomeTone = incident && latest?.outcome === "up" ? "warn" : checkOutcomeTone(source);
 
   const { messages, tone } = buildDiagnostics(source, detail);
   const alert = detail?.alert_policy;
@@ -677,6 +683,11 @@ export function CheckDetailPanel({
           <span {...observation} class="pill" data-tone={outcomeTone}>
             {outcomeText}
           </span>
+          {incident && detail && (
+            <a data-focus="open" href={"/incidents?incident=" + incident.id}>
+              Open #{incident.id} · Recovery {incident.consecutive_successes} / {detail.recovery_threshold}
+            </a>
+          )}
           {source.name !== source.id && <code class="detail-id">{source.id}</code>}
           <span>{kindLabel(source.kind)}</span>
           {collector && <span>{collector}</span>}
@@ -699,6 +710,14 @@ export function CheckDetailPanel({
         </div>
       </div>
 
+      {incident && (
+        <p class="diag-callout" data-tone="warn">
+          Last failure · {reasonLabel(incident.reason)}
+          {incident.status_code && " HTTP " + incident.status_code}
+          {incident.silenced_by && " · Silenced then by " + incident.silenced_by}
+          {incident.suppressed_by && " · Suppressed then by " + incident.suppressed_by}
+        </p>
+      )}
       {messages.length > 0 && (
         <div class="diag-callout" data-tone={tone} {...observation}>
           {messages.map((msg) => (
@@ -826,9 +845,9 @@ export function CheckDetailPanel({
   return (
     <section data-owner={"detail:" + source.id} class="check-detail stack" aria-labelledby="check-name">
       {summary}
-      {facts}
       {job && trend}
       {results}
+      {facts}
 
       {(samples.length > 0 || page) && (
         <div id="check-history" class="history-section panel" tabindex="-1">

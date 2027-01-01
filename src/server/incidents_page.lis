@@ -98,7 +98,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{end}}
 {{end}}
 {{define \"incident_evidence\"}}
-<div data-owner='evidence:{{.Id}}:{{.EvidenceAt}}'>
+<div {{if .RecoveredAt}}data-state='recovered' {{end}}data-owner='evidence:{{.Id}}:{{.EvidenceAt}}'>
   {{if .StatusCode}}<code class='response'>HTTP {{.StatusCode}}</code>{{end}}
   <span data-field='reason'>{{if .Reason}}{{.Reason}}{{else if not .StatusCode}}&mdash;{{end}}</span>
   {{if .Notes}}<div>{{.Notes}}</div>{{end}}
@@ -116,10 +116,12 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 <section class='stack incident-history' data-owner='detail:{{.Selected}}'>
   <h2 data-parent='{{.Detail.Parent}}'>#{{.Selected}} {{.SelectedLabel}}</h2>
   <p class='detail-id'>
-    <a id='incident-check-{{.Selected}}' href='/checks?q={{.Detail.CheckId}}'>Find check <code>{{.Detail.CheckId}}</code></a>
+    {{if .Removed}}Removed check <code>{{.Detail.CheckId}}</code>{{else}}<a id='incident-check-{{.Selected}}' href='/checks?check={{.Detail.CheckId}}'>Check <code>{{.Detail.CheckId}}</code></a>{{end}}
     <span>Source {{if eq .Detail.Source \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/reporting/sources?q={{.Detail.Source}}'>{{.Detail.Source}}</a>{{end}}</span>
   </p>
   <p class='monitor-links'>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
+  {{if not .Removed}}<p>{{if .Maintenance}}Maintenance now · {{.Maintenance}}{{else}}No active maintenance{{end}}</p>{{end}}
+  <a href='https://vigilo.syed.page/operate/investigate/#trace-an-alert' rel='noopener noreferrer'>Trace an alert</a>
   {{template \"incident_evidence\" .Detail}}
   <div>{{template \"incident_times\" .Detail}}</div>
   {{if or .Transitions .TransitionResetHref}}
@@ -274,6 +276,8 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
 {{end}}"
 
 pub struct IncidentsPage {
+  pub removed: bool,
+  pub maintenance: string,
   pub title: string,
   pub check: string,
   pub state: string,
@@ -447,11 +451,11 @@ fn action_count_labels(
   summary: storage.IncidentActionSummary,
 ) -> Slice<ActionLabel> {
   let entries: Slice<(int, string, string)> = [
-    (summary.sent, "sent", ""),
-    (summary.pending, "pending", "warn"),
-    (summary.failed, "failed", "bad"),
-    (summary.dry_run, "dry run", ""),
-    (summary.suppressed, "suppressed", ""),
+    (summary.sent, "notification sent", ""),
+    (summary.pending, "notification pending", "warn"),
+    (summary.failed, "notification failed", "bad"),
+    (summary.dry_run, "notification dry run", ""),
+    (summary.suppressed, "notification suppressed", ""),
     (summary.automation_succeeded, "automation ok", ""),
     (summary.automation_pending, "automation pending", "warn"),
     (summary.automation_failed, "automation failed", "bad"),
@@ -463,7 +467,12 @@ fn action_count_labels(
   let mut parts: Slice<ActionLabel> = []
   for (count, label, tone) in entries {
     if count > 0 {
-      parts = parts.append(ActionLabel { label: f"{count} {label}", tone })
+      let text = if count > 1 {
+        strings.Replace(label, "notification ", "notifications ", 1)
+      } else {
+        label
+      }
+      parts = parts.append(ActionLabel { label: f"{count} {text}", tone })
     }
   }
   parts
@@ -713,9 +722,19 @@ fn incidents_page(
     a_list.next_cursor,
     |q, c| PageQueryState { automation_cursor: c, ..q },
   )
+  let configured = h.checks.get(selected_item.check_id)
   Ok(
     IncidentsPage {
       selected,
+      removed: configured.is_none(),
+      maintenance: configured
+        .and_then(|current| matching_silence(
+          silences,
+          selected_item.check_id,
+          current.group,
+          now_ms,
+        ))
+        .unwrap_or(""),
       back_href: build_page_href(list_nav),
       selected_label: f"{selected_item.check_name} {state_label(selected_item.state)}",
       detail: incident_summary(selected_item, "", summaries),
@@ -863,10 +882,10 @@ fn incident_notes(
 ) -> string {
   let mut parts: Slice<string> = []
   if let Some(dep) = suppressed_by {
-    parts = parts.append(f"Suppressed by {dep}")
+    parts = parts.append(f"Suppressed then by {dep}")
   }
   if let Some(silence) = silenced_by {
-    parts = parts.append(f"Silenced by {silence}")
+    parts = parts.append(f"Silenced then by {silence}")
   }
   strings.Join(parts, "; ")
 }

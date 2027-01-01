@@ -220,7 +220,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
       }
     }
     const filteredHtml = await request(address, "/incidents?check=api&state=firing", adminAuth);
-    expect(filteredHtml.body).toContain("2 sent, 1 automation ok");
+    expect(filteredHtml.body).toContain("2 notifications sent, 1 automation ok");
     expect(filteredHtml.body).toContain("/assets/incidents.js?v=");
     expect(filteredHtml.body).not.toContain("/assets/app.js");
     expect((await request(address, "/incidents?check=other", adminAuth)).body).toContain("No incidents match the active filters.");
@@ -244,9 +244,9 @@ it("delivers opening, recovery, and failure-only automations once across restart
     const html = await request(address, "/incidents?incident=1", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("data-owner='detail:1'");
-    expect(html.body).toContain("2 sent, 1 automation ok");
+    expect(html.body).toContain("2 notifications sent, 1 automation ok");
     expect(html.body).toContain(">#1 Primary API Open</h2>");
-    expect(html.body).toContain("Find check <code>api</code>");
+    expect(html.body).toContain("Check <code>api</code>");
     for (const section of ["notifications", "automations"]) {
       expect(html.body).toContain(`href='#${section}'`);
       expect(html.body).toContain(`<h3 id='${section}' tabindex='-1'>`);

@@ -14,6 +14,7 @@ import { api, db, inventory, now, queue } from "./inventory";
 type Overview = {
   checks: readonly unknown[];
   incidents?: readonly unknown[];
+  older?: readonly unknown[];
   next_cursor?: string | null;
   agents?: AgentInfo[];
   captured_at_ms?: number;
@@ -23,7 +24,8 @@ type Overview = {
 function overview(read: () => Overview) {
   return async (path: string) => {
     if (path === readinessPath) return forbidden();
-    const { incidents = [], next_cursor = null, ...status } = read();
+    const { incidents = [], next_cursor = null, older = [], ...status } = read();
+    if (path === "/api/v1/incidents?state=firing&limit=100&cursor=older") return jsonResponse({ incidents: older, next_cursor: null });
     if (path === overviewPath) return jsonResponse({ incidents, next_cursor });
     if (path === statusPath) return jsonResponse({ captured_at_ms: 3000, agents: [], server, ...status });
     return new Response(null, { status: 404 });
@@ -642,9 +644,12 @@ describe("Overview", () => {
     clear.focus();
     check.group = null;
     await live.refresh();
-    expect(clear.hidden).toBe(true);
-    expect(document.activeElement).toBe(search);
+    expect(clear.hidden).toBe(false);
+    expect(document.activeElement).toBe(clear);
     expect(window.location.search).toBe("?q=db");
+    clear.click();
+    expect(window.location.search).toBe("");
+    expect(document.activeElement).toBe(ui.get("#check-search"));
   });
 
   it("rejects probe incidents for current and removed agent contacts until recovery", async () => {
@@ -870,14 +875,15 @@ describe("Overview", () => {
       expect(get(".pill", ui.live).title).toBe(lastUpdate);
       expect(ui.main.textContent).toBe(lastGood);
     }
-    page = { checks, incidents: [incident, other, third], next_cursor: "older" };
+    page = { checks, incidents: [incident, other, third], next_cursor: "older", older: [fourth] };
     await live.refresh();
     expect(Array.from(ui.main.querySelectorAll("article a"), link => link.textContent)).toEqual([
       "#4 Backup", "#3 Other", "#2 Third",
     ]);
     expect(ui.main.textContent).toContain("Fourth");
     expect(ui.main.querySelectorAll('a[href="/incidents?state=firing"]')).toHaveLength(1);
-    expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("More than 3");
+    expect(ui.get(".metrics a[href*=firing] strong").textContent).toBe("4");
+    expect(ui.get('[data-check-id="fourth"]').textContent).toContain("Open #1");
   });
 
   it.each([overviewPath, statusPath, readinessPath])("clears overview evidence on delayed denial from %s", async deniedPath => {
@@ -1035,7 +1041,7 @@ describe("Overview", () => {
     query("storage");
     expect(rows()).toEqual(["db"]);
     expect(ui.get('.result-tools [role="status"]').textContent).toBe("1 of 3 checks");
-    expect(ui.get<HTMLButtonElement>(".result-tools button").hidden).toBe(true);
+    expect(ui.get<HTMLButtonElement>(".result-tools button").hidden).toBe(false);
     const view = ui.get('[aria-controls="check-view"]');
     expect(ui.get("#check-view").hidden).toBe(true);
     view.click();

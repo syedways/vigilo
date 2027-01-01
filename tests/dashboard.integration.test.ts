@@ -63,7 +63,7 @@ describe("Live dashboard integration", () => {
       checks: {
         volume: {
           kind: "reported", source: "storage", collector: "filesystem", interval: "1m", report_within: "5m",
-          alert_policy: "space", failure_threshold: 1,
+          alert_policy: "space", failure_threshold: 1, recovery_threshold: 2,
         },
       },
     });
@@ -112,6 +112,24 @@ describe("Live dashboard integration", () => {
       });
       await view("agents", "/reporting/agents", ui => {
         expect(ui.get('[data-agent-name="archive"] .pill').textContent).toBe("Online");
+      });
+      const recovering = await postResults(address, source, [{
+        source: "storage", check: "volume", collector: "filesystem", run_id: "sample-2",
+        observed_at_ms: now, outcome: "healthy", reason: "measured",
+        evidence: { total_bytes: 200, available_bytes: 160, read_only: false },
+      }]);
+      expect(recovering.status, recovering.body).toBe(204);
+      for (const page of ["overview", "checks"] as const) {
+        await view(page, page === "overview" ? "/" : "/checks?status=attention", ui => {
+          const row = ui.get('[data-group="attention"] [data-check-id="volume"]');
+          expect(row.textContent).toContain("Up");
+          expect(row.querySelector("a[href='/incidents?incident=1']")?.textContent).toBe("Open #1");
+          if (page === "overview") expect(ui.get(".metrics").textContent).toContain("1 recovering");
+        });
+      }
+      await view("checks", "/checks?check=volume", ui => {
+        expect(ui.get('[data-focus="open"]').textContent).toContain("Open #1 · Recovery 1 / 2");
+        expect(ui.main.textContent).toContain("Last failure · Measurement threshold");
       });
     });
   }, testTimeoutMs);
@@ -336,8 +354,8 @@ describe("Live dashboard integration", () => {
         Array.from(row.children, cell => cell.textContent));
       const initial = rows();
       expect(initial).toHaveLength(3);
-      expect(initial[0]).toEqual(["24 hours", "88.9% uptime", "8h up\n1h down", "9h covered\n15h unknown"]);
-      expect(initial[1]![1]).toBe("6.3% uptime");
+      expect(initial[0]).toEqual(["24 hours", "88.9% uptime · 9h covered", "8h up\n1h down", "15h unknown"]);
+      expect(initial[1]![1]).toBe("6.3% uptime · 5d 8h covered");
       const live = ui.start(async path => {
         const res = await request(address, path);
         return new Response(res.body, { status: res.status, headers: { "content-type": "application/json" } });

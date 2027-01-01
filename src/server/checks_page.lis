@@ -28,7 +28,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
           </th>
           {{if $.HasGroups}}<td>{{if .Group}}{{.Group}}{{else}}&mdash;{{end}}</td>{{end}}
           <td data-field='kind'>{{.Kind}}</td>
-          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span></td>
+          <td data-field='outcome' data-version='{{.Version}}'><span>{{.Outcome}}</span>{{if .OpenId}} <a data-focus='open:{{.Id}}' href='/incidents?incident={{.OpenId}}'>Open #{{.OpenId}}</a>{{end}}</td>
           <td data-version='{{.Version}}' data-field='duration'>{{.Duration}}</td>
         </tr>
         {{end}}
@@ -40,12 +40,14 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{with .Current}}
   <div class='detail-badges'>
     <strong data-field='outcome' data-version='{{.Version}}'>{{.Outcome}}</strong>
+    {{if .OpenId}}<a data-focus='open' href='/incidents?incident={{.OpenId}}'>Open #{{.OpenId}} · Recovery {{.Progress}}</a>{{end}}
     {{if ne .Id .Name}}<code class='detail-id'>{{.Id}}</code>{{end}}
     <span data-field='kind'>{{.Kind}}</span>
     {{if .Group}}<span>{{.Group}}</span>{{end}}
     <a data-focus='incidents' href='/incidents?check={{.Id}}'>Incidents</a>
     {{if .Link}}<a data-focus='target' href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
   </div>
+  {{if .OpenId}}<p data-tone='warn'>Last failure · {{.Failure}}</p>{{end}}
   {{end}}
   {{if .Guest.Runner}}
   {{with .Guest}}
@@ -72,7 +74,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
       <dt>{{.Window}}</dt>
       <dd><strong>{{.Uptime}}</strong></dd>
       <dd>{{.Up}} up\n{{.Down}} down</dd>
-      <dd>{{.Covered}} covered\n{{.Unknown}} unknown</dd>
+      <dd>{{.Unknown}} unknown</dd>
     </div>
     {{end}}
   </dl>
@@ -162,7 +164,6 @@ pub struct AvailabilityRow {
   pub days: int,
   pub window: string,
   pub uptime: string,
-  pub covered: string,
   pub up: string,
   pub down: string,
   pub unknown: string,
@@ -190,12 +191,17 @@ fn availability_row(window: storage.AvailabilityWindow) -> AvailabilityRow {
       f"{tenths / 10}.{tenths % 10}% uptime"
     },
   }
+  let uptime = if window.unknown_ms > 0 && window.uptime_percent.is_some() {
+    let covered = elapsed_label(window.up_ms + window.down_ms)
+    f"{uptime} · {covered} covered"
+  } else {
+    uptime
+  }
   let label = if window.days == 1 { "24 hours" } else { f"{window.days} days" }
   AvailabilityRow {
     days: window.days,
     window: label,
     uptime,
-    covered: elapsed_label(window.up_ms + window.down_ms),
     up: elapsed_label(window.up_ms),
     down: elapsed_label(window.down_ms),
     unknown: elapsed_label(window.unknown_ms),
@@ -285,6 +291,9 @@ fn policy_rows(settings: CheckDetail) -> Slice<CheckSetting> {
 }
 
 pub struct CheckSummary {
+  pub open_id: int64,
+  pub progress: string,
+  pub failure: string,
   pub version: string,
   pub href: string,
   pub id: string,
@@ -386,6 +395,18 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     }
   }
   let checks = snapshot.checks.map(|check| CheckSummary {
+    open_id: snapshot.open.get(check.id).unwrap_or(0),
+    progress: snapshot.incident.map_or(
+      "",
+      |s| f"{s.consecutive_successes} / {snapshot.settings.recovery_threshold}",
+    ),
+    failure: snapshot.incident.map_or(
+      "",
+      |s| reason_label(s.last_reason) +
+      s.last_status_code.map_or("", |status| f" HTTP {status}") +
+      s.silenced_by.map_or("", |name| f" · Silenced then by {name}") +
+      s.suppressed_by.map_or("", |name| f" · Suppressed then by {name}"),
+    ),
     version: check.latest.map_or(
       "",
       |sample| f"{sample.source}:{sample.checked_at_ms}",

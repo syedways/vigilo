@@ -22,10 +22,6 @@
   @apply font-mono text-[.86rem] whitespace-pre-wrap;
   letter-spacing: -0.02em;
 }
-[id^="history-"] table:not(.records),
-[data-check-settings] [data-focus="samples"] table {
-  min-width: 51rem;
-}
 @container (width < 58rem) {
   :is([data-label="Detail"], [data-label="Run ID"], [data-label="TLS expiry"]) {
     @apply order-last col-span-full;

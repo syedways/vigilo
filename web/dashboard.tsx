@@ -4,7 +4,7 @@ import { pill, rowToggle, sourceName } from "./controls";
 import { rememberView } from "./selection";
 import { localizeTimes, time } from "./time";
 import { age, relativeLabel } from "./tables";
-import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
+import { type Incident, OVERVIEW_INCIDENT_LIMIT, readOpen, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
 import { healthyGroups } from "./groups";
 import { readSummary } from "./check-api";
@@ -175,7 +175,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     <div class="stack">
       <div class="metrics">
         <div>
-          <a href="/checks?status=up">Healthy checks</a>
+          <a href="/checks?status=up">Latest results</a>
           {checkCount}
           {health}
           {checkNotes}
@@ -252,7 +252,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     restore();
   };
 
-  const updateSummary = (more: boolean) => {
+  const updateSummary = (total: number) => {
     const { checks, agents, incidents } = state;
     const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
     // A stale check can also have failed or skipped its last run.
@@ -263,13 +263,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     if (!checks.length && (empty ? metrics : checksCard).contains(doc.activeElement)) main.focus();
     checksCard.hidden = !checks.length;
     metrics.hidden = empty;
-    checkCount.textContent = `${healthy} / ${checks.length}`;
+    checkCount.textContent = `${healthy} / ${checks.length} healthy`;
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
-    const reasons = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"].filter(
-      Boolean,
-    );
+    const unconfirmed = checks.filter((check) => check.open && !check.stale && !check.latest).length;
+    const recovering = checks.filter((check) => check.open && !check.stale && check.latest?.outcome === "up").length;
+    const reasons = [
+      failed && failed + " failed",
+      stale && stale + " stale",
+      skipped && skipped + " skipped",
+      recovering && recovering + " recovering",
+      unconfirmed && unconfirmed + " open",
+    ].filter(Boolean);
     const issueText =
       reasons.length > 1
         ? attention +
@@ -285,7 +291,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     checkNotes.toggleAttribute("hidden", !issueText && !pending);
     pendingLink.toggleAttribute("hidden", !pending);
     pendingLink.textContent = pending ? pending + " pending" : "";
-    incidentsCount.textContent = more ? "More than " + incidents.length : String(incidents.length);
+    incidentsCount.textContent = String(total);
     incidentsCount.dataset.tone = incidents.length ? "bad" : checks.length ? "ok" : "";
     const { online, offline, never_seen: never } = agentCounts(agents);
     onlineCount.textContent = `${online} / ${agents.length}`;
@@ -308,7 +314,10 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
             {incidentTitle(item)}
           </a>
           <strong data-http={item.status_code} data-owner={"evidence:" + item.id + ":" + item.last_evidence_at_ms}>
-            <span>{reasonLabel(item.reason)}</span>
+            <span>
+              {item.consecutive_successes > 0 && "Last failure · "}
+              {reasonLabel(item.reason)}
+            </span>
             {item.status_code && " HTTP " + item.status_code}
           </strong>
           <span class="card-label">Opened {age(item.opened_at_ms)}</span>
@@ -328,7 +337,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     );
     restore();
   }
-  const updateView = (more: boolean) => {
+  const updateView = (total: number) => {
     if (!overview.isConnected) mount.replaceChildren(overview);
     const section = incidentsHost.closest("section")!;
     if (
@@ -344,7 +353,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       started.replaceChildren("Started ", time(startMs));
     }
     agentsEl.toggleAttribute("hidden", !state.agents.length);
-    updateSummary(more);
+    updateSummary(total);
     groups.render();
   };
 
@@ -405,7 +414,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       });
       const [statusRes, firingRes] = await Promise.allSettled([
         readSummary(load).then((status) => ({ status, receivedAt: Date.now(), tick: performance.now() })),
-        load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
+        readOpen(load, OVERVIEW_INCIDENT_LIMIT),
       ]);
       const show = () => {
         if (!signal.aborted && result) updateMonitor(result);
@@ -433,14 +442,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       const partial = !show();
       const next = staged ?? validate();
       commitBindings(known, next);
-      state.incidents = firing.incidents;
+      state.incidents = firing.incidents.slice(0, OVERVIEW_INCIDENT_LIMIT);
       state.server = status.server;
       uptimeClock = syncUptimeClock(uptimeClock, status.server, tick);
-      state.checks = status.checks;
+      state.checks = status.checks.map((check) => ({ ...check, open: firing.open.get(check.id) }));
       state.agents = status.agents;
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
-      updateView(Boolean(firing.next_cursor));
+      updateView(firing.open.size);
       const pending =
         result === undefined && ready
           ? ready.then(async () => {
