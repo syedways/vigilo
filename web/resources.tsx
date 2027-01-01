@@ -408,7 +408,7 @@ function comparison(
             <td data-label="Observed">
               {stamp(row)} {row.observed_at_ms !== null && observedAge(row.observed_at_ms)}
             </td>
-            <td data-version={row.observed_at_ms}>
+            <td data-version={row.observed_at_ms === null ? undefined : new Date(row.observed_at_ms).toISOString()}>
               {(row.warning || gap(row)) && (
                 <a
                   data-focus={"check:" + row.id}

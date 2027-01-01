@@ -95,9 +95,8 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
     <a class='brand h-[2.05rem] w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
     <span class='text-small text-soft' data-vigilo-tz>Times in UTC</span>
     <div class='flow'>
-      <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/operate/dashboard/' rel='noopener noreferrer'>Dashboard guide</a>
-      <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API reference</a>
+      <a href='__DOCS_URL__/api/' rel='noopener noreferrer'>API</a>
       <a href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>
       <a href='#top'>Back to Top</a>
     </div>

@@ -892,10 +892,12 @@ function filterChecks(
   statusFilter: CheckFilter,
   groupFilter = "all",
 ): CheckInfo[] {
-  const needle = query.trim().toLowerCase();
+  // Match Go's simple lowercase for dotted I and accept either lowercase sigma.
+  const fold = (text: string) => text.replaceAll("İ", "i").toLowerCase().replaceAll("ς", "σ");
+  const needle = fold(query.trim());
   return checks.filter(
     (check) =>
-      (!needle || `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase().includes(needle)) &&
+      (!needle || fold(`${check.id}\n${check.name}\n${check.group ?? ""}`).includes(needle)) &&
       (statusFilter === "all" || checkGroup(check) === statusFilter) &&
       (groupFilter === "all" || groupKey(check.group) === groupFilter),
   );

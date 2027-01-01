@@ -28,6 +28,15 @@
   color: var(--color-warn);
   font-weight: 600;
 }
+@container (width < 42rem) {
+  .resource-detail .snapshot tr {
+    @apply grid grid-cols-2;
+    th {
+      @apply col-span-full;
+      font-weight: 600;
+    }
+  }
+}
 .resource-series a,
 .resource-detail .table-scroll {
   background: var(--color-panel);

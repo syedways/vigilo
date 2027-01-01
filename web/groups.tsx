@@ -234,7 +234,9 @@ export function groupRenderer(
     ]);
     if (row.reading === reading && row.drawing === drawing) return;
     const code = latest?.status_code;
-    const observation = { "data-version": latest ? latest.source + ":" + latest.checked_at_ms : "" };
+    const observation = {
+      "data-version": latest ? latest.source + ":" + new Date(latest.checked_at_ms).toISOString() : "",
+    };
     if (row.reading !== reading) {
       setText(type, kindLabel(kind) + (recent.limit && code ? " " + code : ""));
       if (recent.limit && code) type.dataset.version = observation["data-version"];

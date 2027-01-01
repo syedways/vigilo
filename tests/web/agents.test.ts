@@ -18,6 +18,16 @@ describe("Agents dashboard", () => {
     expect(ui.get("tbody " + cell).contains(selection.anchorNode)).toBe(true);
   });
 
+  it("keeps registration focused when the inventory stays empty", async () => {
+    using ui = createDomHarness("agents");
+    const live = ui.start(async () => agentList([]));
+    await live.refresh();
+    const link = ui.get("a", ui.main);
+    link.focus();
+    await live.refresh();
+    expect(document.activeElement).toBe(link);
+  });
+
   it("preserves a selected heartbeat age through refresh until the next unselected tick", async () => {
     using ui = createDomHarness("agents");
     onTestFinished(() => setSystemTime());

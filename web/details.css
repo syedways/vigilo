@@ -19,7 +19,8 @@
   margin-top: 0.4rem;
 }
 :is(.diag-callout p, .diagnostic, [data-field="detail"]) {
-  @apply font-mono text-[.86rem] whitespace-pre-wrap;
+  @apply text-[.86rem] whitespace-pre-wrap;
+  font-family: var(--font-mono);
   letter-spacing: -0.02em;
 }
 @container (width < 58rem) {

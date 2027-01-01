@@ -24,7 +24,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(tokyo.zone).toBe("Asia/Tokyo");
   expect(dateFormats("en", "Etc/UTC").zone).toBe("UTC");
   expect(dateFormats("en", "invalid").zone).toBe("UTC");
-  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
+  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01 04:00:00 UTC");
 });
 
 describe("Live Sources", () => {
@@ -320,6 +320,27 @@ describe("Live Sources", () => {
     expect(document.activeElement).toBe(ui.get("details[open] a"));
   });
 
+  it("keeps report times expanded when the source is collapsed before the first live update", async () => {
+    using ui = createDomHarness("sources");
+    const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
+    const source = { id: "nas", last_report_at_ms: null, checks: [...others, quiet] };
+    ui.get("[data-vigilo-sources]").innerHTML = `<section data-source="nas"><details>
+      <summary data-focus="group:nas">nas</summary>
+      <table><tbody><tr data-check-id="backup" data-owner="check:backup"><td>
+        <details open><summary data-focus="fields:backup">Times</summary></details>
+      </td></tr></tbody></table>
+    </details></section>`;
+    const live = ui.start(async () => jsonResponse({ sources: [source] }));
+    await live.refresh();
+    const group = ui.get<HTMLDetailsElement>('[data-source="nas"] details');
+    expect(group.open).toBe(false);
+    group.open = true;
+    group.dispatchEvent(new Event("toggle"));
+    const row = ui.get('[data-check-id="backup"]', group);
+    expect(row.hidden).toBe(false);
+    expect(ui.get(".row-toggle", row).getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("orders source summaries by urgency and preserves open investigations through polling", async () => {
     using ui = createDomHarness("sources");
     const others = Array.from({ length: 32 }, (_, i) => ({
@@ -447,6 +468,10 @@ describe("Live Sources", () => {
       response = jsonResponse({ sources: [] });
       await live.refresh();
       expect(ui.main.textContent).toContain("No sources configured.");
+      const register = ui.get("a", ui.main);
+      register.focus();
+      await live.refresh();
+      expect(document.activeElement).toBe(register);
       response = jsonResponse({ sources: [nas, unused] });
       await live.refresh();
       expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);

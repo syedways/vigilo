@@ -1,10 +1,18 @@
 /* This control also appears in charts, outside the inventory toolbar. */
 .filter-group {
-  @apply max-w-full gap-[.15rem] rounded-lg bg-subtle p-1 phone:flex-auto phone:justify-between phone:gap-0;
+  @apply max-w-full gap-[.15rem] rounded-lg p-1 phone:flex-auto phone:justify-between phone:gap-0;
+  background: var(--color-subtle);
   button {
-    @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-[.86rem] text-muted wrap-normal;
+    @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-[.86rem] wrap-normal;
+    color: var(--color-muted);
     font-weight: 550;
-    @apply hover:text-brand hover:underline phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
+    @apply phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
+    @media (hover: hover) {
+      &:hover {
+        color: var(--color-brand);
+        text-decoration: underline;
+      }
+    }
   }
   button[aria-pressed="true"] {
     background: #165e4d;

@@ -6,9 +6,6 @@
 @source not inline("filter blur visible table hidden sr-only text-muted text-soft");
 
 @layer components {
-  [id^="history-"] table:not(.records) {
-    min-width: 51rem;
-  }
   [id^="history-"] .records {
     @container (width >= 16rem) {
       grid-template-columns: max-content minmax(4.6rem, 1fr) 1.3fr;
@@ -36,8 +33,8 @@
   form.toolbar input {
     @apply basis-32 phone:basis-full;
   }
-  form.toolbar select {
-    @apply phone:basis-28;
+  form.toolbar :is(button, a) {
+    @apply max-[22rem]:px-2;
   }
   #incident-list h2 {
     margin-bottom: 0.5rem;
@@ -149,24 +146,25 @@
   :is(.event:not(.incident-row) > div + div, [id^="history-"]) {
     margin-top: 0.55rem;
   }
-  @container (width < 39rem) {
-    .incident-snapshot thead {
-      position: absolute;
-      clip-path: inset(50%);
+  @container (width < 42rem) {
+    .history [data-caption],
+    .incident-snapshot td:last-child {
+      @apply text-small;
+      color: var(--color-muted);
     }
     .incident-snapshot tr {
-      @apply grid grid-cols-[auto_1fr] py-1;
+      @apply grid grid-cols-[auto_1fr] items-start;
       td {
         grid-column: 2;
-        padding-block: 0.15rem;
+      }
+      strong {
+        display: block;
       }
     }
   }
-  .incident-history > .table-scroll table {
-    min-width: 66rem;
-  }
-  .incident-history > .table-scroll th,
-  .incident-history > .table-scroll td:nth-child(3) {
-    overflow-wrap: normal;
+  @container (width < 17rem) {
+    .history tr {
+      grid-template-columns: 1fr 1fr;
+    }
   }
 }

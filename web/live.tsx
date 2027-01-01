@@ -42,7 +42,7 @@ interface LiveView {
   ): Promise<void | InventoryRefresh>;
   suspend?(): void;
   unauthorized(): void;
-  tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
+  tick?(state: ConnectionState, nowMs: number, refreshing: boolean, selection: Range | null): void;
 }
 
 export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
@@ -120,7 +120,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     if (held && eff === "live") return;
     const selection = doc.getSelection();
     const range = selection && !selection.isCollapsed ? selection.getRangeAt(0) : null;
-    view.tick?.(eff, nowMs, refreshing);
+    view.tick?.(eff, nowMs, refreshing, range);
     liveHost.dataset.state = eff;
     const { label, tone, banner: messageText } = selectStatusMessage(eff, failures, conn);
     const warning =

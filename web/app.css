@@ -164,9 +164,8 @@
   th {
     font-weight: 400;
   }
-  .records thead tr,
-  thead th {
-    @apply bg-subtle;
+  thead tr {
+    background: var(--color-subtle);
   }
   thead th {
     @apply text-muted uppercase wrap-normal;

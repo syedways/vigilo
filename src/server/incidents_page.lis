@@ -37,8 +37,8 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       {{if .Heading}}<h2 id='incidents-{{.Filter}}'>{{.Heading}}</h2>{{else}}<h2>Incident history</h2>{{end}}
       <small>{{if and .NextHref (not $.LatestHref)}}More than {{end}}{{len .Items}}{{if $.LatestHref}} on this page{{end}}</small>
     </div>
-    <div class='table-scroll incident-snapshot' tabindex='0'>
-      <table{{if .Heading}} aria-labelledby='incidents-{{.Filter}}'{{end}}>
+    <div class='table-scroll' tabindex='0'>
+      <table class='snapshot incident-snapshot'{{if .Heading}} aria-labelledby='incidents-{{.Filter}}'{{end}}>
         <thead>
           <tr>
             <th scope='col'>ID</th>
@@ -67,12 +67,16 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     {{if .NextHref}}<p><a id='older-{{.Filter}}' href='{{.NextHref}}'>{{.NextLabel}}</a></p>{{end}}
   {{end}}
 {{else}}
-  <p>{{if .LatestHref}}No incidents on this page.{{else if or .Check .State}}No incidents match the active filters.{{else}}No incidents recorded.{{end}}</p>
+  <p>{{if .LatestHref}}No incidents on this page.
+    {{- else if .Check}}No incidents match the active filters.
+    {{- else if eq .State \"firing\"}}No open incidents.
+    {{- else if eq .State \"recovered\"}}No recovered incidents.
+    {{- else}}No incidents recorded.{{end}}</p>
 {{end}}
 {{if .Silences}}
 <h2>Maintenance silences</h2>
   <div class='table-scroll' tabindex='0'>
-    <table>
+    <table class='snapshot'>
       <thead>
         <tr>
           <th scope='col'>Silence</th>
@@ -89,7 +93,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
           <td>{{.Scope}}</td>
           <td>{{if .StartsAt}}{{template \"stamp\" .StartsAt}} to {{else}}Until {{end}}{{template \"stamp\" .EndsAt}}</td>
           <td>{{.Status}}</td>
-          <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+          <td data-field='reason'{{if not .Reason}} class='blank'{{end}}>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
         </tr>
         {{end}}
       </tbody>
@@ -129,7 +133,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
     <div class='table-scroll' tabindex='0'>
-      <table>
+      <table class='snapshot history'>
         <thead>
           <tr>
             <th scope='col'>Time</th>
@@ -146,11 +150,11 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
           <tr data-owner='transition:{{.Id}}'>
             <td>{{template \"stamp\" .OccurredAt}}</td>
             <td>{{.Transition}}</td>
-            <td>{{.Failures}}</td>
-            <td>{{.Successes}}</td>
-            <td data-field='reason'>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
-            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
+            <td data-caption='Failures'>{{.Failures}}</td>
+            <td data-caption='Successes'>{{.Successes}}</td>
+            <td data-field='reason'{{if not .Reason}} class='blank'{{end}}>{{if .Reason}}{{.Reason}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'{{if not .Detail}} class='blank'{{end}}>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td{{if not .Notes}} class='blank'{{end}}>{{if .Notes}}{{.Notes}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -165,71 +169,52 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <h3 id='notifications' tabindex='-1'>Notifications</h3>
   {{if .NotifResetHref}}<p><a id='latest-notifications' href='{{.NotifResetHref}}'>Latest notifications</a></p>{{end}}
   {{if .Notifications}}
-    <div class='table-scroll' tabindex='0'>
-      <table>
-        <thead>
-          <tr>
-            <th scope='col'>Destination</th>
-            <th scope='col'>Kind</th>
-            <th scope='col'>Event</th>
-            <th scope='col'>Status</th>
-            <th scope='col'>Attempts</th>
-            <th scope='col'>Next attempt</th>
-            <th scope='col'>HTTP status</th>
-            <th scope='col'>Detail</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .Notifications}}
-          <tr data-owner='notification:{{.Id}}' data-notification='{{.Identity}}'>
-            <th scope='row'>{{.Destination}}</th>
-            <td>{{.Kind}}</td>
-            <td>{{.Event}}</td>
-            <td><span class='pill' data-tone='{{.Status.Tone}}'>{{.Status.Label}}</span></td>
-            <td>
-              {{if .AttemptRows}}
-                <details>
-                  <summary id='attempts-{{.Id}}'>{{.Attempts}}<span class='sr-only'> attempts for {{.Destination}} on {{.Event}}, notification #{{.Id}}</span></summary>
-                  <div id='history-{{.Id}}' class='table-scroll' role='region' aria-labelledby='attempts-{{.Id}}' tabindex='0'>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th scope='col'>Attempt</th>
-                        <th scope='col'>Time</th>
-                        <th scope='col'>Duration</th>
-                        <th scope='col'>Outcome</th>
-                        <th scope='col'>HTTP status</th>
-                        <th scope='col'>Detail</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {{$notification := .Id}}
-                      {{range .AttemptRows}}
-                      <tr data-owner='attempt:{{$notification}}:{{.Number}}' data-version='{{.Id}}'>
-                        <td>#{{.Number}}</td>
-                        <td>{{template \"stamp\" .AttemptedAt}}</td>
-                        <td>{{.Duration}}</td>
-                        <td>{{.Outcome}}{{if .ErrorCode}}<small> {{.ErrorCode}}</small>{{end}}</td>
-                        <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
-                        <td>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
-                      </tr>
-                      {{end}}
-                    </tbody>
-                  </table>
-                  </div>
-                </details>
-              {{else}}
-                {{.Attempts}}
+    {{range .Notifications}}
+    <article data-owner='notification:{{.Id}}' data-notification='{{.Identity}}' class='event'>
+      <div class='flow'>
+        <strong>{{.Destination}}</strong>
+        <span>{{.Kind}} · {{.Event}}</span>
+        <span class='pill' data-tone='{{.Status.Tone}}'>{{.Status.Label}}</span>
+        {{if .LastStatus}}<span>HTTP {{.LastStatus}}</span>{{end}}
+      </div>
+      {{if .NextAttempt}}<div data-field='next-attempt'>Next attempt {{template \"stamp\" .NextAttempt}}</div>{{end}}
+      {{if .Detail}}<div data-owner='result:{{.Id}}:{{.AttemptCount}}' data-field='detail'>{{.Detail}}</div>{{end}}
+      {{if .AttemptRows}}
+        <details>
+          <summary id='attempts-{{.Id}}'>Attempts {{.Attempts}}<span class='sr-only'> for {{.Destination}} on {{.Event}}, notification #{{.Id}}</span></summary>
+          <div id='history-{{.Id}}' class='table-scroll' role='region' aria-labelledby='attempts-{{.Id}}' tabindex='0'>
+          <table class='snapshot'>
+            <thead>
+              <tr>
+                <th scope='col'>Attempt</th>
+                <th scope='col'>Time</th>
+                <th scope='col'>Duration</th>
+                <th scope='col'>Outcome</th>
+                <th scope='col'>HTTP status</th>
+                <th scope='col'>Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{$notification := .Id}}
+              {{range .AttemptRows}}
+              <tr data-owner='attempt:{{$notification}}:{{.Number}}' data-version='{{.Id}}'>
+                <td>#{{.Number}}</td>
+                <td>{{template \"stamp\" .AttemptedAt}}</td>
+                <td>{{.Duration}}</td>
+                <td>{{.Outcome}}{{if .ErrorCode}}<small> {{.ErrorCode}}</small>{{end}}</td>
+                <td data-caption='HTTP'{{if not .StatusCode}} class='blank'{{end}}>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
+                <td{{if not .Detail}} class='blank'{{end}}>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+              </tr>
               {{end}}
-            </td>
-            <td>{{template \"stamp\" .NextAttempt}}</td>
-            <td>{{if .LastStatus}}{{.LastStatus}}{{else}}&mdash;{{end}}</td>
-            <td data-owner='result:{{.Id}}:{{.AttemptCount}}' data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table>
-    </div>
+            </tbody>
+          </table>
+          </div>
+        </details>
+      {{else}}
+        <div>Attempts {{.Attempts}}</div>
+      {{end}}
+    </article>
+    {{end}}
     {{if .NotifNextHref}}<p><a id='older-notifications' href='{{.NotifNextHref}}'>Older notifications</a></p>{{end}}
   {{else}}
     <p>No {{if .NotifResetHref}}older {{end}}notifications recorded.</p>
@@ -240,7 +225,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{if .AutomationResetHref}}<p><a id='latest-automations' href='{{.AutomationResetHref}}'>Latest automations</a></p>{{end}}
   {{if .Automations}}
     <div class='table-scroll' tabindex='0'>
-      <table>
+      <table class='snapshot'>
         <thead>
           <tr>
             <th scope='col'>Automation</th>
@@ -259,9 +244,9 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
             <td>{{.Kind}}</td>
             <td><span class='pill' data-tone='{{.Status.Tone}}'>{{.Status.Label}}</span>{{if .ErrorCode}} <small>{{.ErrorCode}}</small>{{end}}</td>
             <td>{{template \"stamp\" .AttemptedAt}}</td>
-            <td>{{if .Duration}}{{.Duration}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
-            <td data-field='detail'>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
+            <td{{if not .Duration}} class='blank'{{end}}>{{if .Duration}}{{.Duration}}{{else}}&mdash;{{end}}</td>
+            <td data-caption='HTTP'{{if not .StatusCode}} class='blank'{{end}}>{{if .StatusCode}}{{.StatusCode}}{{else}}&mdash;{{end}}</td>
+            <td data-field='detail'{{if not .Detail}} class='blank'{{end}}>{{if .Detail}}{{.Detail}}{{else}}&mdash;{{end}}</td>
           </tr>
           {{end}}
         </tbody>

@@ -314,9 +314,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert !list.contains("data-owner='detail:")
   assert !list.contains("data-owner='notification:")
   let row = |page: string, owner: string| {
-    let (_, start, found) = strings.Cut(page, f"<tr data-owner='{owner}'")
+    let tag = if strings.HasPrefix(owner, "notification:") {
+      "article"
+    } else {
+      "tr"
+    }
+    let (_, start, found) = strings.Cut(page, f"<{tag} data-owner='{owner}'")
     assert found
-    let (cells, _, closed) = strings.Cut(start, "</tr>")
+    let (cells, _, closed) = strings.Cut(start, f"</{tag}>")
     assert closed
     cells
   }
@@ -343,14 +348,14 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   assert notification.contains(
     f"data-notification='4:api:notification-{notification_id}:ntfy_alerts:ntfy:open:1000:5'",
   )
-  assert notification.contains("<th scope='row'>ntfy_alerts</th>")
+  assert notification.contains("<strong>ntfy_alerts</strong>")
   assert notification.contains(
     "<span class='pill' data-tone='warn'>Pending</span>",
   )
   assert body.contains("<span class='pill' data-tone='bad'>Failed</span>")
   assert body.contains("<details>")
   assert body.contains(
-    f"<summary id='attempts-{notification_id}'>2/5<span class='sr-only'> attempts for ntfy_alerts on open, notification #{notification_id}</span></summary>",
+    f"<summary id='attempts-{notification_id}'>Attempts 2/5<span class='sr-only'> for ntfy_alerts on open, notification #{notification_id}</span></summary>",
   )
   let assert Some(first_attempt) = strings.Index(body, "<td>#1</td>")
   let assert Some(second_attempt) = strings.Index(body, "<td>#2</td>")
@@ -358,7 +363,7 @@ fn incidents_page_renders_incidents_transitions_silences_and_404() -> Result<(),
   for number in [1, 2] {
     let attempt = row(body, f"attempt:{notification_id}:{number}")
     assert attempt.contains("Retryable error")
-    assert attempt.contains("<td>503</td>")
+    assert attempt.contains("<td data-caption='HTTP'>503</td>")
     assert strings.Count(attempt, "http_status") == 1
     assert !attempt.contains("HTTP 503")
   }
@@ -470,7 +475,7 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
   assert pinned.contains(
     "<h2 data-parent='4:api:server:1000'>#4 Public API Open</h2>",
   )
-  assert pinned.contains(">2/5<span class='sr-only'> attempts")
+  assert pinned.contains(">Attempts 2/5<span class='sr-only'> for")
   assert pinned.contains("<td>#2</td>")
   assert !pinned.contains("<td>#3</td>")
   assert !pinned.contains("Open → Recovered")
@@ -484,8 +489,26 @@ fn assert_recovery_snapshot(t: TestContext, path: string) -> Result<(), error> {
     "<h2 data-parent='4:api:server:1000'>#4 Public API Recovered</h2>",
   )
   assert recovered.contains("Open → Recovered")
-  assert recovered.contains(">3/5<span class='sr-only'> attempts")
+  assert recovered.contains(">Attempts 3/5<span class='sr-only'> for")
   assert recovered.contains("<td>#3</td>")
+  Ok(())
+}
+
+#[test]
+fn empty_incident_page_describes_the_applied_filters() -> Result<(), error> {
+  let handler = new_handler(Auth.Disabled)?
+  let cursor = cursor_for("incidents:list", 1)
+  for (query, message) in [
+    ("", "No incidents recorded."),
+    ("state=firing", "No open incidents."),
+    ("state=recovered", "No recovered incidents."),
+    ("state=recovered&check=api", "No incidents match the active filters."),
+    (f"state=recovered&cursor={cursor}", "No incidents on this page."),
+  ] {
+    let (code, body) = get_page(handler, f"/incidents?{query}")
+    assert code == http.StatusOK
+    assert body.contains(f"<p>{message}</p>")
+  }
   Ok(())
 }
 
@@ -515,8 +538,12 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     "<h2 id='incidents-recovered'>Recovered incidents</h2>",
   )
   assert found && open.contains("<h2 id='incidents-firing'>Open incidents</h2>")
-  assert open.contains("<table aria-labelledby='incidents-firing'>")
-  assert recovered.contains("<table aria-labelledby='incidents-recovered'>")
+  assert open.contains(
+    "<table class='snapshot incident-snapshot' aria-labelledby='incidents-firing'>",
+  )
+  assert recovered.contains(
+    "<table class='snapshot incident-snapshot' aria-labelledby='incidents-recovered'>",
+  )
   assert recovered.contains("<div>Duration 1s</div>")
   assert open.contains("href='/incidents/1'>#1</a>")
   assert strings.Count(recovered, ">#105</a>") == 1

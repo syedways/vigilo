@@ -643,14 +643,17 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       <>
         <div id="incident-list" tabindex="-1">
           {cursor && link(query({ check, state }), "Latest incidents", "latest")}
-          {!actions.size &&
-            (cursor ? (
-              <p>No incidents on this page.</p>
-            ) : check || state ? (
-              <p>No incidents match the active filters.</p>
-            ) : (
-              <p>No incidents recorded.</p>
-            ))}
+          {!actions.size && (
+            <p>
+              {cursor
+                ? "No incidents on this page."
+                : check
+                  ? "No incidents match the active filters."
+                  : state
+                    ? `No ${label(state).toLowerCase()} incidents.`
+                    : "No incidents recorded."}
+            </p>
+          )}
           {lists.map(({ filter, incidents, next_cursor }) => {
             const title = filter ? label(filter).toLowerCase() + " incidents" : "incidents";
             return (

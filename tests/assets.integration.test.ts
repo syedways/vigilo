@@ -439,9 +439,10 @@ echo 'new styles'
       expect(overview.body).toContain("/assets/fav.svg");
       expect(header).toContain("aria-label='Dark theme'");
       const footer = overview.body.split("<footer class='landscape ")[1]!;
-      const docs = /href='(https:\/\/[^']+\/)start\/introduction\/' rel='noopener noreferrer'>Docs<\/a>/.exec(footer)?.[1];
+      const docs = /href='(https:\/\/[^']+\/)operate\/dashboard\/' rel='noopener noreferrer'>Dashboard guide<\/a>/.exec(footer)?.[1];
       expect(docs).toBeDefined();
-      expect(footer).toContain(`href='${docs}api/' rel='noopener noreferrer'>API reference</a>`);
+      expect(footer).not.toContain(">Docs</a>");
+      expect(footer).toContain(`href='${docs}api/' rel='noopener noreferrer'>API</a>`);
       expect(footer).toContain("href='https://github.com/syedways/vigilo' rel='noopener noreferrer'>GitHub</a>");
       expect(footer).toMatch(/href='#top'[^>]*>Back to Top<\/a>/);
 

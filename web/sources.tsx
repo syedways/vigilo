@@ -196,17 +196,16 @@ function sourceSection(id: string, expanded: Set<string>, checkQuery: () => stri
     if (received !== previous?.source.last_report_at_ms) {
       delivery.replaceChildren(<span class="source-context">Last report · </span>, age(received, "Never seen"));
     }
-    const total = source.checks.length;
-    if (total !== previous?.source.checks.length || rows.length !== previous.rows.length) {
+    const { all: total, failures, missing, stale } = counts;
+    if (total !== previous?.counts.all || rows.length !== previous.rows.length) {
       count.replaceChildren(
         rows.length === total ? String(total) : rows.length + " of " + total,
         <span class="source-context">{total === 1 ? " check" : " checks"}</span>,
       );
     }
-    const { failures, missing, stale } = counts;
     if (
       !previous ||
-      (total !== rows.length) !== (previous.source.checks.length !== previous.rows.length) ||
+      (total !== rows.length) !== (previous.counts.all !== previous.rows.length) ||
       failures !== previous.counts.failures ||
       missing !== previous.counts.missing ||
       stale !== previous.counts.stale
@@ -223,11 +222,12 @@ function sourceSection(id: string, expanded: Set<string>, checkQuery: () => stri
           )}
         </>,
       );
-    previous = group;
-    if (details.open || loaded) {
+    // A server Times disclosure can still be open inside a collapsed source.
+    if (details.open || loaded || (!previous && visible.size && rows.some((row) => visible.has("check:" + row.id)))) {
       table.update(rows, visible);
       loaded = true;
     }
+    previous = group;
     return container;
   }
   return { update, scroll: table.scroll };
@@ -256,6 +256,15 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       <span>Last report</span>
     </div>
   );
+  const noSources = (
+    <p>
+      No sources configured.{" "}
+      <a href="https://vigilo.syed.page/reference/server/#register-a-reporting-source" rel="noopener noreferrer">
+        Register a reporting source
+      </a>
+    </p>
+  );
+  const noMatch = <p>No sources match the active filter.</p>;
   let checkQuery = "";
   function render(filtered = false) {
     if (!sources || !host) return;
@@ -290,37 +299,22 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         next.set(id, empty);
         return empty;
       }
-      const view = known && !(known instanceof Element) ? known : sourceSection(id, expanded, () => checkQuery);
+      const existing = known instanceof Element ? undefined : known;
+      const view = existing ?? sourceSection(id, expanded, () => checkQuery);
       next.set(id, view);
       // Keep the operator's disclosures during polling, including the first read.
-      let open = !known || known instanceof Element || filtered ? group.exact || matches.length <= 4 : undefined;
+      let open = !existing || filtered ? group.exact || matches.length <= 4 : undefined;
       if (!mounted) {
-        const previous = host.querySelector('[data-source="' + id + '"]');
+        const previous = host.querySelector<HTMLDetailsElement>('[data-source="' + id + '"] > details');
         const offset = previous?.querySelector(".table-scroll")?.scrollLeft;
         if (offset) scroll.set(view.scroll, offset);
-        open = previous?.querySelector("details")?.open ?? open;
+        open = previous?.open ?? open;
       }
       return view.update(group, open, visible);
     });
     sections = next;
     if (groups.length > 4) groups.unshift(header);
-    if (!groups.length)
-      groups.push(
-        <p>
-          {sources.length ? (
-            "No sources match the active filter."
-          ) : (
-            <span>
-              No sources configured.{" "}
-              <a
-                href="https://vigilo.syed.page/reference/server/#register-a-reporting-source"
-                rel="noopener noreferrer">
-                Register a reporting source
-              </a>
-            </span>
-          )}
-        </p>,
-      );
+    if (!groups.length) groups.push(sources.length ? noMatch : noSources);
     if (!mounted) {
       host.before(toolbar);
       host.replaceChildren();

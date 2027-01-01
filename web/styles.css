@@ -8,13 +8,26 @@
 .skip-link:focus {
   @apply fixed top-4 left-4 z-3 bg-panel p-3;
 }
+body {
+  @apply flex min-h-svh flex-col;
+}
 .wrap {
   --content-width: min(72.5rem, 92%);
   width: var(--content-width);
   margin-inline: auto;
 }
-:where(.flow, .toolbar, .detail-header, .detail-badges, .history-header, .server-meta),
-:where(.card-label, .monitor-heading, .detail-id, .result-tools) {
+:where(
+  .flow,
+  .toolbar,
+  .detail-header,
+  .detail-badges,
+  .history-header,
+  .server-meta,
+  .card-label,
+  .monitor-heading,
+  .detail-id,
+  .result-tools
+) {
   @apply flex flex-wrap items-center gap-[.65rem_1rem];
 }
 :is(.history-header, .detail-header, .server-meta) {
@@ -111,9 +124,8 @@ th > a:first-child,
 .event > .history-header > a {
   @apply text-ink hover:text-brand;
   font-weight: 600;
-}
-[data-check-ext] a {
-  @apply inline-block text-[.81rem];
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 tr:has(th > a),
 .event:has(> a, > .history-header > a) {
@@ -130,17 +142,8 @@ tr:has([aria-current]) {
   background: var(--color-selected);
 }
 .records tbody tr + tr,
-.group details + details,
 .event + .event {
   border-top: var(--rule);
-}
-.skeleton {
-  @apply min-h-76 text-muted;
-  @apply *:mt-[1.4rem] *:h-12 *:rounded-[.35rem] *:bg-subtle *:last:w-[74%];
-}
-noscript:has(p) + .skeleton,
-.banner:not([hidden]) + main .skeleton {
-  display: none;
 }
 [data-vigilo-sources] {
   display: contents;
@@ -162,7 +165,7 @@ noscript:has(p) + .skeleton,
   @apply py-12 text-center text-muted;
 }
 .icon {
-  @apply -order-1 inline-block size-[19px] flex-none fill-none stroke-current align-middle text-muted @max-[23rem]:hidden;
+  @apply inline-block size-[19px] fill-none stroke-current align-middle text-muted;
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -222,6 +225,7 @@ body:not(:has(.skeleton)) .landscape {
   @apply low:hidden;
 }
 .footbar a {
+  min-width: 1.5rem;
   color: var(--color-ink);
   line-height: 2.5rem;
   font-weight: 500;
@@ -250,10 +254,13 @@ body:not(:has(.skeleton)) .landscape {
   min-height: 2.5rem;
 }
 .toolbar input {
-  @apply flex-[1_1_12rem] tablet:basis-full;
+  @apply flex-[1_1_12rem];
 }
 .toolbar select {
-  @apply text-ellipsis phone:flex-[1_1_8rem];
+  @apply text-ellipsis phone:flex-auto;
+}
+#clear-filters {
+  white-space: nowrap;
 }
 #top {
   @apply mb-(--gap) bg-sky;
@@ -355,19 +362,27 @@ body:not(:has(.skeleton)) .landscape {
   padding-block: 0.6rem;
 }
 main.wrap {
-  @apply min-h-[calc(100svh-10rem)] text-[.92rem] focus:outline-none;
+  @apply grow text-[.92rem];
+  outline: none;
 }
 .landscape {
   @apply relative isolate mt-[clamp(2.5rem,5vw,4.4rem)] pb-[clamp(6rem,10vw,8rem)] phone:pb-20 low:mt-6 low:pb-3;
 }
 .footbar {
-  @apply justify-between pt-5 phone:flex-col phone:text-label;
   border-top: var(--border);
+  @apply @container justify-between pt-5 phone:flex-col phone:text-label;
 }
 .footbar .flow {
-  @apply justify-center gap-(--links) [--links:clamp(.65rem,8vw_-_1rem,2.375rem)];
+  justify-content: center;
+  gap: 0.2rem var(--links, 1rem);
 }
-.footbar a[href="#top"] {
-  padding-left: var(--links);
-  border-left: var(--border);
+/* Measure the link row in the footer's font so the divider stays on a single line. */
+@container (width >= 21em) {
+  .footbar .flow {
+    --links: clamp(0.4rem, 12vw - 2rem, min(3vw, 2.375rem));
+  }
+  .footbar a[href="#top"] {
+    padding-left: var(--links);
+    border-left: var(--border);
+  }
 }
