@@ -286,6 +286,12 @@ describe("Embedded dashboard in Chromium", () => {
     await using snapshot = await browser.newPage({
       baseURL: page.url(), javaScriptEnabled: false, viewport: { width: 320, height: 812 },
     });
+    for (const [prefix, count] of [["%EF%BB%BF", 1], ["%C2%85", 0]] as const) {
+      const route = "/checks?q=" + prefix + "api";
+      await snapshot.goto(route);
+      await visit(page, route);
+      for (const view of [snapshot, page]) expect(await view.locator('tr[data-check-id="api"]').count(), route).toBe(count);
+    }
     await snapshot.goto("/checks?q=media&status=attention");
     expect(await snapshot.locator("tr[data-check-id]").count()).toBe(1);
     expect(await snapshot.locator(media).innerText()).toContain("Open #");

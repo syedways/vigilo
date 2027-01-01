@@ -4,6 +4,7 @@ import "go:net/url"
 import "go:strconv"
 import "go:strings"
 import "go:time"
+import "go:unicode"
 
 import "storage"
 
@@ -457,7 +458,10 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   let search = if list { params.Get("q") } else { "" }
   // Match the live inventory even when a query ends in a Greek final sigma.
   let fold = |text: string| strings.ReplaceAll(strings.ToLower(text), "ς", "σ")
-  let needle = fold(strings.TrimSpace(search))
+  // JavaScript trim includes the byte-order mark and excludes NEXT LINE.
+  let needle = fold(strings.TrimFunc(search, |ch| {
+    ch as int == 0xfeff || (ch as int != 0x85 && unicode.IsSpace(ch))
+  }))
   let status = match (list, params.Get("status")) {
     (true, "attention") => "Attention",
     (true, "up") => "Healthy",
