@@ -516,8 +516,10 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
           const win = doc.defaultView;
           if (!win) return;
           const jump = focus.startsWith("reading:") || focus.startsWith("open:") || focus.startsWith("metric:");
-          if (win.location.href !== new URL(href, win.location.href).href) win.history.pushState(null, "", href);
-          else if (!jump && (current || !metric)) return;
+          if (win.location.href !== new URL(href, win.location.href).href) {
+            if (handle?.push) handle.push(href);
+            else win.history.pushState(null, "", href);
+          } else if (!jump && (current || !metric)) return;
           const cached = !navigation && snapshot?.id === id && snapshot.size === windowSize ? snapshot : undefined;
           navigation = { focus: doc.activeElement, ...(jump && { listTarget: metric }) };
           if (cached) render(cached, "navigate");

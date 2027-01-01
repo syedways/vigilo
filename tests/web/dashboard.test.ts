@@ -134,6 +134,35 @@ describe("Live timers", () => {
     expect(polls).toBe(6);
   });
 
+  it("keeps one retry timer when delayed diagnostics fail again during a press", async () => {
+    using ui = createDomHarness("overview");
+    const pending = Promise.withResolvers<Response>();
+    const polls: number[] = [];
+    const start = Date.now();
+    let probes = 0;
+    ui.start(async path => {
+      if (path === statusPath) polls.push(Date.now() - start);
+      if (path === readinessPath) {
+        probes++;
+        if (probes === 1) return jsonResponse({}, 503);
+        if (probes === 2) return pending.promise;
+        return jsonResponse(ready);
+      }
+      return read(path);
+    });
+    await jest.advanceTimersByTimeAsync(11_000);
+    expect(polls).toEqual([0, 10_000]);
+    ui.get("#check-search").dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    pending.resolve(jsonResponse({}, 503));
+    await jest.advanceTimersByTimeAsync(0);
+    window.dispatchEvent(new Event("blur"));
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(polls).toEqual([0, 10_000, 31_000]);
+    expect(ui.live.dataset.state).toBe("live");
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(polls.at(-1)).toBe(36_000);
+  });
+
   it("retries hung reads and ignores late replies after recovering without input", async () => {
     using ui = createDomHarness("overview");
     const headers = Promise.withResolvers<Response>();

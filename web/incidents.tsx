@@ -220,8 +220,18 @@ function validateOwners(host: Element, { data: { detail }, visible }: Awaited<Re
   }
 }
 
+const INCIDENTS_FORM =
+  '<div data-vigilo-incidents=""><form class="toolbar" action="/incidents" method="get">' +
+  '<input name="check" type="search" aria-label="Filter by exact check ID" placeholder="Exact check ID" pattern="[a-z0-9_\\-]+">' +
+  '<select name="state" aria-label="Filter by incident state">' +
+  '<option value="">All states</option><option value="firing">Open</option><option value="recovered">Recovered</option>' +
+  "</select>" +
+  '<button type="submit">Apply</button><a href="/incidents">Clear filters</a>' +
+  "</form></div>";
+
 export function initIncidents(doc: Document = document, fetchFn: FetchPage = fetch) {
   const main = stageMain(doc, "incidents");
+  if (main && !main.firstChild) main.innerHTML = INCIDENTS_FORM;
   const host = main?.querySelector<HTMLElement>("[data-vigilo-incidents]");
   const form = main?.querySelector<HTMLFormElement>("form");
   const checkInput = form?.querySelector<HTMLInputElement>("[name=check]");
@@ -232,31 +242,33 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   localizeTimes(main);
   let params = new URL(currentHref(doc)).searchParams;
   const clear = form.querySelector("a");
-  const syncForm = () => {
+  const syncForm = (update: boolean) => {
+    if (update) {
+      checkInput.value = params.get("check") ?? "";
+      stateInput.value = params.get("state") ?? "";
+    }
     form.hidden = Boolean(params.get("incident"));
     clear?.toggleAttribute("hidden", !params.get("check") && !params.get("state"));
   };
-  syncForm();
+  syncForm(!main.isConnected);
   const point = listReturn(doc);
   let returnToRow = false;
   let signature = "";
   let focusAfterNavigation = "";
   let activeAtNavigation: Element | null = null;
-  let navigating = false;
-  let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+  let navigation: { next: URLSearchParams; target: string | undefined; focus: string } | undefined;
   const expanded = new Map<number, { count: number; controller: AbortController; panel: Element }>();
-
-  function clearLoadingTimer() {
-    clearTimeout(loadingTimer);
-    loadingTimer = undefined;
+  function busy(value: boolean) {
+    main!.inert = value;
+    if (value) main!.setAttribute("aria-busy", "true");
+    else main!.removeAttribute("aria-busy");
   }
 
   function listKey(p: URLSearchParams) {
     return query({ state: p.get("state"), check: p.get("check"), cursor: p.get("cursor") });
   }
 
-  // Return stays available while the requested history loads or awaits a retry.
-  function title(id: number | string | null | undefined) {
+  function title(id: number | undefined) {
     pageTitle(doc, "", id ? { title: "Incident #" + id, back: "/incidents" + listKey(params) } : undefined);
   }
 
@@ -393,16 +405,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     );
   }
 
-  const loading = (
-    <div class="skeleton" role="status">
-      Loading incidents…
-      <div />
-      <div />
-      <div />
-    </div>
-  );
-  const retry = <p role="status">Select Refresh to retry.</p>;
-
   // Keep the filter form connected so a poll never interrupts typing or a native select.
   const paint = (body: Node, dryRun = false) => {
     for (const child of Array.from(host.childNodes)) if (child !== form) child.remove();
@@ -418,35 +420,39 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
   const navigate = (target?: string, focus?: string) => {
     const next = new URL(target ?? win.location.href, win.location.href).searchParams;
     if (next.toString() === params.toString()) {
-      if (target) void live?.refresh();
+      if (target || navigation) {
+        navigation = undefined;
+        busy(false);
+        void live?.refresh();
+      }
       return;
     }
-    const from = params.get("incident");
-    const to = next.get("incident");
-    const sameList = listKey(next) === listKey(params);
-    if (!from) {
-      returnToRow = !navigating && sameList && !!to;
-      if (returnToRow) point.save("incident:" + to);
-    } else if (!sameList || (to && from !== to)) returnToRow = false;
-    if (target) win.history.pushState(null, "", target);
-    params = next;
-    clearLoadingTimer();
-    signature = "";
-    focusAfterNavigation = focus ?? (to ? "incident-detail" : "incident-list");
-    syncForm();
-    title(to);
+    const id = next.get("incident");
+    if (!params.has("incident") && id) point.save("incident:" + id);
+    navigation = { next, target, focus: focus ?? (id ? "incident-detail" : "incident-list") };
     activeAtNavigation = doc.activeElement;
-    checkInput.value = params.get("check") ?? "";
-    stateInput.value = params.get("state") ?? "";
-    navigating = true;
-    closeAttempts();
-    host.querySelector('[data-owner^="detail:"]')?.remove();
-    loadingTimer = setTimeout(() => {
-      loadingTimer = undefined;
-      if (navigating && !retry.isConnected) paint(loading);
-    }, 150);
+    blockAttempts(true);
     void live?.refresh();
   };
+
+  // Only the request whose snapshot has validated owns the form, title and URL.
+  function commit({ next, target, focus }: NonNullable<typeof navigation>) {
+    const from = params.get("incident");
+    const to = next.get("incident");
+    if (listKey(next) !== listKey(params) || (from && to && from !== to)) returnToRow = false;
+    else if (!from) returnToRow = !!to;
+    if (target) {
+      if (live?.push) live.push(target);
+      else win!.history.pushState(null, "", target);
+    }
+    params = next;
+    navigation = undefined;
+    busy(false);
+    signature = "";
+    focusAfterNavigation = focus;
+    syncForm(true);
+    closeAttempts();
+  }
 
   function link(search: string, title: string, id: string, focus?: string) {
     const href = "/incidents" + search;
@@ -761,36 +767,46 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
 
   const live = startLive(doc, fetchFn, {
     relativeLabel,
-    popstate: () => navigate(),
+    popstate: navigate,
+    navigationError: () =>
+      navigation && "Requested incidents unavailable. Showing the previous view. Refresh to retry.",
     tick(state, now, refreshing) {
       if (state === "live") updateDuration(now);
-      if (!refreshing && navigating && !retry.isConnected) {
-        clearLoadingTimer();
-        paint(retry);
+      if (navigation && !refreshing && main.inert) {
+        busy(false);
+        if (doc.activeElement === doc.body && activeAtNavigation instanceof HTMLElement)
+          activeAtNavigation.focus({ preventScroll: true });
       }
     },
     unauthorized() {
-      clearLoadingTimer();
-      navigating = false;
+      navigation = undefined;
+      busy(false);
       closeAttempts();
       signature = "";
       main.replaceChildren();
     },
     async update(load, signal, beforeCommit) {
-      if (retry.isConnected) retry.replaceWith(loading);
+      if (navigation) {
+        if (doc.activeElement?.closest("[data-vigilo-banner]")) activeAtNavigation = doc.activeElement;
+        busy(true);
+      }
       let data: Snapshot;
       try {
-        const result = await snapshot(load, params);
+        const result = await snapshot(load, navigation?.next ?? params);
+        if (
+          !navigation ||
+          (navigation.next.has("incident") &&
+            (!params.has("incident") || navigation.next.get("incident") === params.get("incident")))
+        )
+          validateOwners(host, result);
         await beforeCommit(signal);
         if (signal.aborted) return;
-        if (!navigating) validateOwners(host, result);
+        if (navigation) commit(navigation);
         data = result.data;
       } catch (error) {
-        if (!signal.aborted) blockAttempts(true);
+        if (!signal.aborted) blockAttempts(!navigation);
         throw error;
       }
-      clearLoadingTimer();
-      navigating = false;
       blockAttempts(false);
       const next = JSON.stringify(data);
       // A manual refresh while paused has no live tick, even when the payload is unchanged.
@@ -805,14 +821,19 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     e.preventDefault();
     navigate("/incidents" + query({ state: stateInput.value, check: checkInput.value }));
   };
+  // A draft entered after a failed push supersedes the automatic retry.
+  const edit = () => {
+    if (navigation?.target) navigation = undefined;
+  };
+  form.addEventListener("input", edit);
   form.addEventListener("submit", submit);
   return {
     refresh: live.refresh,
     destroy() {
-      clearLoadingTimer();
-      navigating = false;
+      navigation = undefined;
       closeAttempts();
       live.destroy();
+      form.removeEventListener("input", edit);
       form.removeEventListener("submit", submit);
     },
   };

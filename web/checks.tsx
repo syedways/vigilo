@@ -115,7 +115,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       point.save("check:" + id);
       groups.recent.suspend();
     }
-    if (href) doc.defaultView?.history.pushState(null, "", href);
+    if (href) {
+      if (live?.push) live.push(href);
+      else doc.defaultView?.history.pushState(null, "", href);
+    }
     cancelPage();
     limit = 0;
     state.selection = { kind: "pending", id };

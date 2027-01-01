@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, jest, mock, onTestFinished, setSystemTime } from "bun:test";
+import { describe, expect, it, mock, onTestFinished, setSystemTime } from "bun:test";
 import { initAgents } from "../../web/agents";
 import { bindInitialHandle, installRouter } from "../../web/router";
 import { localTime, shortTime } from "../../web/time";
@@ -662,26 +662,65 @@ describe("Incidents dashboard", () => {
     expect(ui.main.textContent).toContain("No incidents match the active filters.");
   });
 
-  it("keeps the filtered return links during a pending and failed incident read", async () => {
+  it("preserves a newer draft when polling resumes after a failed Apply", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents");
+    const check = ui.get<HTMLInputElement>("[name=check]");
+    let offline = false;
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": () => offline ? unavailable() : page({ incidents: [] }),
+      "/api/v1/action-summaries": () => summaries([]),
+    }));
+    await nextTurn();
+    offline = true;
+    check.value = "first";
+    ui.get("form").dispatchEvent(new Event("submit", { cancelable: true }));
+    await nextTurn();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    check.focus();
+    check.value = "second";
+    check.dispatchEvent(new Event("input", { bubbles: true }));
+    offline = false;
+    await live.refresh();
+    expect(window.location.search).toBe("");
+    expect(check.value).toBe("second");
+    expect(document.activeElement).toBe(check);
+  });
+
+  it("keeps the filtered list and its URL through a failed detail read and commits them on retry", async () => {
     const list = "/incidents?state=firing&check=backup&cursor=old%2B";
     using ui = createDomHarness("incidents", "http://localhost" + list);
     ui.root.insertAdjacentHTML("afterbegin", `
       <div class="page-title" data-page="Incidents"><div class="crumb" hidden><a></a></div><h1>Incidents</h1></div>
       <div class="list-return" hidden><a></a></div>`);
     const pending = Promise.withResolvers<Response>();
+    let retry = false;
     ui.start(incidentApi({
       "/api/v1/incidents": firingPage([incident]),
-      "/api/v1/incidents/4": () => pending.promise,
+      "/api/v1/incidents/4": () => retry ? jsonResponse(incident) : pending.promise,
       "/api/v1/action-summaries": () => summaries([4]),
     }));
     await nextTurn();
-    ui.get("#incident-4").click();
-    const top = ui.get<HTMLAnchorElement>(".crumb a");
-    const bottom = ui.get<HTMLAnchorElement>(".list-return a");
-    expect(top.getAttribute("href")).toBe(list);
+    const row = ui.get("#incident-4");
+    row.focus();
+    row.click();
+    expect(ui.main.inert).toBe(true);
+    expect(ui.main.getAttribute("aria-busy")).toBe("true");
+    expect(row.isConnected).toBe(true);
+    expect(window.location.href).toBe("http://localhost" + list);
     pending.resolve(unavailable());
     await nextTurn();
-    expect(ui.main.textContent).toContain("Refresh to retry");
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expect(ui.main.inert).toBe(false);
+    expect(ui.main.hasAttribute("aria-busy")).toBe(false);
+    expect(document.activeElement).toBe(row);
+    expect(window.location.href).toBe("http://localhost" + list);
+    expect(ui.get(".crumb").hidden).toBe(true);
+    retry = true;
+    await clickAndWait(get("button", ui.banner));
+    expect(window.location.href).toBe("http://localhost" + list + "&incident=4");
+    expect(ui.get("#incident-detail").textContent).toStartWith("#4 ");
+    const top = ui.get<HTMLAnchorElement>(".crumb a");
+    const bottom = ui.get<HTMLAnchorElement>(".list-return a");
     for (const link of [top, bottom]) {
       expect(link.closest("[hidden]")).toBeNull();
       expect(link.getAttribute("href")).toBe(list);
@@ -691,6 +730,40 @@ describe("Incidents dashboard", () => {
     await nextTurn();
     expect(document.activeElement).toBe(ui.get("#incident-4"));
     expect(top.hasAttribute("href")).toBe(false);
+  });
+
+  it("keeps expanded delivery evidence on failed pagination and ignores an obsolete denial", async () => {
+    const list = "http://localhost/incidents?incident=2";
+    using ui = createDomHarness("incidents", list);
+    const obsolete = Promise.withResolvers<Response>();
+    const older = mock<() => Promise<Response> | Response>(() => unavailable());
+    startHistory(ui, {
+      "/api/v1/notifications": query => query.has("cursor") ? older() : page({ notifications: [{ ...alert, incident_id: 2 }] }, "older"),
+      "/api/v1/notifications/7/attempts": unavailable,
+    });
+    await nextTurn();
+    await clickAndWait(ui.get("#attempts-7"));
+    const panel = ui.get("#retry-7");
+    const link = ui.get("#older-notifications");
+    link.focus();
+    await clickAndWait(link);
+    expect(panel.isConnected).toBe(true);
+    expect(document.activeElement).toBe(link);
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expect(window.location.href).toBe(list);
+    older.mockReturnValueOnce(obsolete.promise);
+    link.click();
+    expect(ui.main.inert).toBe(true);
+    ui.triggerPopState(list);
+    obsolete.resolve(forbidden());
+    await nextTurn();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.main.inert).toBe(false);
+    expect(panel.isConnected).toBe(true);
+    older.mockReturnValueOnce(forbidden());
+    await clickAndWait(link);
+    expect(ui.live.dataset.state).toBe("unauthorized");
+    expect(ui.main.childNodes).toHaveLength(0);
   });
 
   it("returns to the expanded row after it moves past ten and avoids restoring a reused ID", async () => {
@@ -730,14 +803,16 @@ describe("Incidents dashboard", () => {
 
     await clickAndWait(link());
     ui.triggerPopState(list);
+    const refresh = get("button + button", ui.live);
+    refresh.focus();
+    await nextTurn();
+    expect(document.activeElement).toBe(refresh);
     const input = ui.get<HTMLInputElement>("[name=check]");
     input.focus();
     input.value = "another";
-    await nextTurn();
-    expect(document.activeElement).toBe(input);
-    expect(input.value).toBe("another");
     await live.refresh();
     expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("another");
   });
 
   it.each(["#incident-4", "#older-firing", "[name=check]"])(
@@ -768,31 +843,33 @@ describe("Incidents dashboard", () => {
     },
   );
 
-  it("drops stale detail on page changes and never selects a default for invalid or missing IDs", async () => {
+  it("keeps the last valid detail during page changes and never substitutes a default for an invalid ID", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents?incident=2");
     const { live } = startHistory(ui, {});
     await nextTurn();
     await clickAndWait(ui.get("#older-notifications"));
     expect(ui.main.textContent).toContain("No older notifications recorded.");
 
-    // Returning to Latest notifications from a paged cursor must not synchronously render the stale older page.
+    const previous = ui.get(".check-detail");
     ui.get("#latest-notifications").click();
-    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    expect(previous.isConnected).toBe(true);
+    expect(ui.main.inert).toBe(true);
     await nextTurn();
+    expect(previous.isConnected).toBe(false);
     expect(ui.main.querySelector("#attempts-7")).not.toBeNull();
 
-    // Non-numeric incident query param must not treat cached detail as a match.
+    // Invalid selectors keep the last valid, explicitly identified evidence.
     ui.triggerPopState("/incidents?incident=abc");
-    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    expectDetail(2);
     await live.refresh();
-
     expect(ui.live.textContent).toContain("Disconnected");
-    expect(ui.main.querySelector("#incident-list, .check-detail")).toBeNull();
+    expect(ui.banner.textContent).toContain("Showing the previous view");
+    expectDetail(2);
     ui.triggerPopState("/incidents?incident=2");
     await nextTurn();
     expectDetail(2);
     ui.triggerPopState("/incidents");
-    expect(ui.main.querySelector(".check-detail")).toBeNull();
+    expectDetail(2);
     await nextTurn();
     expect(ui.get("#incident-3").textContent).toStartWith("#3 ");
     expect(ui.main.querySelector(".check-detail")).toBeNull();
@@ -828,37 +905,30 @@ describe("Incidents dashboard", () => {
     ui.triggerPopState("/incidents?incident=3");
     await clickAndWait(pause);
     expect(window.location.href).toContain("incident=3");
-    expect(ui.main.textContent).not.toContain("private evidence");
-    expect(ui.main.textContent).toContain("Refresh to retry");
+    expectDetail(2);
+    expect(ui.main.inert).toBe(false);
+    expect(ui.banner.textContent).toContain("Refresh to retry");
     summary.mockImplementationOnce(unavailable);
-    ui.triggerPopState("/incidents?incident=2");
+    ui.triggerPopState("/incidents?incident=3");
     await nextTurn();
-    expect(ui.main.textContent).toContain("Refresh to retry");
-    expect(ui.main.textContent).not.toContain("private evidence");
-    // refresh the live indicator while a paused view has a request in flight
-    function expectLoading() {
-      ui.setVisibility("visible");
-      expect(ui.main.querySelector(".skeleton")).not.toBeNull();
-      expect(ui.main.textContent).not.toContain("Refresh to retry");
-    }
-    const releaseRefresh = holdNextRead(2, second);
+    expect(ui.banner.textContent).toContain("Refresh to retry");
+    expectDetail(2);
+    const releaseRefresh = holdNextRead(3, third);
     const retry = live.refresh();
-    expectLoading();
+    expect(ui.main.inert).toBe(true);
+    expectDetail(2);
     releaseRefresh();
     await retry;
+    expectDetail(3);
+    ui.triggerPopState("/incidents?incident=2");
+    await nextTurn();
     expectDetail(2);
     const releaseNavigation = holdNextRead(3, third);
-    jest.useFakeTimers();
-    try {
-      ui.triggerPopState("/incidents?incident=3");
-      // Drop stale detail immediately and delay the skeleton for fast navigations.
-      expect(ui.main.querySelector(".skeleton")).toBeNull();
-      expect(ui.main.querySelector("#incident-list, .check-detail")).toBeNull();
-      jest.advanceTimersByTime(150);
-      expectLoading();
-    } finally {
-      jest.useRealTimers();
-    }
+    ui.triggerPopState("/incidents?incident=3");
+    await nextTurn();
+    expectDetail(2);
+    expect(ui.main.inert).toBe(true);
+    expect(ui.main.querySelector(".skeleton")).toBeNull();
     releaseNavigation();
     await nextTurn();
     expectDetail(3);

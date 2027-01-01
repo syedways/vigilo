@@ -8,7 +8,7 @@ import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, ove
 import { inventory } from "./inventory";
 import { healthyGroups } from "./groups";
 import { readSummary } from "./check-api";
-import { bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
+import { type Loader, bootPage, setMonitorAllowed, stageMain, startLive } from "./live";
 import { type Child, h } from "./dom";
 import {
   attemptOutcomeLabel,
@@ -348,6 +348,21 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     groups.render();
   };
 
+  // A slow diagnostics request can span multiple inventory polls. A forced
+  // refresh supersedes it, and suspension invalidates both owners.
+  function diagnostics(load: Loader) {
+    const controller = new AbortController();
+    const done = load(controller.signal)("/api/v1/readiness", isReadiness, 403).then(
+      (result) => {
+        if (!controller.signal.aborted && !result) updateMonitor(null);
+        return result;
+      },
+      () => false as const,
+    );
+    return { controller, done };
+  }
+  let probe: ReturnType<typeof diagnostics> | undefined;
+
   return startLive(doc, fetchFn, {
     relativeLabel,
     popstate() {
@@ -370,25 +385,37 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       state.agents = [];
       main.replaceChildren();
     },
-    suspend: () => groups.recent.suspend(),
-    async update(load, signal, beforeCommit, background) {
-      const [statusRes, firingRes, readinessRes] = await Promise.allSettled([
-        // Diagnostics and user input can hold an already-received inventory before it paints.
+    suspend() {
+      groups.recent.suspend();
+      probe?.controller.abort();
+      probe = undefined;
+    },
+    async update(load, signal, beforeCommit, background, force) {
+      const loader = background();
+      if (force) {
+        probe?.controller.abort();
+        probe = undefined;
+      }
+      if (monitorSection && loader) probe ??= diagnostics(loader);
+      const request = probe;
+      let result: Readiness | false | null | undefined;
+      const ready = request?.done.then((value) => {
+        result = value;
+        if (probe === request) probe = undefined;
+      });
+      const [statusRes, firingRes] = await Promise.allSettled([
         readSummary(load).then((status) => ({ status, receivedAt: Date.now(), tick: performance.now() })),
         load(`/api/v1/incidents?state=firing&limit=${OVERVIEW_INCIDENT_LIMIT}`, isIncidents),
-        monitorSection
-          ? load("/api/v1/readiness", isReadiness, 403).then((result) => {
-              // losing access takes effect even if another request never settles.
-              if (!result && !signal.aborted) updateMonitor(null);
-              return result;
-            })
-          : null,
       ]);
+      const show = () => {
+        if (!signal.aborted && result) updateMonitor(result);
+        return result !== false;
+      };
       if (statusRes.status === "rejected" || firingRes.status === "rejected") {
         if (overview.isConnected) {
+          await ready;
           await beforeCommit(signal);
-          signal.throwIfAborted();
-          if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
+          show();
         }
         if (statusRes.status === "rejected") throw statusRes.reason;
         if (firingRes.status === "rejected") throw firingRes.reason;
@@ -403,7 +430,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       const staged = !overview.isConnected ? validate() : undefined;
       await beforeCommit(signal, "inventory");
       signal.throwIfAborted();
-      if (readinessRes.status === "fulfilled" && readinessRes.value) updateMonitor(readinessRes.value);
+      const partial = !show();
       const next = staged ?? validate();
       commitBindings(known, next);
       state.incidents = firing.incidents;
@@ -414,7 +441,14 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       groups.recent.update(background(), known, beforeCommit);
       updateResources(status.resources);
       updateView(Boolean(firing.next_cursor));
-      return { receivedAt, tick, partial: readinessRes.status === "rejected" };
+      const pending =
+        result === undefined && ready
+          ? ready.then(async () => {
+              if (!signal.aborted) await beforeCommit(signal);
+              return show();
+            })
+          : undefined;
+      return { receivedAt, tick, partial, pending };
     },
   });
 }
