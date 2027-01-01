@@ -170,10 +170,6 @@ jobs:
           read-only: ${{ github.event_name != 'push' }}
           no-closure: true
 
-      - name: Validate flake outputs
-        if: ${{ matrix.check == 'Nix package tests' }}
-        run: nix flake check --no-build
-
       - name: Test VM and docs input selection
         if: ${{ matrix.check == 'Nix package tests' }}
         run: |
@@ -200,11 +196,24 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
         run: |
+          preparation=
           if [[ $CHECK == NixOS* ]]; then
             [[ -r /dev/kvm && -w /dev/kvm ]]
             echo "KVM build $(git rev-parse 'HEAD^{tree}') ${ImageVersion:-unknown}"
+            # Start the shared dependency while nix-fast-build evaluates the VMs.
+            # Nix serializes builds of the same store path on this runner.
+            nix build --no-write-lock-file --no-link .#vigilo &
+            preparation=$!
+          elif [[ $CHECK == 'Nix package tests' ]]; then
+            nix flake check --no-build --no-write-lock-file &
+            preparation=$!
           fi
-          # select before traversal so each runner only evaluates its own builds.
+          # Finish both commands and propagate either failure.
+          status=0
           nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
             --flake .#checks.x86_64-linux --eval-workers 2 \
-            --select "($(<nix/ci.nix)) \"$CHECK\""
+            --select "($(<nix/ci.nix)) \"$CHECK\"" || status=$?
+          if [[ -n $preparation ]]; then
+            wait "$preparation" || status=$?
+          fi
+          exit "$status"
