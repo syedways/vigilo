@@ -377,8 +377,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       const target = issued.id;
       // Start the read immediately, but show the styled cache independently of
       // a stalled or failed response. Superseding this poll cancels both.
-      const reads = Promise.allSettled([readChecks(load, target)]);
+      const reads = readChecks(load, target);
       if (selecting) {
+        // Observe early rejection even if navigation aborts while awaiting styles.
+        void reads.catch(() => undefined);
         const ready = beforeCommit(signal, target ? "charts" : "inventory");
         if (ready) await ready;
         signal.throwIfAborted();
@@ -389,9 +391,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
           doc.defaultView?.scrollTo(0, 0);
         }
       }
-      const [result] = await reads;
-      if (result.status === "rejected") throw result.reason;
-      const [summary, detail, history, active] = result.value;
+      const [summary, detail, history, active] = await reads;
       const { status } = summary;
       const incident = active.open.get(target);
       const validate = (current: Selection) => {

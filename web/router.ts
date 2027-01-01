@@ -1,5 +1,6 @@
 import type { FetchPage } from "./connection";
 import { pageTitle } from "./shell";
+import { expandRow } from "./disclosure";
 
 export type PageId = "overview" | "checks" | "resources" | "incidents" | "sources" | "agents";
 
@@ -257,6 +258,8 @@ function rememberPage(win: Window, main: HTMLElement, origin: Element | null) {
       const more = link.closest(".table-scroll")?.nextElementSibling;
       if (more instanceof HTMLElement && more.matches(".show-more")) more.click();
     }
+    // The server lists incident links inline, before the live row has a toggle.
+    if (link.closest(".check-extra")) expandRow(link.closest("tr")?.querySelector(".row-toggle"));
     link.focus({ preventScroll: true });
     win.scrollBy(0, link.getBoundingClientRect().top - top);
   };

@@ -811,6 +811,20 @@ describe("Embedded dashboard in Chromium", () => {
     expect(new Set(positions).size).toBe(1);
   }, timeout);
 
+  it("reveals the original incident link on Back after leaving Checks before hydration", async ({ dashboard: { page } }) => {
+    const link = page.locator(media + ' a[href^="/incidents/"]');
+    await duringRead(page, "**/api/v1/status?view=summary", () => page.goto("/checks"), async () => {
+      await link.press("Enter");
+      await page.locator("#incident-detail").waitFor();
+    });
+    await page.goBack();
+    const toggle = page.locator(media + " .row-toggle");
+    await toggle.waitFor();
+    expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(await link.evaluate(focused)).toBe(true);
+    expect(await link.evaluate(inViewport)).toBe(true);
+  }, timeout);
+
   it("keeps focus on the same check through list hydration, detail and return", async ({ dashboard: { page } }) => {
     await page.setViewportSize({ width: 375, height: 740 });
     const link = page.locator('[data-check-id="ssh"] th a').first();
