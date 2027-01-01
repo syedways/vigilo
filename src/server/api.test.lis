@@ -1,6 +1,8 @@
+import "go:database/sql"
 import "go:encoding/json"
 import "go:net/http"
 import "go:net/http/httptest"
+import "go:slices"
 
 import "storage"
 
@@ -46,6 +48,74 @@ fn status_responses_match_the_nullable_snapshot_encoding() -> Result<(), error> 
     let assert Some(buffer) = response.Body
     let expected = json.Marshal(body)? as string
     assert buffer.String() == expected + "\n"
+  }
+  Ok(())
+}
+
+#[test]
+fn invalid_query_hints_follow_route_order_in_both_directions() -> Result<(), error> {
+  let mut db = sql.Open("sqlite", ":memory:")?
+  defer db.Close()
+  let handler = incidents_handler(disabled_snapshot([]), db)?
+  let unknown = "Unknown query parameter. See GET /api/v1 for accepted names"
+  let limit = "Use an integer from 1 to 100 without leading zeros for limit"
+  for (path, query, hint) in [
+    (
+      "incidents",
+      "state=unknown&limit=0",
+      "Use state=firing or state=recovered",
+    ),
+    ("incidents", "check=Bad&cursor=bad", "Use a valid check ID for check"),
+    (
+      "incidents/export",
+      "after=-1&limit=0",
+      "Use zero or next_after from the last export page for after",
+    ),
+    (
+      "notifications",
+      "incident=0&check=Bad",
+      "Use a positive integer for incident",
+    ),
+    (
+      "notifications",
+      "destination=Bad&status=private",
+      "Use a valid ID for destination",
+    ),
+    (
+      "automations",
+      "automation=Bad&status=private",
+      "Use a valid ID for automation",
+    ),
+    (
+      "automations",
+      "status=private&limit=0",
+      "Use a listed status for this endpoint",
+    ),
+    ("checks/api/history", "cursor=bad&limit=0", limit),
+    ("incidents", "state=firing&cursor=bad&limit=0", limit),
+    ("incidents", "private=secret&state=unknown", unknown),
+    ("notifications", "automation=private&limit=0", unknown),
+    (
+      "incidents",
+      "state=unknown&%73tate=private&extra=secret",
+      "Specify each query parameter only once",
+    ),
+    (
+      "incidents",
+      "state=unknown&state=private&extra=%ZZ",
+      "Check query encoding and separate parameters with &",
+    ),
+  ] {
+    let mut reversed = query.split("&")
+    slices.Reverse(reversed)
+    for raw in [query, reversed.join("&")] {
+      let (status, body) = get_page(handler, f"/api/v1/{path}?{raw}")
+      assert status == http.StatusBadRequest
+      let mut response = ErrorBody { .. }
+      json.Unmarshal(body.bytes(), &response)?
+      assert response.error.code == "invalid_request"
+      assert response.error.message == hint
+    }
   }
   Ok(())
 }

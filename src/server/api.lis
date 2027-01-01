@@ -395,11 +395,28 @@ pub struct ReadRoute {
   pub query: Slice<string>,
 }
 
+// the advertised parameter order is also the order for reporting invalid values.
+fn page_params() -> Slice<string> {
+  ["limit", "cursor"]
+}
+
+fn incident_params() -> Slice<string> {
+  ["state", "check", "limit", "cursor"]
+}
+
+fn export_params() -> Slice<string> {
+  ["after", "limit"]
+}
+
+fn action_params(target: string) -> Slice<string> {
+  ["incident", "check", target, "status", "limit", "cursor"]
+}
+
 pub fn read_routes() -> Slice<ReadRoute> {
   let monitoring = ReadAccess.Scope(ReadScope.Monitoring)
   let incidents = ReadAccess.Scope(ReadScope.Incidents)
   let actions = ReadAccess.Scope(ReadScope.Actions)
-  let page = ["limit", "cursor"]
+  let page = page_params()
   Read
     .variants()
     .map(|operation| {
@@ -418,15 +435,11 @@ pub fn read_routes() -> Slice<ReadRoute> {
           ["window"],
         ),
         Read.CheckIncident => ("/api/v1/checks/{id}/incident", incidents, []),
-        Read.Incidents => (
-          "/api/v1/incidents",
-          incidents,
-          ["state", "check", "limit", "cursor"],
-        ),
+        Read.Incidents => ("/api/v1/incidents", incidents, incident_params()),
         Read.IncidentExport => (
           "/api/v1/incidents/export",
           incidents,
-          ["after", "limit"],
+          export_params(),
         ),
         Read.Incident => ("/api/v1/incidents/{id}", incidents, []),
         Read.IncidentTransitions => (
@@ -443,7 +456,7 @@ pub fn read_routes() -> Slice<ReadRoute> {
         Read.Notifications => (
           "/api/v1/notifications",
           actions,
-          ["incident", "check", "destination", "status", "limit", "cursor"],
+          action_params("destination"),
         ),
         Read.Notification => ("/api/v1/notifications/{id}", actions, []),
         Read.NotificationAttempts => (
@@ -454,7 +467,7 @@ pub fn read_routes() -> Slice<ReadRoute> {
         Read.Automations => (
           "/api/v1/automations",
           actions,
-          ["incident", "check", "automation", "status", "limit", "cursor"],
+          action_params("automation"),
         ),
         Read.Automation => ("/api/v1/automations/{id}", actions, []),
         Read.Sources => ("/api/v1/sources", monitoring, []),
@@ -1005,7 +1018,7 @@ fn list_silences(silences: Slice<Silence>, now_ms: int64) -> SilenceList {
 
 fn parse_incidents(query: string) -> Result<storage.IncidentQuery, ApiError> {
   let mut request = storage.IncidentQuery { limit: storage.INCIDENTS_LIMIT, .. }
-  for (key, value) in parse_params(query)? {
+  for (key, value) in ordered_params(query, incident_params())? {
     match key {
       "limit" => request.limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
       "cursor" => request.before = Some(parse_cursor(INCIDENTS_CURSOR, value)?),
@@ -1048,7 +1061,7 @@ fn export_incidents(
 ) -> Result<IncidentExport, ApiError> {
   let mut limit = storage.INCIDENTS_LIMIT
   let mut after: int64 = 0
-  for (param, value) in parse_params(query)? {
+  for (param, value) in ordered_params(query, export_params())? {
     match param {
       "limit" => limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
       "after" if value != "0" => after = parse_positive_id(value).map_err(
@@ -1166,7 +1179,7 @@ fn parse_action_list_params<S>(
     limit: storage.INCIDENTS_LIMIT,
     ..,
   }
-  for (key, value) in parse_params(query)? {
+  for (key, value) in ordered_params(query, action_params(target_param))? {
     match key {
       "limit" => out.limit = parse_limit(value, storage.INCIDENTS_LIMIT)?,
       "cursor" => out.before = Some(parse_cursor(cursor_key, value)?),
@@ -1373,6 +1386,26 @@ fn parse_params(query: string) -> Result<Map<string, string>, ApiError> {
   Ok(single)
 }
 
+fn ordered_params(
+  query: string,
+  names: Slice<string>,
+) -> Result<Slice<(string, string)>, ApiError> {
+  if query == "" { return Ok([]) }
+  let params = parse_params(query)?
+  let mut ordered = Slice
+    .new<(string, string)>()
+    .reserve(min(names.length(), params.length()))
+  for name in names {
+    if let Some(value) = params.get(name) {
+      ordered = ordered.append((name, value))
+    }
+  }
+  if ordered.length() != params.length() {
+    return Err(ApiError.Invalid(UNKNOWN_QUERY))
+  }
+  Ok(ordered)
+}
+
 fn parse_limit(value: string, maximum: int) -> Result<int, ApiError> {
   let invalid = || ApiError.Invalid(
     f"Use an integer from 1 to {maximum} without leading zeros for limit",
@@ -1391,7 +1424,7 @@ fn parse_page_query(
 ) -> Result<(int, Option<int64>), ApiError> {
   let mut limit = maximum
   let mut before = None
-  for (param, value) in parse_params(query)? {
+  for (param, value) in ordered_params(query, page_params())? {
     match param {
       "limit" => limit = parse_limit(value, maximum)?,
       "cursor" => before = Some(parse_cursor(key, value)?),
