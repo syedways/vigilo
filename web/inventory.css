@@ -1,4 +1,5 @@
 @reference "./theme.css";
+@import "./toggles.css" layer(components);
 
 @layer components {
   .toolbar {
@@ -28,7 +29,7 @@
     margin-top: var(--gap);
   }
   .group > h2,
-  :is(.group, .history-section) > .history-header {
+  .group > .history-header {
     margin-bottom: 0.65rem;
   }
   .group > h2 {

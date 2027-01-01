@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { renameSync } from "node:fs";
 import { chmod, open, readdir, readFile, rename, stat, symlink, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 import { refreshDemoBinary } from "../tools/dev-build";
 import { refreshWebAssets } from "../tools/dev-web";
@@ -325,7 +325,7 @@ echo 'new styles'
     const reports = await measure("reports.css");
     const metrics = await measure("metrics.css");
     const resources = await measure("resources.css");
-    expect(renderer.imports).toEqual([]);
+    expect([...new Set(renderer.imports)]).toEqual(["./runtime.js"]);
     expect(runtime.imports).toEqual([]);
     let total = events.raw + inventory.raw + reports.raw + styles.raw + renderer.raw + runtime.raw + charts.raw + metrics.raw + resources.raw;
     for (const [file, [rawKiB, gzipKiB]] of Object.entries(budgets)) {
@@ -336,15 +336,20 @@ echo 'new styles'
       const modules = new Set(script.imports);
       const reporting = file === "agents.js" || file === "sources.js";
       expect([...modules], file).toEqual([reporting ? "./renderer.js" : "./runtime.js"]);
-      const loaded = [script, styles, reporting ? renderer : runtime];
+      const loaded = [script, styles, runtime];
+      if (reporting) loaded.push(renderer);
       if (file === "incidents.js") loaded.push(events);
-      if (file === "app.js" || file === "checks.js") loaded.push(inventory);
+      if (file === "app.js") loaded.push(inventory);
       if (reporting) loaded.push(reports);
       if (file === "app.js") loaded.push(metrics);
-      if (file === "checks.js") loaded.push(charts);
       if (file === "resources.js") loaded.push(resources);
-      expect(loaded.reduce((n, asset) => n + asset.raw, 0), file).toBeLessThanOrEqual(rawKiB * 1024);
-      expect(loaded.reduce((n, asset) => n + asset.gzip, 0), file).toBeLessThanOrEqual(gzipKiB * 1024);
+      // The list and detail are distinct destinations, each with its own stylesheet.
+      const views = file === "checks.js" ? [inventory, charts] : [undefined];
+      for (const view of views) {
+        const assets = view ? [...loaded, view] : loaded;
+        expect(assets.reduce((n, asset) => n + asset.raw, 0), file).toBeLessThanOrEqual(rawKiB * 1024);
+        expect(assets.reduce((n, asset) => n + asset.gzip, 0), file).toBeLessThanOrEqual(gzipKiB * 1024);
+      }
     }
     expect(total).toBeLessThanOrEqual(292 * 1024);
 
@@ -393,9 +398,31 @@ echo 'new styles'
     });
     const adminHeaders = { authorization: `Basic ${btoa(`admin:${password}`)}` };
     const readerHeaders = { authorization: `Bearer ${readerToken}` };
+    const identity = { ...adminHeaders, "accept-encoding": "identity" };
 
     await checkServer(configPath, async (address) => {
-      const overview = await request(address, "/", { headers: adminHeaders });
+      const encoded = (path: string, headers: Record<string, string> = {}) =>
+        fetch(new URL(path, address), {
+          headers: { ...adminHeaders, "accept-encoding": "gzip", ...headers },
+          decompress: false, proxy: false, signal: AbortSignal.timeout(2_000),
+        });
+      const overview = await request(address, "/", { headers: identity });
+      expect(overview.headers.get("vary")).toBe("Accept-Encoding");
+      expect(overview.headers.has("content-encoding")).toBe(false);
+      const html = await encoded("/");
+      expect(html.headers.get("vary")).toBe("Accept-Encoding");
+      expect(html.headers.get("cache-control")).toBe("no-store");
+      expect(html.headers.get("content-encoding")).toBe("gzip");
+      expect(gunzipSync(await html.bytes()).toString()).toContain("data-vigilo-page='overview'");
+      const forbidden = await encoded("/", readerHeaders);
+      expect(forbidden.status).toBe(401);
+      expect(forbidden.headers.has("content-encoding")).toBe(false);
+      await forbidden.body?.cancel();
+      const statusSummary = await encoded("/api/v1/status?view=summary");
+      expect(statusSummary.status).toBe(200);
+      expect(statusSummary.headers.get("cache-control")).toBe("no-store");
+      expect(statusSummary.headers.has("content-encoding")).toBe(false);
+      await statusSummary.body?.cancel();
       expect(overview.status).toBe(200);
       expect(overview.body).toContain("class='skip-link' href='#main-content'>Skip to main content</a>");
       expect(overview.body).toContain("aria-current='page'");
@@ -408,6 +435,7 @@ echo 'new styles'
       expect(overview.body).not.toContain(">Dashboard<");
       expect(overview.body).toContain("data-vigilo-monitor");
       expect(overview.body).toContain("data-vigilo-overview");
+      expect(overview.body).toContain("rel='preload' as='style' href='/assets/inventory.css?v=");
       expect(overview.body).toContain("/assets/fav.svg");
       expect(header).toContain("aria-label='Dark theme'");
       const footer = overview.body.split("<footer class='landscape ")[1]!;
@@ -433,7 +461,7 @@ echo 'new styles'
         const path = "/assets/" + file;
         expect((await request(address, path)).status, path).toBe(401);
         expect((await request(address, path, { headers: readerHeaders })).status, path).toBe(401);
-        const res = await request(address, path + "?v=" + jsVersion, { headers: adminHeaders });
+        const res = await request(address, path + "?v=" + jsVersion, { headers: identity });
         expect(res.status, path).toBe(200);
         expect(res.body, path).toBe(await readFile("assets/dist/" + file, "utf8"));
         const type = file.endsWith(".css") ? "text/css" : "text/javascript";
@@ -456,7 +484,7 @@ echo 'new styles'
         expect(type).toBeDefined();
         if (!file.endsWith(".txt") && file !== "fav.svg") expect(stylesheet.body).toContain(path);
         const response = await fetch(new URL(path, address), {
-          headers: adminHeaders, proxy: false, signal: AbortSignal.timeout(2_000),
+          headers: identity, proxy: false, signal: AbortSignal.timeout(2_000),
         });
         expect(response.status, file).toBe(200);
         expect(response.headers.get("content-type")).toBe(type!);
@@ -475,7 +503,7 @@ echo 'new styles'
       expect(jsVersion).toBe(version.digest("hex").slice(0, 12));
 
       const asset = (headers: Record<string, string>) =>
-        request(address, "/assets/app.js", { headers: { ...adminHeaders, ...headers } });
+        request(address, "/assets/app.js", { headers: { ...identity, ...headers } });
       const jsRes = await asset({});
       expect(jsRes.status).toBe(200);
       expect(jsRes.headers.get("cache-control")).toBe("private, no-cache");
@@ -483,6 +511,37 @@ echo 'new styles'
       expect(staleVersion.status).toBe(200);
       expect(staleVersion.headers.get("cache-control")).toBe("private, no-cache");
       const etag = jsRes.headers.get("etag") ?? "";
+      expect(jsRes.headers.get("vary")).toBe("Accept-Encoding");
+      const gzip = { "accept-encoding": "gzip" };
+      const compressed = await encoded("/assets/app.js?v=" + jsVersion, { "if-none-match": etag });
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+      expect(compressed.headers.get("vary")).toBe("Accept-Encoding");
+      expect(compressed.headers.get("content-encoding")).toBe("gzip");
+      const raw = await compressed.bytes();
+      expect(raw.byteLength).toBeLessThan(Buffer.byteLength(jsRes.body));
+      expect(gunzipSync(raw).toString()).toBe(jsRes.body);
+      const compressedTag = `"sha256-${Bun.SHA256.hash(raw, "hex").slice(0, 16)}"`;
+      expect(compressed.headers.get("etag")).toBe(compressedTag);
+      const hit = await asset({ ...gzip, "if-none-match": compressedTag });
+      expect(hit.status).toBe(304);
+      expect(hit.headers.get("etag")).toBe(compressedTag);
+      expect(hit.headers.get("vary")).toBe("Accept-Encoding");
+      expect((await asset({ "if-none-match": compressedTag })).status).toBe(200);
+      expect((await asset({ ...gzip, "if-match": etag })).status).toBe(412);
+      expect((await asset({ "accept-encoding": "gzip;q=0, *" })).headers.get("etag")).toBe(etag);
+      expect((await asset({ "accept-encoding": "*;q=0" })).status).toBe(406);
+      for (const file of ["app.css", "fav.svg", "inter-OFL.txt"]) {
+        const zipped = await encoded("/assets/" + file);
+        expect(zipped.headers.get("content-encoding"), file).toBe("gzip");
+        const folder = file.endsWith(".css") ? "dist" : "lookout";
+        expect(gunzipSync(await zipped.bytes())).toEqual(await readFile(join("assets", folder, file)));
+      }
+      for (const file of ["day.webp", "Inter_Variable.woff2"]) {
+        const binary = await encoded("/assets/" + file);
+        expect(binary.headers.has("content-encoding"), file).toBe(false);
+        expect(Buffer.from(await binary.bytes())).toEqual(await readFile(join("assets/lookout", file)));
+      }
       const denied = await request(address, "/assets/app.js", {
         headers: { ...readerHeaders, "if-none-match": etag, range: "bytes=2-9" },
       });
@@ -497,7 +556,8 @@ echo 'new styles'
       expect((await asset({ "if-match": '"stale"' })).status).toBe(412);
 
       const size = Buffer.byteLength(jsRes.body);
-      const partial = await asset({ range: "bytes=2-9", "if-range": etag });
+      const partial = await asset({ ...gzip, range: "bytes=2-9", "if-range": etag });
+      expect(partial.headers.has("content-encoding")).toBe(false);
       expect(partial.status).toBe(206);
       expect(partial.headers.get("content-range")).toBe(`bytes 2-9/${size}`);
       expect(partial.headers.get("etag")).toBe(etag);
@@ -505,7 +565,7 @@ echo 'new styles'
       const unsatisfiable = await asset({ range: `bytes=${size}-` });
       expect(unsatisfiable.status).toBe(416);
       expect(unsatisfiable.headers.get("content-range")).toBe(`bytes */${size}`);
-      const stale = await asset({ range: "bytes=2-9", "if-range": '"stale"' });
+      const stale = await asset({ ...gzip, range: "bytes=2-9", "if-range": compressedTag });
       expect(stale.status).toBe(200);
       expect(stale.body).toBe(jsRes.body);
 
@@ -539,9 +599,12 @@ echo 'new styles'
       expect(resourcesPage.body).toContain("/assets/resources.css?v=" + jsVersion);
       expect((await request(address, "/resources", { headers: readerHeaders })).status).toBe(401);
       for (const [page, expected] of [
-        [overview, ["metrics", "inventory"]], [agentsPage, ["reports"]], [checksPage, ["inventory", "charts"]],
+        [overview, ["metrics", "inventory"]], [agentsPage, ["reports"]], [checksPage, ["charts"]],
+        [await request(address, "/checks", { headers: adminHeaders }), ["inventory"]],
         [resourcesPage, ["resources"]], [sourcesPage, ["reports"]], [incidentsPage, ["events"]],
       ] as const) {
+        expect(page.body).toContain("rel='modulepreload' href='/assets/runtime.js'");
+        expect(page.body.includes("rel='modulepreload' href='/assets/renderer.js'")).toBe(page === sourcesPage || page === agentsPage);
         const styles = Array.from(page.body.matchAll(/href='\/assets\/(\w+)\.css\?v=([0-9a-f]+)'/g));
         expect(styles.map(match => match[1]).sort()).toEqual(["app", ...expected].sort());
         for (const match of styles) expect(match[2]).toBe(jsVersion);

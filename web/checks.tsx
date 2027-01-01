@@ -389,7 +389,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       };
       // Validate staged cross-endpoint snapshots before committing the new main element.
       const staged = state.server ? undefined : validate(issued);
-      await beforeCommit(signal);
+      await beforeCommit(signal, detail ? "charts" : "inventory");
       signal.throwIfAborted();
       const { next, timing } = staged ?? validate(state.selection);
       const returning = target

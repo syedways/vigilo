@@ -1,4 +1,5 @@
 import "go:bytes"
+import "go:compress/gzip"
 import "go:html/template"
 import "go:net/http"
 import "go:strconv"
@@ -42,12 +43,14 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
   artwork.href = dark ? '/assets/night.webp' : '/assets/day.webp'
   document.head.append(artwork)
 </script>
+<link rel='modulepreload' href='/assets/runtime.js'>
+{{if $reporting}}<link rel='modulepreload' href='/assets/renderer.js'>{{end}}
 <link rel='preload' href='/assets/Inter_Variable.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='preload' href='/assets/DMSans_700Bold.woff2' as='font' type='font/woff2' crossorigin>
 <link rel='stylesheet' href='/assets/app.css?v=__ASSET_VERSION__'>
-{{if eq .Title \"Checks\"}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
+{{if and (eq .Title \"Checks\") .Selected}}<link rel='stylesheet' href='/assets/charts.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Incidents\"}}<link rel='stylesheet' href='/assets/events.css?v=__ASSET_VERSION__'>{{end}}
-{{if or (eq .Title \"Overview\") (eq .Title \"Checks\")}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
+{{if eq .Title \"Overview\"}}<link rel='preload' as='style' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{else if and (eq .Title \"Checks\") (not .Selected)}}<link rel='stylesheet' href='/assets/inventory.css?v=__ASSET_VERSION__'>{{end}}
 {{if $reporting}}<link rel='stylesheet' href='/assets/reports.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Overview\"}}<link rel='stylesheet' href='/assets/metrics.css?v=__ASSET_VERSION__'>{{end}}
 {{if eq .Title \"Resources\"}}<link rel='stylesheet' href='/assets/resources.css?v=__ASSET_VERSION__'>{{end}}
@@ -121,7 +124,7 @@ const OVERVIEW_CONTENT = "{{define \"content\"}}
 {{end}}
 <div data-vigilo-overview>
   <noscript><p class='panel'>Open <a href='/checks'>Checks</a> or <a href='/incidents'>Incidents</a> for a snapshot. Enable JavaScript for live updates.</p></noscript>
-  <div class='skeleton' role='status'>Loading checks…<div></div><div></div><div></div></div>
+  <div class='skeleton' role='status'>Loading checks…<div></div><div></div><div></div><div></div></div>
 </div>
 <footer class='server-meta text-[.82rem]' data-vigilo-server-meta>
   <dl class='flex flex-wrap gap-2'>
@@ -368,12 +371,14 @@ fn serve_overview(
   overview: Overview,
   readiness: Option<Readiness>,
   response: http.ResponseWriter,
+  request: Ref<http.Request>,
 ) {
   let snapshot = overview.snapshot(time.Now())
   let monitor = readiness.map_or(MonitorView { .. }, monitor_view)
   render_page(
     overview.page,
     response,
+    request,
     OverviewPage {
       title: "Overview",
       started_at: format_utc_timestamp(snapshot.started_at.UnixMilli()),
@@ -429,6 +434,7 @@ fn parse_page(
 fn render_page(
   page: Ref<template.Template>,
   response: http.ResponseWriter,
+  request: Ref<http.Request>,
   data: Unknown,
 ) {
   let mut body = bytes.Buffer { .. }
@@ -438,5 +444,15 @@ fn render_page(
   }
   response.Header().Set("Content-Type", "text/html; charset=utf-8")
   response.Header().Set("Cache-Control", "no-store")
-  let _ = response.Write(body.Bytes())
+  match negotiate_encoding(response, request, true) {
+    Some(Encoding.Gzip) => {
+      let mut writer = gzip.NewWriter(response)
+      let _ = writer.Write(body.Bytes())
+      let _ = writer.Close()
+    },
+    Some(Encoding.Identity) => {
+      let _ = response.Write(body.Bytes())
+    },
+    None => (),
+  }
 }

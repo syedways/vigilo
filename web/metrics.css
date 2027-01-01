@@ -2,6 +2,15 @@
 @import "./incident-row.css" layer(components);
 
 @layer components {
+  [data-vigilo-overview] {
+    min-height: max(28rem, 100svh - 11rem);
+  }
+  [data-vigilo-overview] .skeleton {
+    min-height: inherit;
+    > :first-child {
+      height: 5rem;
+    }
+  }
   .metrics > * > :first-child {
     @apply flex items-center gap-[.4rem] text-muted uppercase;
     font-size: 0.73rem;

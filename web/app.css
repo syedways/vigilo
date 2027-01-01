@@ -3,7 +3,6 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./styles.css" layer(components);
 @import "./records.css" layer(components);
-@import "./details.css" layer(components);
 @source "./{live,controls}.tsx";
 @source "../src/server/ui.lis";
 /* These JS identifiers and events would generate every CSS filter property. */

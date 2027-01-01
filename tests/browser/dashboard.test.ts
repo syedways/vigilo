@@ -1140,7 +1140,7 @@ describe("Embedded dashboard in Chromium", () => {
 
     await nav.getByRole("link", { name: "Checks" }).click();
     await page.locator('main[data-vigilo-page="checks"]').waitFor();
-    expect(await activeStyles()).toEqual(["app", "charts", "inventory"]);
+    expect(await activeStyles()).toEqual(["app", "inventory"]);
     await compareHeader("/checks");
     expect(await page.locator('[data-vigilo-live]').getAttribute("data-state")).toBe("live");
 
@@ -1172,7 +1172,7 @@ describe("Embedded dashboard in Chromium", () => {
     await page.locator(media).getByRole("link", { name: "media-volume" }).click();
     await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
     expect(new URL(page.url()).searchParams.get("check")).toBe("media-volume");
-    expect(await activeStyles()).toEqual(["app", "charts", "inventory"]);
+    expect(await activeStyles()).toEqual(["app", "charts"]);
 
     await page.goBack();
     await page.locator('main[data-vigilo-page="sources"]').waitFor();

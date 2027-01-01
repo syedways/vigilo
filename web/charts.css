@@ -1,6 +1,11 @@
 @reference "./theme.css";
+@import "./toggles.css" layer(components);
+@import "./details.css" layer(components);
 
 @layer components {
+  .history-section > .history-header {
+    margin-bottom: 0.65rem;
+  }
   .settings > summary {
     font: 700 1.08rem/1.4 var(--font-heading);
     color: var(--color-ink);

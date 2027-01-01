@@ -408,7 +408,7 @@ fn serve_resources(
     time.Now,
   )
   match data {
-    Ok(page) => render_page(handler.resources_page, response, page),
+    Ok(page) => render_page(handler.resources_page, response, request, page),
     Err(reason) => {
       let (status, _, message) = error_details(reason)
       http.Error(response, message, status)

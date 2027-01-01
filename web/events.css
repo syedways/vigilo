@@ -1,4 +1,5 @@
 @reference "./theme.css";
+@import "./details.css" layer(components);
 @import "./incident-row.css" layer(components);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./incidents.tsx";

@@ -1,4 +1,5 @@
 @reference "./theme.css";
+@import "./toggles.css" layer(components);
 
 @layer components {
   .page-title[data-page="Reporting"] {

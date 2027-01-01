@@ -11,6 +11,7 @@ import {
   currentHref,
   currentSearch,
   hasRouter,
+  prepareStyle,
   setMonitorAllowed,
   stageMain,
   stopNavigation,
@@ -30,7 +31,7 @@ import {
 export { bootPage, currentHref, currentSearch, setMonitorAllowed, stageMain };
 
 export type Loader = (signal: AbortSignal) => Load;
-export type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
+export type BeforeCommit = (signal: AbortSignal, style?: string) => Promise<void> | undefined;
 
 interface InventoryRefresh {
   receivedAt: number;
@@ -227,7 +228,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function schedule(delay: number) {
     if (!paused && !inactive()) timer = setTimeout(() => void poll(), delay);
   }
-  async function beforeCommit(signal: AbortSignal) {
+  async function beforeCommit(signal: AbortSignal, style?: string) {
+    if (style) await prepareStyle(doc, style, signal);
     // Keep polling during a long press. The next poll supersedes this one.
     if (held && !signal.aborted) {
       if (signal === inflight?.signal) {

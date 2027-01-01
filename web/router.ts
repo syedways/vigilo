@@ -79,8 +79,9 @@ function getRouter(doc: Document): RouterState | undefined {
   return (doc.defaultView as WindowWithRouter | null)?.[ROUTER_KEY];
 }
 
-export function routeFor(pathname: string): Route | undefined {
-  return ROUTES.find((route) => route.path === pathname);
+export function routeFor(pathname: string, params?: URLSearchParams): Route | undefined {
+  const route = ROUTES.find((route) => route.path === pathname);
+  return route?.page === "checks" ? { ...route, styles: [params?.get("check") ? "charts" : "inventory"] } : route;
 }
 
 export function currentSearch(doc: Document): string {
@@ -174,6 +175,16 @@ function loadStyle(doc: Document, state: RouterState, name: string): Promise<HTM
   state.styles.set(name, promise);
   doc.head.append(link);
   return promise;
+}
+
+// Changes within Checks can switch between two layouts without changing the path.
+// Inventory on Overview is preloaded, then activated before the first rows appear.
+export function prepareStyle(doc: Document, name: string, signal: AbortSignal) {
+  const router = getRouter(doc);
+  if (router?.version && !router.staging)
+    return loadStyle(doc, router, name).then((link) => {
+      if (!signal.aborted) link.media = "";
+    });
 }
 
 function importRoute(
@@ -281,7 +292,7 @@ function navTarget(
     return;
   }
   if (url.origin !== win.location.origin) return;
-  const route = routeFor(url.pathname);
+  const route = routeFor(url.pathname, url.searchParams);
   return route ? { link, url, route } : undefined;
 }
 
@@ -313,7 +324,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     styles: new Map(),
     async go(url, mode, trigger) {
       if (signal.aborted) return;
-      const route = routeFor(url.pathname);
+      const route = routeFor(url.pathname, url.searchParams);
       if (!route) return location.assign(url.href);
       state.pending?.cancel();
       const navId = ++state.seq;
