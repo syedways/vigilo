@@ -75,15 +75,15 @@ fn sweep(db: mut Ref<sql.DB>) -> Result<bool, error> {
 }
 
 pub fn recover_installed() -> Result<(), error> {
-  let failure = errors.New(
+  let incomplete = || errors.New(
     "recovery incomplete, check privileges and orphaned services",
   )
-  let mut db = journal().map_err(|_| failure)?
+  let mut db = journal().map_err(|_| incomplete())?
   defer db.Close()
-  let complete = sweep(db).map_err(|_| failure)?
+  let complete = sweep(db).map_err(|_| incomplete())?
   let forwarded = drain(db)
-  execution.compact(db, RETAINED_ATTEMPTS).map_err(|_| failure)?
-  if !complete { return Err(failure) }
+  execution.compact(db, RETAINED_ATTEMPTS).map_err(|_| incomplete())?
+  if !complete { return Err(incomplete()) }
   forwarded
 }
 
@@ -178,9 +178,7 @@ fn supervise(
 ) -> Result<Summary, error> {
   let run = plan.gate.run
   let request = plan.request(trigger(run))
-  let Some(directory) = plan.deployment else {
-    return Err(errors.New("missing deployment"))
-  }
+  let directory = plan.deployment.ok_or_else(|| errors.New("missing deployment"))?
   reserve(db, request, admission, || plan.sample().checked())?
   let canceled = || -> Result<bool, error> {
     if ctx.Err().is_some() {
@@ -205,12 +203,14 @@ fn supervise(
     || execution.running(db, run),
     canceled,
   )
-  let journal_error = errors.New("cannot finalize check, run check recover")
-  let completion = complete(ctx, db, plan, result).map_err(|_| journal_error)?
+  let journal_error = |_: error| errors.New(
+    "cannot finalize check, run check recover",
+  )
+  let completion = complete(ctx, db, plan, result).map_err(journal_error)?
   clean(plan.root, request.unit, false).map_err(|_| errors.New(
     "cleanup pending, run check recover",
   ))?
-  execution.cleaned(db, run).map_err(|_| journal_error)?
+  execution.cleaned(db, run).map_err(journal_error)?
   match completion {
     Completion.Observed(_, status) => Ok(status),
     Completion.Stopped(outcome) => Err(failure(outcome)),
@@ -241,11 +241,9 @@ pub fn run_installed(
   defer db.Close()
   // each quarantined slot remains occupied. other tasks may still progress.
   let _ = sweep(db).map_err(|_| errors.New("cannot inspect pending checks"))?
-  let Some(lock) = acquire(name).map_err(|_| errors.New(
-    "cannot acquire check lock",
-  ))? else {
-    return Err(errors.New("check is already running"))
-  }
+  let lock = acquire(name).map_err(|_| errors.New("cannot acquire check lock"))?.ok_or_else(
+    || errors.New("check is already running"),
+  )?
   defer lock.Close()
   let admission = if scheduled {
     Admission.Scheduled(ctx, binding)

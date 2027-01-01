@@ -70,9 +70,7 @@ fn facts(
   let Exit.Normal(status) = evidence.reason else {
     return Err(errors.New("abnormal termination"))
   }
-  let Some(response) = evidence.response else {
-    return Err(errors.New("incomplete output"))
-  }
+  let response = evidence.response.ok_or_else(|| errors.New("incomplete output"))?
   match manifest.mode {
     integration.Mode.Json if status == 0 => manifest.response(response),
     integration.Mode.ExitStatus => manifest.exit_status(status),

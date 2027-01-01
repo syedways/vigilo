@@ -336,7 +336,8 @@ fn history_cursor_excludes_new_runs_after_a_retry_prunes_every_row() -> Result<(
   let query = HistoryQuery { limit: 1, ..recent(job.id) }
   let page = history_page(db, ctx, query)?
   let assert Some(before) = page.next_before
-  assert page.items[0].id == before
+  let assert [item] = page.items
+  assert item.id == before
 
   // a duplicate batch can commit retention without inserting a new sample.
   let later = now + 8 * DAY_MS

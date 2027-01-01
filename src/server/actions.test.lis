@@ -1,4 +1,3 @@
-import "go:bytes"
 import "go:context"
 import "go:crypto/x509"
 import "go:database/sql"
@@ -188,8 +187,8 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   )))
   defer receiver.Close()
 
-  let mut notifications = Map.new<string, NotificationConfig>()
-  notifications["alerts"] = NotificationConfig {
+  let timeout = 2 * time.Second
+  let alerts = NotificationConfig {
     id: "alerts",
     target: NotificationTarget.Ntfy {
       base_url: f"{receiver.URL}/ntfy",
@@ -201,35 +200,30 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
     selection: CheckSelection { .. },
     events: [storage.EventKind.Open, storage.EventKind.Recover],
     cooldown: 0,
-    timeout: 2 * time.Second,
+    timeout,
   }
-  let mut hsecrets = Map.new<string, HeaderSecret>()
-  hsecrets["authorization"] = HeaderSecret {
+  let authorization = HeaderSecret {
     source: secret.Source.File(header_token_path),
     prefix: "Bearer ",
   }
-  let mut qsecrets = Map.new<string, secret.Source>()
-  qsecrets["token"] = secret.Source.File(query_token_path)
-  let mut automations = Map.new<string, AutomationConfig>()
-  automations["wake"] = AutomationConfig {
+  let wake = AutomationConfig {
     id: "wake",
     kind: "http_get",
     checks: ["api"],
     url: f"{receiver.URL}/wake",
-    header_secrets: hsecrets,
-    query_secrets: qsecrets,
-    timeout: 2 * time.Second,
+    header_secrets: Map.from([("authorization", authorization)]),
+    query_secrets: Map.from([("token", secret.Source.File(query_token_path))]),
+    timeout,
   }
 
   let settings = Config {
     auth: AuthConfig.Disabled,
     actions: default_action_settings(),
-    notifications,
-    automations,
+    notifications: Map.from([(alerts.id, alerts)]),
+    automations: Map.from([(wake.id, wake)]),
     ..,
   }
   let runtime = load_action_runtime(settings, "")?
-  let timeout = 2 * time.Second
   let ctx = context.Background()
 
   let assert Some(dest) = runtime.notifications.get("alerts")
@@ -271,21 +265,20 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
       url: f"{receiver.URL}/hook",
       header_secrets: Map.new(),
       query_secrets: Map.new(),
-      timeout: 2 * time.Second,
+      timeout,
     },
     method: "POST",
     headers: Map.new(),
   }
   let hook_req = build_webhook_request(ctx, hook, notif, "Public API")?
-  let Some(hook_body_reader) = hook_req.Body else {
-    return Err(errors.New("missing webhook request body"))
+  let assert Some(body) = hook_req.Body
+  defer {
+    let _ = body.Close()
   }
-  let mut hook_buf = bytes.Buffer { .. }
-  match hook_buf.ReadFrom(hook_body_reader) {
-    Partial.Ok(_) => (),
+  let hook_json = match io.ReadAll(body) {
+    Partial.Ok(data) => data as string,
     Partial.Err(err) | Partial.Both(_, err) => return Err(err),
   }
-  let hook_json = hook_buf.String()
   assert hook_json.contains("\"state\":\"firing\"")
   assert hook_json.contains("\"consecutive_failures\":3")
   assert hook_json.contains("\"event_id\":\"incident:3:open:alerts\"")

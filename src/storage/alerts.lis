@@ -142,9 +142,9 @@ fn measurement_alert(
   sample: Sample,
   current: mut Ref<CheckIncidentState>,
 ) -> Result<Sample, error> {
-  let Some(max_gap) = job.deadlines.report_ms else {
-    return Err(errors.New("measurement alert requires a reporting deadline"))
-  }
+  let max_gap = job.deadlines.report_ms.ok_or_else(|| errors.New(
+    "measurement alert requires a reporting deadline",
+  ))?
   let mut observed: sql.Null<int64> = sql.Null { .. }
   let mut breached: sql.Null<int64> = sql.Null { .. }
   let mut latched = false

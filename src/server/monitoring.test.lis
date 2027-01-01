@@ -223,20 +223,22 @@ fn check_snapshot_shows_selected_history_and_pending_checks() -> Result<(), erro
   assert !checks_page(ungrouped, url.Values(Map.new())).has_groups
   let assert [day, _, _] = rendered.availability
   assert day.uptime == "No coverage"
-  assert rendered.checks[0].kind == "HTTP"
-  assert rendered.checks[0].group == ""
-  assert rendered.checks[0].outcome == "Up"
-  assert rendered.checks[1].kind == "TCP"
-  assert rendered.checks[1].group == "infra"
-  assert rendered.checks[1].link == "https://status.example/web"
-  assert rendered.checks[1].outcome == "Startup grace"
-  assert rendered.samples[0].status_code == "200"
-  assert rendered.samples[0].tls_expires_at == "2027-01-15T08:00:00.000Z"
-  assert rendered.samples[1].reason == "Timed out"
-  assert rendered.samples[1].detail == "probe timed out"
-  assert rendered.samples[2].reason == "Unexpected response"
-  assert rendered.samples[2].status_code == "302"
-  assert rendered.samples[2].detail == "unexpected redirect (HTTP 302)"
+  let assert [http_check, tcp_check] = rendered.checks
+  assert http_check.kind == "HTTP"
+  assert http_check.group == ""
+  assert http_check.outcome == "Up"
+  assert tcp_check.kind == "TCP"
+  assert tcp_check.group == "infra"
+  assert tcp_check.link == "https://status.example/web"
+  assert tcp_check.outcome == "Startup grace"
+  let assert [success, timeout, redirect] = rendered.samples
+  assert success.status_code == "200"
+  assert success.tls_expires_at == "2027-01-15T08:00:00.000Z"
+  assert timeout.reason == "Timed out"
+  assert timeout.detail == "probe timed out"
+  assert redirect.reason == "Unexpected response"
+  assert redirect.status_code == "302"
+  assert redirect.detail == "unexpected redirect (HTTP 302)"
 
   let repeated = CheckSnapshot {
     checks: [
@@ -257,10 +259,10 @@ fn check_snapshot_shows_selected_history_and_pending_checks() -> Result<(), erro
 
   let inventory = check_snapshot(history, ctx, "", || now)?
   assert inventory.selected == ""
-  assert inventory.checks.length() == 2
+  let assert [listed_api, listed_web] = inventory.checks
   assert inventory.samples.is_empty()
-  assert inventory.checks[0].latest == first.latest
-  assert inventory.checks[1].latest.is_none()
+  assert listed_api.latest == first.latest
+  assert listed_web.latest.is_none()
   let grace = parse_startup_grace(Some("2562047h47m16.8s"))?
   let staggers = check_stagger_delays(checks, history.check_ids)
   let long_start = History { startup_grace: grace, staggers, ..history }
