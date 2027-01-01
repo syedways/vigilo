@@ -134,26 +134,29 @@ jobs:
             ${{ steps.go.outputs.modules }}
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  nixos:
+  package:
     permissions:
       contents: read
-      actions: read # Read previous KVM results and detect evicted cache entries.
-      pull-requests: read # Identify the merged PR for the base commit.
+      actions: read # Detect evicted cache entries.
     name: ${{ matrix.check }}
     strategy:
-      fail-fast: false
       matrix:
-        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Nix package tests","NixOS VM tests","NixOS observer and capacity","NixOS isolation"]' || '["Seed Nix build inputs"]') }}
+        check: ${{ fromJSON(github.event_name == 'pull_request' && '["Nix package tests"]' || '["Seed Nix build inputs"]') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      key: ${{ steps.export.outputs.key }}
     steps:
-      - name: Check out the repository
+      - &checkout-nix
+        name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ startsWith(matrix.check, 'NixOS') && 2 || 1 }}
 
-      - name: Install Nix
+      - &install-nix
+        name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
@@ -163,7 +166,8 @@ jobs:
             max-jobs = 4
             cores = 0
 
-      - name: Cache Nix build inputs
+      - &cache-nix
+        name: Cache Nix build inputs
         uses: Mic92/hestia@3810628b712e04690a9b526954d6036ed3240410 # v3.2.0
         with:
           version: v3.2.0
@@ -178,9 +182,68 @@ jobs:
         if: ${{ matrix.check == 'Nix package tests' }}
         run: python3 -B nix/test_vm_reuse.py
 
+      - name: Build flake checks
+        env:
+          CHECK: ${{ matrix.check }}
+        run: &build-checks |
+          if [[ $CHECK == NixOS* ]]; then
+            [[ -r /dev/kvm && -w /dev/kvm ]]
+            echo "KVM build $(git rev-parse 'HEAD^{tree}') ${ImageVersion:-unknown}"
+          fi
+          # select before traversal so each runner only evaluates its own builds.
+          nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
+            --flake .#checks.x86_64-linux --eval-workers 2 \
+            --select "($(<nix/ci.nix)) \"$CHECK\""
+
+      - name: Export the tested release and runtime dependencies
+        if: ${{ github.event_name == 'pull_request' }}
+        id: export
+        continue-on-error: true
+        run: |
+          release=$(nix build --no-link --print-out-paths .#vigilo)
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/release-key.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          nix key generate-secret --key-name "release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" > "$key"
+          nix copy --to "file://$RUNNER_TEMP/release?compression=zstd&secret-key=$key" "$release"
+          echo "key=$(nix key convert-secret-to-public < "$key")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the signed Nix closure
+        id: upload
+        continue-on-error: true
+        if: ${{ steps.export.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  nixos:
+    needs: package
+    # Transfer is optional. Build normally on a missing artifact or signature.
+    # Even a failing package check must leave the VM tests runnable.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+      actions: read # Read previous KVM results and detect evicted cache entries.
+      pull-requests: read # Identify the merged PR for the base commit.
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ["NixOS VM tests", "NixOS observer and capacity", "NixOS isolation"]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - *checkout-nix
+      - *install-nix
+      - *cache-nix
+
       - name: Check for an identical KVM build
         id: previous
-        if: ${{ startsWith(matrix.check, 'NixOS') && github.run_attempt == '1' }}
+        if: ${{ github.run_attempt == '1' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CHECK: ${{ matrix.check }}
@@ -192,16 +255,28 @@ jobs:
             python3 -I -B nix/vm_reuse.py
           fi
 
+      - name: Download this run's release
+        id: download
+        continue-on-error: true
+        if: ${{ steps.previous.outputs.reuse != 'true' && needs.package.outputs.artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/release/
+
+      - name: Import only the expected Nix release
+        continue-on-error: true
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          PUBLIC_KEY: ${{ needs.package.outputs.key }}
+        run: |
+          release=$(nix eval --raw .#vigilo.outPath)
+          nix copy --from "file://$RUNNER_TEMP/release" --extra-trusted-public-keys "$PUBLIC_KEY" "$release"
+          echo "Shared release $release"
+
       - name: Build flake checks
         if: ${{ steps.previous.outputs.reuse != 'true' }}
         env:
           CHECK: ${{ matrix.check }}
-        run: |
-          if [[ $CHECK == NixOS* ]]; then
-            [[ -r /dev/kvm && -w /dev/kvm ]]
-            echo "KVM build $(git rev-parse 'HEAD^{tree}') ${ImageVersion:-unknown}"
-          fi
-          # select before traversal so each runner only evaluates its own builds.
-          nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
-            --flake .#checks.x86_64-linux --eval-workers 2 \
-            --select "($(<nix/ci.nix)) \"$CHECK\""
+        run: *build-checks

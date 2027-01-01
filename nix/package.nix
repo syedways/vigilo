@@ -240,8 +240,12 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   '';
   buildPhase = ''
     runHook preBuild
+    started=$SECONDS
     lis emit
+    echo "Lisette emission took $((SECONDS - started))s"
+    started=$SECONDS
     (cd target && go build -trimpath -buildvcs=false -ldflags=-s -o vigilo .)
+    echo "Go build took $((SECONDS - started))s"
     runHook postBuild
   '';
   doCheck = true;
