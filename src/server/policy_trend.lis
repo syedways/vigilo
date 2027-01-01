@@ -156,7 +156,7 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
   if rule.agent != "" {
     PolicyTrend {
       heading: "Heartbeat evaluations",
-      href: f"/agents?q={url.QueryEscape(rule.agent)}",
+      href: f"/reporting/agents?q={url.QueryEscape(rule.agent)}",
       action: "View agent",
       readings,
       facts: [
@@ -171,7 +171,7 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
   } else if let Some(timing) = detail.job_timing {
     PolicyTrend {
       heading: "Job reports",
-      href: f"/sources?q={id}",
+      href: f"/reporting/sources?source={url.QueryEscape(detail.source)}",
       action: "View source",
       readings,
       facts: job_facts(timing),
@@ -181,7 +181,7 @@ fn policy_trend(snapshot: CheckSnapshot) -> PolicyTrend {
     let name = strings.ReplaceAll(metric, "_", " ")
     PolicyTrend {
       heading: f"Recent {name}",
-      href: f"/resources?resource={id}&metric={metric}",
+      href: f"/resources/{id}?metric={metric}",
       action: "View resource history",
       readings,
       ..,

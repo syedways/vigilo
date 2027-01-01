@@ -28,6 +28,15 @@
   color: var(--color-warn);
   font-weight: 600;
 }
+@container (width < 42rem) {
+  .resource-detail .snapshot tr {
+    @apply grid grid-cols-2;
+    th {
+      @apply col-span-full;
+      font-weight: 600;
+    }
+  }
+}
 .resource-series a,
 .resource-detail .table-scroll {
   background: var(--color-panel);
@@ -88,6 +97,8 @@
   min-height: 2.6rem;
 }
 .resource-count button {
+  flex-shrink: 0;
+  min-height: 2.5rem;
   color: var(--color-brand);
   background: none;
   padding: 0 0.35rem;

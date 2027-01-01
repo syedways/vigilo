@@ -8,24 +8,28 @@ export function rememberInventory(host: Element, fallback?: string) {
   const restore = rememberView(host, fallback);
   const active = doc.activeElement;
   const row = active && host.contains(active) && active.closest("tr");
-  const owner = row && row.dataset.owner;
-  const external = active?.closest("[data-check-ext]");
+  const id = row && row.dataset.checkId;
+  const extra = active?.closest("[data-check-ext]")
+    ? "[data-check-ext] a"
+    : active?.matches("a[data-focus]")
+      ? "a[data-focus]"
+      : "";
   const toggle = row && active.matches(".row-toggle");
-  const check = row && (toggle || active.closest("a")) && row.dataset.checkId;
+  const check = id && (toggle || active.closest("a")) ? id : "";
   function focus() {
-    const current = host.querySelector<HTMLTableRowElement>(`tr[data-owner="${CSS.escape(owner || "")}"]`);
+    const current = host.querySelector<HTMLTableRowElement>(`tr[data-check-id="${id}"]`);
     const group = current?.closest("details");
     if (group && check) group.open = true;
-    // The server renders the target link inline. Reveal it before restoring focus.
-    if (external) expandRow(current?.querySelector(".row-toggle"));
+    // The server renders secondary links inline. Reveal them before restoring focus.
+    if (extra) expandRow(current?.querySelector(".row-toggle"));
     const target = current?.hidden
       ? current.closest(".table-scroll")?.nextElementSibling
       : (toggle && current?.querySelector(".row-toggle")) ||
-        (external && current?.querySelector("[data-check-ext] a")) ||
+        (extra && current?.querySelector(extra)) ||
         current?.querySelector("a") ||
         current;
     if (target instanceof HTMLElement) target.focus({ preventScroll: true });
     else doc.querySelector<HTMLElement>(fallback ?? "#check-search")?.focus();
   }
-  return { check, restore: () => restore(owner ? focus : undefined) };
+  return { check, restore: () => restore(id ? focus : undefined) };
 }

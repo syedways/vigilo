@@ -18,6 +18,16 @@ describe("Agents dashboard", () => {
     expect(ui.get("tbody " + cell).contains(selection.anchorNode)).toBe(true);
   });
 
+  it("keeps registration focused when the inventory stays empty", async () => {
+    using ui = createDomHarness("agents");
+    const live = ui.start(async () => agentList([]));
+    await live.refresh();
+    const link = ui.get("a", ui.main);
+    link.focus();
+    await live.refresh();
+    expect(document.activeElement).toBe(link);
+  });
+
   it("preserves a selected heartbeat age through refresh until the next unselected tick", async () => {
     using ui = createDomHarness("agents");
     onTestFinished(() => setSystemTime());
@@ -140,16 +150,16 @@ describe("Agents dashboard", () => {
     expect(machine()!.hasAttribute("data-unseen")).toBe(false);
     expect(ui.get('[data-agent-name="nas-10"]').hasAttribute("data-unseen")).toBe(true);
     expect(machine()!.hidden).toBe(true);
-    ui.triggerPopState("/agents?q=NAS");
+    ui.triggerPopState("/reporting/agents?q=NAS");
     expect(ui.get("[data-agent-name]")).toBe(machine()!);
     expect(machine()!.hidden).toBe(false);
     expect(ui.get(".toolbar > button").hidden).toBe(false);
-    ui.triggerPopState("/agents?q=NAS&status=never_seen");
+    ui.triggerPopState("/reporting/agents?q=NAS&status=never_seen");
     expect(machine()).toBeNull();
   });
 
   it("restores shared agent filters and searches beyond the first ten rows", async () => {
-    using ui = createDomHarness("agents", "http://127.0.0.1:8080/agents?q=host&status=online");
+    using ui = createDomHarness("agents", "http://127.0.0.1:8080/reporting/agents?q=host&status=online");
     const agents = Array.from({ length: 12 }, (_, i) => ({
       name: "host-" + (10 + i), offline_after_ms: 2000, last_contact_ms: i ? 1 : null, online: i > 0,
     }));
@@ -174,9 +184,9 @@ describe("Agents dashboard", () => {
     expect(labels).toEqual(["All 12", "Online 11", "Offline 0", "Never seen 1"]);
     expect(ui.main.querySelector(".show-more")).toBeNull();
     expect(window.location.search).toBe("?q=host-21&status=online");
-    ui.triggerPopState("/agents");
+    ui.triggerPopState("/reporting/agents");
     expect(ui.main.querySelectorAll("[data-agent-name]")).toHaveLength(12);
-    ui.triggerPopState("/agents?q=host-21&status=online#main-content");
+    ui.triggerPopState("/reporting/agents?q=host-21&status=online#main-content");
     expect(ui.get<HTMLInputElement>("#agent-search").value).toBe("host-21");
     expect(ui.main.querySelector("[aria-pressed=true]")?.textContent).toBe("Online 11");
     ui.get('button[data-focus="offline"]').click();

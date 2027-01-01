@@ -77,14 +77,17 @@ fn resource_groups_surface_issues_without_counting_the_same_check_twice() {
     warning: "Unit failed",
     ..timer,
   }
-  let groups = resource_groups(
-    ResourceList { resources: [timer, other, stale], .. },
-  )
+  let list = ResourceList { resources: [timer, other, stale], .. }
+  let groups = resource_groups(list, "", "")
   let assert [first, second] = groups
   assert first.source == "b" && first.issues == 1 && first.without_counters == 1
   let assert [problem, normal] = first.rows
-  assert problem.status == "Stale" &&
-  problem.warning == "Last report · Unit failed"
+  assert problem.status == "Stale" && problem.warning == "Unit failed"
+  assert resource_groups(list, "last report", "").is_empty()
+  // Hiding the urgent row restores source order without changing totals.
+  let assert [a, b] = resource_groups(list, "c", "")
+  assert a.source == "a" && b.source == "b"
+  assert b.rows.length() == 1 && b.issues == 1 && b.total == 2
   assert normal.status == "No counters"
   assert second.source == "a" && second.issues == 0
 }
@@ -327,7 +330,7 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
   let assert [Measurement { metric: "temperature", .. }] = resource.measurements
 
   // a delayed sample commits between the inventory read and the selected chart.
-  let params = url.ParseQuery("resource=web")?
+  let params = url.ParseQuery("")?
   let history = History {
     db,
     reports: Some(storage.new_report_reader()),
@@ -341,13 +344,15 @@ fn resource_inventory_captures_time_after_observations_arrive() -> Result<(), er
     committed = record(1300, 44000).is_ok()
     time.UnixMilli(1350)
   }
-  let assert Ok(page) = resources_page(h, ctx, params, capture)
+  let assert Ok(page) = resources_page(h, ctx, "web", params, capture)
   assert committed
   let assert [ResourceGroup { rows: [row], .. }] = page.groups
   assert row.observed == format_utc_timestamp(1200)
   let assert [series] = page.series
   assert series.maximum == "42°C"
-  let assert Ok(next) = resources_page(h, ctx, params, || time.UnixMilli(1350))
+  let assert Ok(next) = resources_page(h, ctx, "web", params, || time.UnixMilli(
+    1350,
+  ))
   let assert [ResourceGroup { rows: [updated], .. }] = next.groups
   assert updated.observed == format_utc_timestamp(1300)
   let assert [refreshed] = next.series

@@ -282,8 +282,8 @@ fn overview_ssr_exposes_monitor_diagnostics_only_to_admins() -> Result<(), error
     body,
     "Storage failed · 2 overdue probes · Report evaluation overdue",
   )
-  assert strings.Contains(body, "href='/checks?check=api'")
-  assert strings.Contains(body, "href='/checks?check=web'")
+  assert strings.Contains(body, "href='/checks/api'")
+  assert strings.Contains(body, "href='/checks/web'")
   assert strings.Contains(body, ">Unavailable<")
 
   // Delivery failures and pending actions surface while remaining ready.

@@ -14,6 +14,34 @@ const pages = {
 };
 const links = (html) => html.match(/<link\b[^>]*>/g) ?? [];
 
+test("the UTF-8 declaration fits in the first 1024 bytes of every HTML page", () => {
+  for (const path of globSync("**/*.html", { cwd: client })) {
+    const prefix = readFileSync(join(client, path)).subarray(0, 1024);
+    assert.match(prefix.toString(), /<meta charset="utf-8"\s*\/?>/i, path);
+  }
+});
+
+test("only the homepage defers the shared router until layout", () => {
+  const router = pages.guide.match(/<script type="module" src="(\/_astro\/ClientRouter\.[^"]+\.js)">/)?.[1];
+  assert.ok(router && existsSync(join(client, router)));
+  for (const page of [pages.guide, pages.api, pages.operation]) {
+    assert.ok(page.includes(`<script type="module" src="${router}">`));
+  }
+  assert.ok(pages.home.includes(`<link rel="modulepreload" href="${router}" data-home-router>`));
+  assert.ok(!pages.home.includes(`src="${router}"`));
+});
+
+test("incident triage and delivery checks precede the disposable exercise", () => {
+  const guide = read("operate/investigate/index.html");
+  const headings = Array.from(guide.matchAll(/<h2\b[^>]*id="([^"]+)"/g), ([, id]) => id);
+  const triage = headings.indexOf("find-the-outage");
+  const alert = headings.indexOf("trace-an-alert");
+  const exercise = headings.indexOf("reproduce-the-outage-locally");
+  assert.ok(triage >= 0 && triage < alert && alert < exercise);
+  assert.ok(guide.indexOf('id="trace-an-alert"') < guide.indexOf("HTTPServer"));
+  assert.ok(!pages.home.includes("Alert queued"));
+});
+
 test("published API schemas and linked examples retain the source bytes", () => {
   const spec = readFileSync(join(site, "public/openapi.json"));
   for (const path of ["openapi.json", "api/openapi.json"]) {

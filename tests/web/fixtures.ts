@@ -122,6 +122,8 @@ const pages = {
   sources: { init: initSources, html: "<div data-vigilo-sources></div>" },
 };
 
+export const openPath = "/api/v1/incidents?state=firing&limit=100";
+
 export function createDomHarness(page: keyof typeof pages, href = "http://127.0.0.1:8080/") {
   const { init, html } = pages[page];
   let handle: ReturnType<typeof init>;
@@ -137,6 +139,9 @@ export function createDomHarness(page: keyof typeof pages, href = "http://127.0.
     announce: get("[data-vigilo-announce]"),
     banner: get("[data-vigilo-banner]"),
     tz: get("[data-vigilo-tz]"),
+    startChecks(fetch: FetchPage) {
+      return this.start((path, options) => path === openPath ? Promise.resolve(jsonResponse(emptyIncidents)) : fetch(path, options));
+    },
     start(fetch: FetchPage) {
       if (handle) throw new Error(`${page} is already running`);
       handle = init(document, fetch);

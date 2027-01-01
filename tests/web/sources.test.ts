@@ -24,7 +24,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(tokyo.zone).toBe("Asia/Tokyo");
   expect(dateFormats("en", "Etc/UTC").zone).toBe("UTC");
   expect(dateFormats("en", "invalid").zone).toBe("UTC");
-  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01T04:00:00.000Z UTC");
+  expect(dateFormats("en", "invalid").full(midnight)).toBe("2026-11-01 04:00:00 UTC");
 });
 
 describe("Live Sources", () => {
@@ -103,6 +103,7 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(ui.live.dataset.state).toBe("live");
     expect(host.textContent).toContain("copy exit 23");
+    expect(ui.get('a[data-focus="report:backup"]').getAttribute("href")).toBe("/checks/backup?from=sources");
   });
 
   it("retains check ownership across removals and rejects a whole conflicting refresh", async () => {
@@ -170,14 +171,31 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(ui.get("summary h2").textContent).toBe("nas-10");
     for (const query of ["NAS", "backup"]) {
-      ui.triggerPopState("/sources?q=" + query);
+      ui.triggerPopState("/reporting/sources?q=" + query);
       expect(ui.get("summary h2").textContent).toBe("nas");
       expect(ui.main.querySelectorAll("details[open]")).toHaveLength(1);
       expect(ui.get("details[open] a").textContent).toBe("backup");
       expect(ui.get(".toolbar > button").hidden).toBe(false);
     }
-    ui.triggerPopState("/sources?q=nas&status=missing");
+    ui.triggerPopState("/reporting/sources?q=nas&status=missing");
     expect(ui.main.querySelector('[data-source="nas"]')).toBeNull();
+    ui.triggerPopState("/reporting/sources?source=nas");
+    expect(ui.main.querySelectorAll("section")).toHaveLength(1);
+    expect(ui.get("summary h2").textContent).toBe("nas");
+    expect(ui.get(".toolbar").textContent).toContain("Source nas");
+    const link = ui.get("details a");
+    const query = ui.get<HTMLInputElement>("#source-search");
+    query.value = "backup ";
+    query.dispatchEvent(new Event("input"));
+    expect(ui.get("details a")).toBe(link);
+    expect(link.getAttribute("href")).toBe("/checks/backup?from=sources&q=backup+&source=nas");
+    ui.triggerPopState("/reporting/sources?source=nas-10&status=missing");
+    expect(ui.get("details a").getAttribute("href")).toBe("/checks/backup-10?from=sources&source=nas-10&status=missing");
+    ui.triggerPopState("/reporting/sources?source=na");
+    expect(ui.main.textContent).toContain("No sources match");
+    ui.get<HTMLButtonElement>(".toolbar > button").click();
+    expect(location.search).toBe("");
+    expect(ui.main.querySelectorAll("section")).toHaveLength(13);
   });
 
   it("releases a selected countdown when the same deadline becomes overdue", async () => {
@@ -249,11 +267,11 @@ describe("Live Sources", () => {
     await live.refresh();
     expect(document.activeElement).toBe(row().querySelector(".row-toggle"));
     ui.get("a", row()).focus();
-    ui.triggerPopState("/sources?q=absent#main-content");
+    ui.triggerPopState("/reporting/sources?q=absent#main-content");
     expect(document.activeElement?.id).toBe("source-search");
     expect(ui.get<HTMLInputElement>("#source-search").value).toBe("absent");
     expect(ui.main.querySelector('[data-check-id="backup"]')).toBeNull();
-    ui.triggerPopState("/sources");
+    ui.triggerPopState("/reporting/sources");
     expect(row().hidden).toBe(false);
   });
 
@@ -287,6 +305,42 @@ describe("Live Sources", () => {
     expect(ui.main.querySelectorAll("#source-search")).toHaveLength(1);
   });
 
+  it("preserves the server disclosure opened while filtered reports load", async () => {
+    using ui = createDomHarness("sources", "http://localhost/reporting/sources?q=app");
+    const sources = Array.from({ length: 5 }, (_, i) => ({
+      id: "app-" + i, last_report_at_ms: null, checks: [{ ...quiet, id: "job-" + i }],
+    }));
+    ui.get("[data-vigilo-sources]").innerHTML = `<section data-source="app-2"><details open>
+      <summary>app-2</summary><a href="/checks/job-2" data-focus="report:job-2">job-2</a>
+      </details></section>`;
+    ui.get("details a").focus();
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await live.refresh();
+    expect(ui.get("details[open] a").textContent).toBe("job-2");
+    expect(document.activeElement).toBe(ui.get("details[open] a"));
+  });
+
+  it("keeps report times expanded when the source is collapsed before the first live update", async () => {
+    using ui = createDomHarness("sources");
+    const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
+    const source = { id: "nas", last_report_at_ms: null, checks: [...others, quiet] };
+    ui.get("[data-vigilo-sources]").innerHTML = `<section data-source="nas"><details>
+      <summary data-focus="group:nas">nas</summary>
+      <table><tbody><tr data-check-id="backup" data-owner="check:backup"><td>
+        <details open><summary data-focus="fields:backup">Times</summary></details>
+      </td></tr></tbody></table>
+    </details></section>`;
+    const live = ui.start(async () => jsonResponse({ sources: [source] }));
+    await live.refresh();
+    const group = ui.get<HTMLDetailsElement>('[data-source="nas"] details');
+    expect(group.open).toBe(false);
+    group.open = true;
+    group.dispatchEvent(new Event("toggle"));
+    const row = ui.get('[data-check-id="backup"]', group);
+    expect(row.hidden).toBe(false);
+    expect(ui.get(".row-toggle", row).getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("orders source summaries by urgency and preserves open investigations through polling", async () => {
     using ui = createDomHarness("sources");
     const others = Array.from({ length: 32 }, (_, i) => ({
@@ -317,13 +371,13 @@ describe("Live Sources", () => {
     ui.get("summary", group).focus();
     await live.refresh();
     expect(group.open).toBe(false);
-    ui.triggerPopState("/sources?status=missing");
+    ui.triggerPopState("/reporting/sources?status=missing");
     expect(names()).toEqual(["nas", "archive"]);
     expect(ui.main.querySelectorAll("details[open]")).toHaveLength(2);
-    ui.triggerPopState("/sources?q=job-31");
+    ui.triggerPopState("/reporting/sources?q=job-31");
     expect(names()).toEqual(["app-41"]);
     expect(ui.get("details").hasAttribute("open")).toBe(true);
-    ui.triggerPopState("/sources");
+    ui.triggerPopState("/reporting/sources");
     expect(ui.main.querySelectorAll("details[open]")).toHaveLength(0);
   });
 
@@ -357,10 +411,11 @@ describe("Live Sources", () => {
     await live.refresh();
     const names = () => [...ui.main.querySelectorAll("a")].map(link => link.textContent);
     expect(names()).toEqual(["copy", "verify", "backup"]);
-    ui.triggerPopState("/sources?status=failures");
+    ui.triggerPopState("/reporting/sources?status=failures");
     expect(names()).toEqual(["copy", "verify"]);
-    ui.triggerPopState("/sources?status=failures&q=ver");
+    ui.triggerPopState("/reporting/sources?status=failures&q=ver");
     expect(names()).toEqual(["verify"]);
+    expect(ui.get("summary .warnings").textContent).toContain("All checks · 2 failed");
   });
 
   it("filters overdue checks independently of the outcome and restores focus if a row disappears", async () => {
@@ -413,13 +468,17 @@ describe("Live Sources", () => {
       response = jsonResponse({ sources: [] });
       await live.refresh();
       expect(ui.main.textContent).toContain("No sources configured.");
+      const register = ui.get("a", ui.main);
+      register.focus();
+      await live.refresh();
+      expect(document.activeElement).toBe(register);
       response = jsonResponse({ sources: [nas, unused] });
       await live.refresh();
       expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
       expect(totals()).toBe("2 sources · 1 expected check");
       const emptySource = ui.get('[data-source="unused"]');
       expect(emptySource.textContent).toContain("No expected checks");
-      expect(emptySource.textContent).not.toContain("Last delivery");
+      expect(emptySource.textContent).not.toContain("Last report");
       await live.refresh();
       expect(ui.get('[data-source="unused"]')).toBe(emptySource);
       const search = ui.get<HTMLInputElement>("input");

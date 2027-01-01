@@ -30,7 +30,8 @@ exact topic in the ntfy app.
 ## Configure the destination
 
 Replace `https://monitor.example.org` with your dashboard origin. Leave the
-path empty or use `/` so the notification opens the incident directly.
+path empty or use `/` to open an incident such as `/incidents/42`.
+For a custom incident collection such as `/alerts`, Vigilo opens `/alerts/42`.
 Give the server account read access to the topic file.
 
 ```toml

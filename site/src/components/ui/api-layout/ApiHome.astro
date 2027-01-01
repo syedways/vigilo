@@ -214,7 +214,7 @@ if (rows.length > 0 && !home) {
     );
     const initial = fragmentId();
     if (initial && loaded < later.length && !document.getElementById(initial)) {
-      void reveal(initial).then(() => document.getElementById(initial)?.scrollIntoView());
+      void reveal(initial).then(() => document.getElementById(initial)?.scrollIntoView({ behavior: "instant" }));
     }
     // Back, Forward and an edited fragment bypass the table of contents.
     // Only clear a search if the requested section is actually in this list.
@@ -240,7 +240,7 @@ if (rows.length > 0 && !home) {
           await loadNext();
           if (loaded === before) break;
         }
-        window.scrollTo(0, saved.y);
+        window.scrollTo({ top: saved.y, behavior: "instant" });
       })();
     }
     const save = () => {

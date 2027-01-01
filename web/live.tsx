@@ -4,17 +4,7 @@ import { bindTheme, pageTitle } from "./shell";
 import { followRow } from "./selection";
 import { localTime, localTimeZone, relativeTime, shortTime } from "./time";
 import { h } from "./dom";
-import {
-  bindInitialControls,
-  bootPage,
-  claimStage,
-  currentHref,
-  currentSearch,
-  hasRouter,
-  setMonitorAllowed,
-  stageMain,
-  stopNavigation,
-} from "./router";
+import { bootPage, currentHref, currentSearch, getRouter, prepareStyle, setMonitorAllowed, stageMain } from "./router";
 import {
   type Connection,
   type FetchPage,
@@ -30,26 +20,29 @@ import {
 export { bootPage, currentHref, currentSearch, setMonitorAllowed, stageMain };
 
 export type Loader = (signal: AbortSignal) => Load;
-export type BeforeCommit = (signal: AbortSignal) => Promise<void> | undefined;
+export type BeforeCommit = (signal: AbortSignal, style?: string) => Promise<void> | undefined;
 
 interface InventoryRefresh {
   receivedAt: number;
   tick: number;
   partial: boolean;
+  pending?: Promise<boolean> | undefined;
 }
 
 interface LiveView {
-  popstate?(): void;
+  popstate?(target?: string): void;
+  navigationError?(): string | undefined;
   relativeLabel?(ms: number, now: number, stamp: HTMLElement): string;
   update(
     load: Load,
     signal: AbortSignal,
     beforeCommit: BeforeCommit,
     background: () => Loader | undefined,
+    force: boolean,
   ): Promise<void | InventoryRefresh>;
   suspend?(): void;
   unauthorized(): void;
-  tick?(state: ConnectionState, nowMs: number, refreshing: boolean): void;
+  tick?(state: ConnectionState, nowMs: number, refreshing: boolean, selection: Range | null): void;
 }
 
 export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
@@ -59,10 +52,12 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   const announceHost = host("announce");
   if (!liveHost || !bannerHost || !announceHost) return;
 
-  const stage = claimStage(doc);
+  const router = getRouter(doc);
+  const stage = router?.staging;
   let stageCommitted = !stage;
   let navPaused = false;
   let navError = "";
+  let retryNav: (() => void) | undefined;
   let paused = false;
   let conn: Connection = "connecting";
   let failures = 0;
@@ -71,6 +66,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   let started = performance.now();
   let ageMs = 0;
   const pillEl = <span class="pill">Connecting</span>;
+  const bannerTitle = <strong />;
+  const bannerMeta = <small />;
   const pauseText = <span>Pause</span>;
   const playback = <path />;
   const icon = (path: JSX.Element) => (
@@ -78,30 +75,34 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       {path}
     </svg>
   );
+  function togglePause() {
+    paused = !paused;
+    if (!paused) void poll(true);
+    else if (waiting) {
+      clearTimeout(timer);
+      view.suspend?.();
+    } else cancel();
+    syncStatusUi(!paused);
+  }
   const pauseBtn = (
-    <button
-      type="button"
-      aria-pressed="false"
-      onClick={() => {
-        paused = !paused;
-        if (!paused) void poll(true);
-        else if (waiting) {
-          clearTimeout(timer);
-          view.suspend?.();
-        } else cancel();
-        syncStatusUi(!paused);
-      }}>
+    <button type="button" aria-pressed="false" onClick={togglePause}>
       {icon(playback)}
       {pauseText}
     </button>
   );
+  const refreshIcon = () => icon(<path d="M21 4v6h-6M21 10a9 9 0 1 0-.8 6" />);
   const refreshBtn = (
     <button type="button" title="Refresh" onClick={refresh}>
-      {icon(<path d="M21 4v6h-6M21 10a9 9 0 1 0-.8 6" />)}
+      {refreshIcon()}
       <span>Refresh</span>
     </button>
   );
 
+  const retry = (
+    <button type="button" onClick={() => (retryNav ? retryNav() : paused ? togglePause() : void refresh())}>
+      {refreshIcon()}
+    </button>
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   let inflight: AbortController | undefined;
@@ -119,18 +120,21 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     if (held && eff === "live") return;
     const selection = doc.getSelection();
     const range = selection && !selection.isCollapsed ? selection.getRangeAt(0) : null;
-    view.tick?.(eff, nowMs, refreshing);
+    view.tick?.(eff, nowMs, refreshing, range);
     liveHost.dataset.state = eff;
     const { label, tone, banner: messageText } = selectStatusMessage(eff, failures, conn);
     const warning =
-      eff === "disconnected" && lastOkMs === undefined
+      (!refreshing && view.navigationError?.()) ||
+      (eff === "disconnected" && lastOkMs === undefined
         ? `Couldn’t load current monitoring data (retry #${failures}). Select Refresh to try again.`
-        : messageText;
+        : messageText);
     const baseBanner = (navError + " " + warning).trim();
-    const banner =
+    const stamp =
       (eff === "stale" || eff === "disconnected") && lastOkMs !== undefined
-        ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
-        : baseBanner;
+        ? `Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
+        : "";
+    const primary = navError || warning;
+    const detail = [navError && warning, stamp].filter(Boolean).join(" ");
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       // Replacing even part of a selected text node collapses the browser's range.
       if (range?.intersectsNode(node)) continue;
@@ -147,9 +151,18 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     playback.setAttribute("d", paused ? "M6 4v16l14-8z" : "M7 5v14h1V5zM16 5v14h1V5z");
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
-    bannerHost.hidden = !banner;
-    if (banner) bannerHost.dataset.tone = navError ? "bad" : tone;
-    if (bannerHost.textContent !== banner) bannerHost.textContent = banner;
+    bannerHost.hidden = !primary;
+    if (primary) {
+      bannerHost.dataset.tone = navError ? "bad" : tone;
+      if (bannerTitle.parentNode !== bannerHost) bannerHost.replaceChildren(bannerTitle, bannerMeta, retry);
+      retry.toggleAttribute("hidden", conn === "unauthorized");
+      const action = retryNav ? "Retry navigation" : paused ? "Resume live updates" : "Retry";
+      retry.setAttribute("aria-label", action);
+      retry.setAttribute("title", action);
+      if (bannerTitle.textContent !== primary) bannerTitle.textContent = primary;
+      const meta = detail && " " + detail;
+      if (bannerMeta.textContent !== meta) bannerMeta.textContent = meta;
+    }
     const message = eff === "paused" ? ("Live updates paused. " + baseBanner).trim() : baseBanner;
     if (lastMessage !== message) {
       lastMessage = message;
@@ -181,12 +194,14 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       stageCommitted = true;
       stage.commit(() => activate(true));
     }
-    stopNavigation(doc);
+    // Earlier routers stop all activity on destroy.
+    router?.destroy("navigation");
     suspend();
-    pageTitle(doc, "");
+    pageTitle(doc);
     pillEl.removeAttribute("title");
     conn = "unauthorized";
     navError = "";
+    retryNav = undefined;
     pauseBtn.setAttribute("disabled", "");
     refreshBtn.setAttribute("disabled", "");
     failures = 0;
@@ -216,10 +231,15 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function schedule(delay: number) {
     if (!paused && !inactive()) timer = setTimeout(() => void poll(), delay);
   }
-  async function beforeCommit(signal: AbortSignal) {
+  function beforeCommit(signal: AbortSignal, style?: string) {
+    const ready = style ? prepareStyle(doc, style) : undefined;
+    if (ready || held || !stageCommitted) return commit(signal, ready);
+  }
+  async function commit(signal: AbortSignal, ready: ReturnType<typeof prepareStyle>) {
+    const activateStyle = ready && (await ready);
     // Keep polling during a long press. The next poll supersedes this one.
     if (held && !signal.aborted) {
-      if (signal === inflight?.signal) {
+      if (refreshing && signal === inflight?.signal) {
         waiting = true;
         syncStatusUi();
         schedule(POLL_INTERVAL_MS);
@@ -229,7 +249,9 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
         finished.onabort = () => resolve();
       });
     }
-    if (stage && !stageCommitted && !signal.aborted) {
+    if (signal.aborted) return;
+    activateStyle?.();
+    if (stage && !stageCommitted) {
       stageCommitted = true;
       stage.commit(() => activate(false));
     }
@@ -238,6 +260,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   function refresh() {
     if (navError) {
       navError = "";
+      retryNav = undefined;
       syncStatusUi();
     }
     return poll(true);
@@ -258,7 +281,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     let inventory: InventoryRefresh | void = undefined;
     const wasStaged = Boolean(stage && !stageCommitted);
     try {
-      inventory = await view.update(loader(signal), signal, beforeCommit, background);
+      inventory = await view.update(loader(signal), signal, beforeCommit, background, force);
       next = inventory?.partial ? "partial" : "live";
     } catch {
       if (stage && !stageCommitted) {
@@ -273,9 +296,10 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       stage.fail();
       return;
     }
-    conn = next;
-    // A partial update refreshed the inventory. Keep backing off until all reads succeed.
-    failures = conn === "live" ? 0 : failures + 1;
+    const pending = inventory?.pending;
+    conn = pending ? "partial" : next;
+    // A pending probe can span polls. Only its final result changes backoff.
+    if (!pending) failures = conn === "live" ? 0 : failures + 1;
     if (conn !== "disconnected") {
       lastOkMs = inventory?.receivedAt ?? Date.now();
       started = inventory?.tick ?? performance.now();
@@ -287,7 +311,19 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     refreshing = false;
     syncStatusUi();
     if (wasStaged) stage?.afterRender();
-    schedule(nextBackoffMs(failures));
+    schedule(pending ? POLL_INTERVAL_MS : nextBackoffMs(failures));
+    if (pending) {
+      const ok = await pending;
+      if (inflight.signal !== signal || inflight.signal.aborted) return;
+      if (ok) {
+        conn = "live";
+        failures = 0;
+      } else {
+        clearTimeout(timer);
+        schedule(nextBackoffMs(++failures));
+      }
+      syncStatusUi();
+    }
   }
 
   const onVisibility = () => {
@@ -297,8 +333,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     syncStatusUi();
     void poll();
   };
-  const pop = () => {
-    if (conn !== "unauthorized") view.popstate?.();
+  const pop = (target?: string) => {
+    if (conn !== "unauthorized") view.popstate?.(target);
   };
   const options = { signal: lifetime };
   const win = doc.defaultView;
@@ -310,10 +346,11 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       navPaused = true;
       suspend();
     },
-    resumeAfterNav(error = "") {
+    resumeAfterNav(error = "", retry?: () => void) {
       if (!navPaused) return;
       navPaused = false;
       navError = error;
+      retryNav = retry;
       if (inactive()) return;
       tickTimer ??= setInterval(syncStatusUi, 1000);
       syncStatusUi();
@@ -341,7 +378,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       if (!e.buttons) release(e);
     });
     listen("blur", endPress);
-    if (!hasRouter(doc)) listen("popstate", pop);
+    if (!router) listen("popstate", () => pop());
     doc.addEventListener("visibilitychange", onVisibility, options);
     listen("click", followRow);
     listen("auxclick", followRow);
@@ -360,13 +397,17 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     void poll(true);
   } else {
     activate(false);
-    navError = bindInitialControls(doc, controls);
+    if (router) {
+      router.activeControls ??= controls;
+      navError = router.initialError ?? "";
+    }
     if (hidden()) syncStatusUi();
     else onVisibility();
   }
 
   return {
     loader,
+    push: router?.push,
     beforeCommit,
     refresh,
     destroy() {
