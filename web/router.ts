@@ -38,8 +38,8 @@ export interface LiveHandle {
 
 export interface LiveControls {
   pauseForNav(): void;
-  resumeAfterNav(error?: string): void;
-  popstate(): void;
+  resumeAfterNav(error?: string, retry?: () => void): void;
+  popstate(target?: string): void;
 }
 
 export interface LiveStage {
@@ -50,22 +50,20 @@ export interface LiveStage {
   fail(): void;
   afterRender(): void;
   controls?: LiveControls | undefined;
-  claimed?: boolean | undefined;
 }
 
 type PageInit = (doc?: Document, fetchFn?: FetchPage) => LiveHandle | undefined;
 
 interface RouterState {
   pathname: string;
+  push: (href: string | URL) => void;
   version: string;
-  seq: number;
   active?: LiveHandle | undefined;
   activeControls?: LiveControls | undefined;
   staging?: LiveStage | undefined;
   pending?: { cancel(): void; resumeBoot?: () => void } | undefined;
   initialError?: string;
   monitorAllowed?: boolean | undefined;
-  prefetched: Set<PageId>;
   modules: Map<string, Promise<Record<string, unknown>>>;
   styles: Map<string, Promise<HTMLLinkElement>>;
   go(url: URL, mode: "push" | "pop", trigger?: Element | null): Promise<void>;
@@ -76,7 +74,7 @@ const ROUTER_KEY = Symbol.for("vigilo.router");
 
 type WindowWithRouter = Window & { [ROUTER_KEY]?: RouterState };
 
-function getRouter(doc: Document): RouterState | undefined {
+export function getRouter(doc: Document): RouterState | undefined {
   return (doc.defaultView as WindowWithRouter | null)?.[ROUTER_KEY];
 }
 
@@ -99,23 +97,6 @@ export function stageMain(doc: Document, page: PageId): HTMLElement | null {
   return doc.querySelector<HTMLElement>(`main[data-vigilo-page="${page}"]`);
 }
 
-export function claimStage(doc: Document): LiveStage | undefined {
-  const stage = getRouter(doc)?.staging;
-  if (!stage || stage.claimed) return undefined;
-  stage.claimed = true;
-  return stage;
-}
-
-export function hasRouter(doc: Document): boolean {
-  return Boolean(getRouter(doc));
-}
-
-// an open tab may import an updated page with an earlier router.
-// its destroy method stops all activity, including navigation.
-export function stopNavigation(doc: Document) {
-  getRouter(doc)?.destroy("navigation");
-}
-
 export function setMonitorAllowed(doc: Document, allowed: boolean) {
   const router = getRouter(doc);
   if (router) router.monitorAllowed = allowed;
@@ -126,17 +107,9 @@ export function bindInitialHandle(doc: Document, handle: LiveHandle) {
   if (router && !router.active) router.active = handle;
 }
 
-export function bindInitialControls(doc: Document, controls: LiveControls) {
-  const router = getRouter(doc);
-  if (router && !router.activeControls) router.activeControls = controls;
-  return router?.initialError ?? "";
-}
-
 function assetVersion(doc: Document): string {
-  const href = doc
-    .querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/app.css?v="]')
-    ?.getAttribute("href");
-  return href ? (new URL(href, doc.defaultView?.location.href ?? "http://localhost/").searchParams.get("v") ?? "") : "";
+  const link = doc.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="/assets/app.css?v="]');
+  return link ? new URL(link.href).search : "";
 }
 
 function styleLinks(doc: Document): Map<string, HTMLLinkElement> {
@@ -160,7 +133,7 @@ function loadStyle(doc: Document, state: RouterState, name: string): Promise<HTM
   const link = doc.createElement("link");
   link.rel = "stylesheet";
   link.media = "not all";
-  link.href = `/assets/${name}.css` + (state.version ? `?v=${state.version}` : "");
+  link.href = `/assets/${name}.css` + state.version;
   const promise = new Promise<HTMLLinkElement>((resolve, reject) => {
     link.addEventListener("load", () => resolve(link), { once: true });
     link.addEventListener(
@@ -204,7 +177,7 @@ function importRoute(
 ): Promise<Record<string, unknown>> {
   const cached = state.modules.get(route.script);
   if (cached) return cached;
-  const url = `/assets/${route.script}.js` + (state.version ? `?v=${state.version}` : "");
+  const url = `/assets/${route.script}.js` + state.version;
   const promise = loader(url).catch((error) => {
     state.modules.delete(route.script);
     throw error;
@@ -213,16 +186,7 @@ function importRoute(
   return promise;
 }
 
-const INCIDENTS_FORM =
-  '<div data-vigilo-incidents=""><form class="toolbar" action="/incidents" method="get">' +
-  '<input name="check" type="search" aria-label="Filter by exact check ID" placeholder="Exact check ID" pattern="[a-z0-9_\\-]+">' +
-  '<select name="state" aria-label="Filter by incident state">' +
-  '<option value="">All states</option><option value="firing">Open</option><option value="recovered">Recovered</option>' +
-  "</select>" +
-  '<button type="submit">Apply</button><a href="/incidents">Clear filters</a>' +
-  "</form></div>";
-
-function createMain(doc: Document, page: PageId, url: URL, monitorAllowed?: boolean): HTMLElement {
+function createMain(doc: Document, page: PageId, monitorAllowed?: boolean): HTMLElement {
   const main = doc.createElement("main");
   main.id = "main-content";
   main.className = "wrap stack";
@@ -233,18 +197,7 @@ function createMain(doc: Document, page: PageId, url: URL, monitorAllowed?: bool
       (monitorAllowed !== false
         ? '<section class="panel py-3.5" data-vigilo-monitor aria-label="Monitor diagnostics" hidden></section>'
         : "") + "<div data-vigilo-overview></div>";
-  } else if (page === "resources") {
-    main.innerHTML = "<div data-vigilo-resources></div>";
-  } else if (page === "sources") {
-    main.innerHTML = "<div data-vigilo-sources></div>";
-  } else if (page === "incidents") {
-    main.innerHTML = INCIDENTS_FORM;
-    const input = main.querySelector<HTMLInputElement>("[name=check]");
-    const select = main.querySelector<HTMLSelectElement>("[name=state]");
-    if (input) input.value = url.searchParams.get("check") ?? "";
-    const state = url.searchParams.get("state");
-    if (select) select.value = state === "firing" || state === "recovered" ? state : "";
-  }
+  } else if (page === "resources" || page === "sources") main.innerHTML = `<div data-vigilo-${page}></div>`;
   return main;
 }
 
@@ -264,22 +217,45 @@ function updateChrome(doc: Document, route: Route) {
   doc.title = route.title + " (Vigilo)";
 }
 
+// Keep identifiers in memory. Only a position goes into browser history.
+function rememberPage(win: Window, main: HTMLElement, origin: Element | null) {
+  const opened = Array.from(
+    main.querySelectorAll<HTMLElement>(
+      "details[open] > summary[data-focus], :is(.show-more,.row-toggle)[aria-expanded=true]",
+    ),
+    (el) => el.dataset.focus!,
+  );
+  const href = origin && main.contains(origin) && origin.getAttribute("href");
+  const top = href ? origin.getBoundingClientRect().top : 0;
+  const y = win.scrollY;
+  return (next: HTMLElement) => {
+    for (const key of opened) {
+      const toggle = next.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
+      if (toggle?.parentElement instanceof HTMLDetailsElement) {
+        toggle.parentElement.open = true;
+        // A folded source creates its rows lazily on toggle.
+        toggle.parentElement.dispatchEvent(new Event("toggle"));
+      } else if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+    }
+    const link = href && next.querySelector<HTMLAnchorElement>(`a[href="${CSS.escape(href)}"]`);
+    if (!link) return win.scrollTo(0, y);
+    const group = link.closest("details");
+    if (group) group.open = true;
+    if (link.closest("[hidden]")) {
+      const more = link.closest(".table-scroll")?.nextElementSibling;
+      if (more instanceof HTMLElement && more.matches(".show-more")) more.click();
+    }
+    link.focus({ preventScroll: true });
+    win.scrollBy(0, link.getBoundingClientRect().top - top);
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function asPageInit(value: unknown): PageInit | undefined {
-  if (typeof value !== "function") return undefined;
-  return (doc?: Document, fetchFn?: FetchPage) => {
-    const result: unknown = Reflect.apply(value, undefined, [doc, fetchFn]);
-    if (!isRecord(result) || typeof result.destroy !== "function") return undefined;
-    const destroy = result.destroy;
-    return {
-      destroy() {
-        Reflect.apply(destroy, result, []);
-      },
-    };
-  };
+function isPageInit(value: unknown): value is PageInit {
+  return typeof value === "function";
 }
 
 async function defaultImport(url: string): Promise<Record<string, unknown>> {
@@ -323,13 +299,19 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
 
-  const { location } = win;
-  const push = (url: URL) => win.history.pushState(null, "", url.pathname + url.search + url.hash);
+  const { location, history } = win;
+  const index = () => Number(history.state) || 0;
+  let current = index();
+  const pages = new Map<number, ReturnType<typeof rememberPage>>();
+  const push = (url: URL | string) => {
+    current = index() + 1;
+    pages.delete(current);
+    history.pushState(current, "", url);
+  };
   const state: RouterState = {
     pathname: location.pathname,
+    push,
     version: assetVersion(doc),
-    seq: 0,
-    prefetched: new Set(),
     modules: new Map(),
     styles: new Map(),
     async go(url, mode, trigger) {
@@ -337,46 +319,28 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       const route = routeFor(url.pathname, url.searchParams);
       if (!route) return location.assign(url.href);
       state.pending?.cancel();
-      const navId = ++state.seq;
       const oldMain = doc.querySelector<HTMLElement>("main[data-vigilo-page]");
       if (!oldMain) return location.assign(url.href);
 
       const origin = trigger && oldMain.contains(trigger) ? trigger : doc.activeElement;
       const fromMain = oldMain.contains(origin);
+      const previous = rememberPage(win, oldMain, origin);
       const focusIfLost = (target: HTMLElement) => {
         if (fromMain && (!doc.activeElement || doc.activeElement === doc.body)) target.focus({ preventScroll: true });
       };
       let nextHandle: LiveHandle | undefined;
-      let stage: LiveStage | undefined;
-      let cancelled = false;
-      let committed = false;
-
-      const releaseOld = () => {
-        oldMain.inert = false;
-        oldMain.removeAttribute("aria-busy");
-      };
+      const stale = () => state.pending !== pending;
       const cleanup = () => {
-        if (state.pending === pending) {
-          const { resumeBoot } = state.pending;
-          if (resumeBoot) queueMicrotask(resumeBoot);
-          state.pending = undefined;
-        }
-        if (stage && state.staging === stage) state.staging = undefined;
-        stage = undefined;
-      };
-      const fallback = () => {
-        cleanup();
-        releaseOld();
-        if (mode === "pop") location.reload();
-        else location.assign(url.href);
+        const resume = state.pending?.resumeBoot;
+        if (resume) queueMicrotask(resume);
+        state.pending = state.staging = undefined;
       };
       const pending = {
         cancel() {
-          if (cancelled || committed) return;
-          cancelled = true;
           cleanup();
           nextHandle?.destroy();
-          releaseOld();
+          oldMain.inert = false;
+          oldMain.removeAttribute("aria-busy");
         },
       };
       state.pending = pending;
@@ -384,7 +348,36 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       oldMain.inert = true;
       oldMain.setAttribute("aria-busy", "true");
 
-      const stale = () => cancelled || navId !== state.seq;
+      const fail = () => {
+        if (stale()) return;
+        pending.cancel();
+        // A push can supersede Back or Forward after the address has already moved.
+        if (mode === "push" && location.pathname !== state.pathname) {
+          void state.go(new URL(location.href), "pop");
+          return;
+        }
+        const delta = current - index();
+        if (mode === "pop" && delta) history.go(delta);
+        // Inert drops keyboard focus. Try the link first, then the retained main if it can no longer take focus.
+        if (origin instanceof HTMLElement && oldMain.contains(origin)) focusIfLost(origin);
+        focusIfLost(oldMain);
+        const message = `Couldn’t load ${route.title}. Try opening it again.`;
+        if (state.activeControls)
+          return state.activeControls.resumeAfterNav(message, () => {
+            if (mode === "pop" && delta) history.go(-delta);
+            else void state.go(url, mode, trigger);
+          });
+        // Preserve the failure until a deferred first render takes ownership.
+        state.initialError = message;
+        const banner = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
+        const announce = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
+        if (banner) {
+          banner.hidden = false;
+          banner.dataset.tone = "bad";
+          banner.textContent = message;
+        }
+        if (announce) announce.textContent = message;
+      };
       let mod: Record<string, unknown>;
       try {
         const styleLoads = options.skipStyles
@@ -392,27 +385,27 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           : Promise.all(route.styles.map((name) => loadStyle(doc, state, name)));
         [mod] = await Promise.all([importRoute(state, route, loader), styleLoads]);
       } catch {
-        if (!stale()) fallback();
-        return;
+        return fail();
       }
       if (stale()) return;
 
-      const init = asPageInit(mod[route.init]);
-      if (!init) return fallback();
+      const init = mod[route.init];
+      if (!isPageInit(init)) return fail();
 
-      const newMain = createMain(doc, route.page, url, state.monitorAllowed);
+      const newMain = createMain(doc, route.page, state.monitorAllowed);
       const currentStage: LiveStage = {
         main: newMain,
         url,
         commit(activate) {
-          if (committed || stale()) return;
-          committed = true;
+          if (stale()) return;
           cleanup();
           const prev = state.active;
           state.active = undefined;
           state.activeControls = undefined;
           prev?.destroy();
+          pages.set(current, previous);
           if (mode === "push") push(url);
+          else current = index();
           state.pathname = url.pathname;
           if (!options.skipStyles) activateStyles(doc, currentStage.styles ?? route.styles);
           oldMain.replaceWith(newMain);
@@ -425,46 +418,26 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
           if (url.hash) doc.getElementById(url.hash.slice(1))?.scrollIntoView();
           else if (mode === "push") win.scrollTo(0, 0);
           focusIfLost(newMain);
+          if (!url.hash && mode === "pop") pages.get(current)?.(newMain);
         },
-        fail() {
-          if (committed || stale()) return;
-          cancelled = true;
-          cleanup();
-          nextHandle?.destroy();
-          releaseOld();
-          // A push can supersede Back or Forward after the address has already moved.
-          if (mode === "pop" || location.pathname !== state.pathname) return location.reload();
-          // Inert drops keyboard focus. Try the link first, then the retained main if it can no longer take focus.
-          if (origin instanceof HTMLElement && oldMain.contains(origin)) focusIfLost(origin);
-          focusIfLost(oldMain);
-          const message = `Couldn’t load ${route.title}. Try opening it again.`;
-          if (state.activeControls) return state.activeControls.resumeAfterNav(message);
-          // Preserve the failure until a deferred first render takes ownership.
-          state.initialError = message;
-          const banner = doc.querySelector<HTMLElement>("[data-vigilo-banner]");
-          const announce = doc.querySelector<HTMLElement>("[data-vigilo-announce]");
-          if (banner) {
-            banner.hidden = false;
-            banner.dataset.tone = "bad";
-            banner.textContent = message;
-          }
-          if (announce) announce.textContent = message;
-        },
+        fail,
       };
 
-      stage = currentStage;
       state.staging = currentStage;
       try {
         nextHandle = init(doc, fetchFn);
       } catch {
         return currentStage.fail();
       }
-      if (!nextHandle) currentStage.fail();
-      else if (state.staging !== currentStage && state.pathname === url.pathname) state.active = nextHandle;
+      if (typeof nextHandle?.destroy !== "function") {
+        nextHandle = undefined;
+        fail();
+      } else if (state.staging !== currentStage && state.pathname === url.pathname) state.active = nextHandle;
     },
     destroy(scope) {
       state.pending?.cancel();
       lifecycle.abort();
+      pages.clear();
       // keep the sign-in message active and prevent a late module from booting again.
       if (scope === "navigation") return;
       state.active?.destroy();
@@ -476,8 +449,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
 
   function prefetch(target: EventTarget | null) {
     const hit = navTarget(win!, target);
-    if (!hit || hit.url.pathname === state.pathname || state.prefetched.has(hit.route.page)) return;
-    state.prefetched.add(hit.route.page);
+    if (!hit || hit.url.pathname === state.pathname || state.modules.has(hit.route.script)) return;
     if (!options.skipStyles) {
       for (const name of hit.route.styles) void loadStyle(doc, state, name).catch(() => undefined);
     }
@@ -504,18 +476,21 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       if (!hit) return;
       const { link, url } = hit;
       if (url.pathname === state.pathname) {
-        if (state.pending) {
-          state.pending.cancel();
-          state.activeControls?.resumeAfterNav();
-        }
+        state.pending?.cancel();
+        state.activeControls?.resumeAfterNav();
         // Back or Forward can move the address before the new view commits.
         if (url.pathname === location.pathname && url.search === location.search) {
           if (url.hash) return;
           event.preventDefault();
+          if (url.pathname === "/incidents") state.activeControls?.popstate();
           win.scrollTo(0, 0);
           return;
         }
         event.preventDefault();
+        if (url.pathname === "/incidents" && state.activeControls) {
+          state.activeControls.popstate(url.href);
+          return;
+        }
         push(url);
         state.activeControls?.popstate();
         if (!url.hash) win.scrollTo(0, 0);
@@ -532,6 +507,9 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     () => {
       const url = new URL(location.href);
       if (url.pathname === state.pathname) {
+        // Native fragment entries have no application history state.
+        if (url.hash && history.state == null) history.replaceState(current + 1, "");
+        current = index();
         state.pending?.cancel();
         state.activeControls?.resumeAfterNav();
         state.activeControls?.popstate();

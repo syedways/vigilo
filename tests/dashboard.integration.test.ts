@@ -116,7 +116,7 @@ describe("Live dashboard integration", () => {
     });
   }, testTimeoutMs);
 
-  it("returns from server-rendered incident detail to the filtered list before the first live response", async () => {
+  it("keeps server-rendered incident detail on failed Back until the filtered list validates", async () => {
     await using fixture = await temporaryDirectory();
     const token = "ab".repeat(32);
     const config = await writeConfig(fixture.path, {
@@ -138,9 +138,19 @@ describe("Live dashboard integration", () => {
       expect(form.hidden).toBe(true);
       const detail = ui.get('[data-owner="detail:1"]');
       const transition = ui.get('[data-owner^="transition:"]');
-      ui.start(async () => new Response(null, { status: 503 }));
+      let available = false;
+      const live = ui.start(async (path, options) => available
+        ? fetch(new URL(path, address), options)
+        : new Response(null, { status: 503 }));
       expect(transition.isConnected).toBe(true);
       ui.triggerPopState("/incidents?state=recovered");
+      await live.refresh();
+      expect(form.hidden).toBe(true);
+      expect(detail.isConnected).toBe(true);
+      expect(transition.isConnected).toBe(true);
+      expect(ui.banner.textContent).toContain("Showing the previous view");
+      available = true;
+      await live.refresh();
       expect(form.isConnected).toBe(true);
       expect(form.hidden).toBe(false);
       expect(ui.get<HTMLSelectElement>('[name="state"]').value).toBe("recovered");

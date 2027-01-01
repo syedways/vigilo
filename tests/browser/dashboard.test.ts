@@ -1089,6 +1089,79 @@ describe("Embedded dashboard in Chromium", () => {
     }, timeout);
   }
 
+  it("keeps the filtered incident list until a keyboard retry can commit its detail", async ({ dashboard: { page } }) => {
+    await visit(page, "/incidents?check=media-volume");
+    const list = page.url();
+    const row = page.locator(".incident-row a").first();
+    const selected = await row.getAttribute("href");
+    const id = new URL(selected!, list).searchParams.get("incident");
+    await duringRead(page, "**/api/v1/incidents/" + id, () => row.press("Enter"), async () => {
+      expect(page.url()).toBe(list);
+      expect(await page.locator("main").getAttribute("aria-busy")).toBe("true");
+      expect(await row.isVisible()).toBe(true);
+      expect(await page.locator(".skeleton").count()).toBe(0);
+    }, 503);
+    const banner = page.locator("[data-vigilo-banner]");
+    await banner.filter({ hasText: "Showing the previous view" }).waitFor();
+    expect(page.url()).toBe(list);
+    expect(await row.evaluate(focused)).toBe(true);
+    await banner.getByRole("button", { name: "Retry" }).press("Enter");
+    await page.locator("#incident-detail:focus").waitFor();
+    expect(page.url()).toBe(new URL(selected!, list).href);
+    await page.goBack();
+    await row.waitFor();
+    expect(await row.evaluate(focused)).toBe(true);
+  }, timeout);
+
+  it("keeps the connection warning and retry reachable from a long history", async ({ dashboard: { page } }) => {
+    await page.setViewportSize({ width: 375, height: 640 });
+    await visit(page, "/checks?check=api");
+    const evidence = page.locator("#check-history tbody tr").nth(9);
+    await evidence.waitFor();
+    await page.route("**/api/v1/status?*", route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    const banner = page.locator("[data-vigilo-banner]");
+    await banner.filter({ hasText: "Connection lost" }).waitFor();
+    await evidence.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await afterPaint(page);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(640);
+    expect(await banner.evaluate(inViewport)).toBe(true);
+    await banner.getByRole("button", { name: "Retry" }).tap();
+    await banner.waitFor({ state: "hidden" });
+    expect(await evidence.evaluate(inViewport)).toBe(true);
+  }, timeout);
+
+  it("restores folded check groups and the starting row after retrying Back and visiting Forward", async ({ dashboard: { page, recover } }) => {
+    await recover();
+    await visit(page, "/?q=media");
+    const group = page.locator("details").filter({ has: page.locator(media) });
+    await group.locator("summary").press("Enter");
+    const link = page.locator(media + " th a").first();
+    await link.evaluate(el => el.scrollIntoView({ block: "center" }));
+    const before = (await link.boundingBox())!.y;
+    await link.press("Enter");
+    const detail = page.locator('[data-vigilo-page="checks"] .check-detail');
+    await detail.waitFor();
+    const url = page.url();
+    await page.route("**/api/v1/incidents?*", route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goBack();
+    const retry = page.getByRole("button", { name: "Retry navigation" });
+    await retry.waitFor();
+    await page.waitForURL(url);
+    expect(await detail.isVisible()).toBe(true);
+    await retry.press("Enter");
+    await link.waitFor();
+    expect(await link.evaluate(focused)).toBe(true);
+    expect(await page.getByLabel("Search checks").inputValue()).toBe("media");
+    expect(Math.abs((await link.boundingBox())!.y - before)).toBeLessThan(3);
+    await page.goForward();
+    await detail.waitFor();
+    expect(page.url()).toBe(url);
+    await page.goBack();
+    await link.waitFor();
+    expect(await link.evaluate(focused)).toBe(true);
+  }, timeout);
+
   it("keeps the history destination when a different tab fails during Back", async ({ dashboard: { page } }) => {
     await visit(page, "/?q=Edge");
     const start = page.url();

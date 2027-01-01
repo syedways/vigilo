@@ -7,7 +7,7 @@ import { initIncidents } from "../../web/incidents";
 import { initResources } from "../../web/resources";
 import { bindInitialHandle, bootPage, installRouter, setMonitorAllowed } from "../../web/router";
 import { initSources } from "../../web/sources";
-import { localTime, shortTime } from "../../web/time";
+import { localTime } from "../../web/time";
 import type { FetchPage } from "../../web/connection";
 import { createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
 
@@ -138,12 +138,21 @@ describe("Shell router", () => {
     }
   });
 
-  it("ages a staged inventory through a Monitor timeout and retains a navigation error alongside it", async () => {
+  it("commits inventory before diagnostics settle and keeps polling it through a Monitor timeout", async () => {
     mountShell();
     const pending = Promise.withResolvers<Response>();
     let slow = false;
+    let probes = 0;
+    let polls = 0;
     const fetchFn = apiFetch({
-      [readinessPath]: () => slow ? pending.promise : jsonResponse(ready),
+      [statusPath]: () => {
+        polls++;
+        return jsonResponse(statusBody);
+      },
+      [readinessPath]: () => {
+        probes++;
+        return slow ? pending.promise : jsonResponse(ready);
+      },
       "/api/v1/resources": () => new Response(null, { status: 503 }),
     });
     const router = installRouter(document, {
@@ -163,26 +172,27 @@ describe("Shell router", () => {
       jest.useFakeTimers({ now: statusBody.captured_at_ms });
       slow = true;
       get('header nav a[href="/"]').click();
-      await jest.advanceTimersByTimeAsync(29_999);
-      expect(get("main").dataset.vigiloPage).toBe("agents");
-      await jest.advanceTimersByTimeAsync(1);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(get("main").dataset.vigiloPage).toBe("overview");
       expect(get("main").textContent).toContain("Edge API");
       const live = get("[data-vigilo-live]");
       expect(live.dataset.state).toBe("partial");
       expect(get(".pill", live).title).toBe("Updated " + localTime(statusBody.captured_at_ms));
-      expect(get("[data-vigilo-banner]").textContent).not.toContain("Last updated");
+      const banner = get("[data-vigilo-banner]");
+      expect(banner.textContent).toContain("Monitor diagnostics");
+      expect(banner.textContent).not.toContain("Last updated");
+      await jest.advanceTimersByTimeAsync(25_000);
+      expect(polls).toBe(7);
+      expect(probes).toBe(2);
+      expect(get(".pill", live).title).toBe("Updated " + localTime(statusBody.captured_at_ms + 25_000));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(live.dataset.state).toBe("partial");
       get('header nav a[href="/resources"]').click();
       await jest.advanceTimersByTimeAsync(1_000);
-      expect(live.dataset.state).toBe("stale");
-      const banner = get("[data-vigilo-banner]");
       expect(banner.textContent).toContain("Couldn’t load Resources");
       expect(banner.textContent).toContain("Monitor diagnostics");
-      expect(banner.textContent).toContain("Waiting for fresh data");
       const announce = get("[data-vigilo-announce]");
-      expect(announce.textContent).not.toContain("Last updated");
-      expect(banner.textContent).toBe(
-        `${announce.textContent} Last updated 31 seconds ago (${shortTime(statusBody.captured_at_ms)}).`,
-      );
+      expect(announce.textContent).toBe(banner.textContent);
       const pause = get("button", live);
       pause.click();
       expect(announce.textContent).toContain("Live updates paused.");

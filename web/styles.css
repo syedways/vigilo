@@ -34,25 +34,25 @@
   @apply rounded-xl px-(--pad) py-4 text-[.94rem];
 }
 .banner[data-tone] {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.15rem 0.75rem;
-  padding-block: 0.75rem;
+  @apply sticky top-0 z-3 grid items-center;
+  grid-template-columns: 1fr auto;
+  gap: 0 0.5rem;
+  max-height: 35dvh;
+  overflow: auto;
+  padding-block: 0.45rem;
   border: var(--border);
   border-left: 3px solid var(--accent, var(--color-fail));
-  &::before {
-    content: "!";
-    content: "!" / "";
-    grid-row: span 2;
-    margin-top: 0.1rem;
-    @apply grid size-5 place-items-center text-paper;
-    border-radius: 50%;
-    font: 700 0.75rem/1 var(--font-sans);
-    background: var(--accent, var(--color-fail));
+  button {
+    grid-area: 1/2/3;
+    position: sticky;
+    top: 0;
   }
   small {
     color: var(--color-muted);
   }
+}
+:root:has(.banner:not([hidden]) + main :focus-visible) {
+  scroll-padding-top: min(35dvh, 8rem);
 }
 .banner[data-tone="warn"] {
   --accent: var(--color-amber);
