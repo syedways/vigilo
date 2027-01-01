@@ -13,8 +13,11 @@ import {
   rememberInspection,
   updatePolicyTimes,
 } from "./charts";
-import { setFilter, viewParams } from "./controls";
+import { detailId, setFilter, viewParams } from "./controls";
+import { identity } from "./guards";
+import { viewFilters } from "./origin";
 import { inventory } from "./inventory";
+import { type Incident, overviewSources } from "./incident";
 import { readChecks, readOlderHistory } from "./check-api";
 import { bootPage, stageMain, startLive } from "./live";
 import type { FetchPage } from "./connection";
@@ -41,6 +44,7 @@ interface Loaded {
   kind: "latest" | "paged";
   id: string;
   detail: CheckDetail;
+  incident: Incident | undefined;
   contact?: ContactTiming | undefined;
   samples: HistorySample[];
   cursor: string | null;
@@ -62,6 +66,7 @@ function refreshSelection(
   issued: Selection,
   current: Selection,
   detail: CheckDetail,
+  incident: Loaded["incident"],
   history: HistoryPage,
   contact?: ContactTiming,
 ): Selection {
@@ -76,12 +81,13 @@ function refreshSelection(
     const tail = current.samples.filter(retained);
     // a full panel may have truncated its last page. restart if it shrinks or a poll skips a page.
     if ((current.samples.length < MAX_HISTORY_SAMPLES || tail.length === MAX_HISTORY_SAMPLES) && overlaps(recent, tail))
-      return { ...current, detail, contact, cutoff, samples: mergeHistorySamples(recent, tail) };
+      return { ...current, detail, incident, contact, cutoff, samples: mergeHistorySamples(recent, tail) };
   }
   return {
     kind: "latest",
     id: detail.id,
     detail,
+    incident,
     contact,
     samples: mergeHistorySamples(recent),
     cursor: history.next_cursor,
@@ -96,7 +102,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   const point = listReturn(doc);
   const params = viewParams(doc);
   const state: Inventory & { selection: Selection; historyFilter: HistoryFilter } = {
-    selection: { kind: "pending", id: params.get("check") ?? "" },
+    selection: { kind: "pending", id: detailId(doc) },
     historyFilter: params.get("history") === "failures" ? "failures" : "all",
     checks: [],
   };
@@ -107,6 +113,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     page = undefined;
   }
   let destroyed = false;
+  let selecting = false;
 
   function selectCheck(id: string, href?: string) {
     if (href && !groups.host.isConnected) return;
@@ -114,15 +121,14 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       point.save("check:" + id);
       groups.recent.suspend();
     }
-    if (href) doc.defaultView?.history.pushState(null, "", href);
+    if (href) {
+      if (live?.push) live.push(href);
+      else doc.defaultView?.history.pushState(null, "", href);
+    }
     cancelPage();
     limit = 0;
     state.selection = { kind: "pending", id };
-    updateView(!id);
-    if (id) {
-      detailHost.focus({ preventScroll: true });
-      doc.defaultView?.scrollTo(0, 0);
-    }
+    selecting = true;
     void live?.refresh();
   }
 
@@ -130,15 +136,23 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     select: selectCheck,
     onRender(back) {
       const { id } = state.selection;
-      back.delete("check");
-      back.delete("history");
+      const origin = back.get("from");
+      const filters = viewFilters(back, origin);
+      const sources = origin === "sources";
+      const resources = origin === "resources";
+      const resource = back.get("resource");
+      const path = sources
+        ? "/reporting/sources"
+        : resources
+          ? "/resources" + (identity(resource) ? "/" + resource : "")
+          : "/checks";
       pageTitle(
         doc,
-        "",
         id
           ? {
               title: state.checks.find((c) => c.id === id)?.name ?? "Check details",
-              back: "/checks" + (back.size ? "?" + back.toString() : ""),
+              back: path + (filters.size ? `?${filters}` : ""),
+              backLabel: sources ? "Back to source reports" : resources ? "Back to resources" : undefined,
             }
           : undefined,
       );
@@ -194,6 +208,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     const timing = detail?.job_timing;
     const signature = JSON.stringify([
       services,
+      selected?.incident,
       state.selection.id,
       contact?.last_contact_ms,
       timing ? { ...source, job_timing: { ...timing, captured_at_ms: undefined } } : source,
@@ -231,6 +246,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         expanded={expanded}
         source={source}
         detail={detail}
+        incident={selected?.incident}
         contact={contact}
         services={services}
         tls={tls}
@@ -264,11 +280,12 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = (returning = false) => {
+    if (selecting) return;
     // A real server link can be followed before the first inventory arrives.
     if (!state.server && !state.selection.id) {
       initial = null;
       main.replaceChildren(loading);
-      pageTitle(doc, "");
+      pageTitle(doc);
       main.focus();
       return;
     }
@@ -334,8 +351,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   const onPopState = () => {
     const next = viewParams(doc);
-    const nextCheck = next.get("check") ?? "";
-    if (!groups.restoreFilters()) return;
+    const nextCheck = detailId(doc);
+    if (!groups.restoreFilters() && nextCheck === state.selection.id) return;
     state.historyFilter = next.get("history") === "failures" ? "failures" : "all";
     lastSignature = "";
     if (nextCheck !== state.selection.id) selectCheck(nextCheck);
@@ -358,9 +375,28 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       if (retry.isConnected) retry.replaceWith(loading);
       const issued = state.selection;
       const target = issued.id;
-      const [status, detail, history] = await readChecks(load, target);
+      // Start the read immediately, but show the styled cache independently of
+      // a stalled or failed response. Superseding this poll cancels both.
+      const reads = readChecks(load, target);
+      if (selecting) {
+        // Observe early rejection even if navigation aborts while awaiting styles.
+        void reads.catch(() => undefined);
+        const ready = beforeCommit(signal, target ? "charts" : "inventory");
+        if (ready) await ready;
+        signal.throwIfAborted();
+        selecting = false;
+        updateView(!target);
+        if (target) {
+          detailHost.focus({ preventScroll: true });
+          doc.defaultView?.scrollTo(0, 0);
+        }
+      }
+      const [summary, detail, history, active] = await reads;
+      const { status } = summary;
+      const incident = active.open.get(target);
       const validate = (current: Selection) => {
-        const next = prepareBindings(known, status.checks);
+        const sources = overviewSources(status.checks, active, known.sources, []);
+        const next = prepareBindings(known, status.checks, { sources, incidents: active.incidents });
         let timing: ContactTiming | undefined;
         if (detail && history) {
           bindDetail(next, status.checks, detail);
@@ -378,15 +414,15 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
             ...evidence(current),
           ]);
           if (kind) next.kinds.set(detail.id, kind);
-        } else if (target && (detail || history || next.sources.has(target))) {
+        } else if (target && (detail || history || status.checks.some((check) => check.id === target))) {
           // A partial miss can be a race between snapshots. Only drop a confirmed removal.
           throw new Error("Inconsistent check removal");
         }
         return { next, timing };
       };
       // Validate staged cross-endpoint snapshots before committing the new main element.
-      const staged = state.server ? undefined : validate(issued);
-      await beforeCommit(signal);
+      const staged = state.server && (!target || detail) ? undefined : validate(issued);
+      await beforeCommit(signal, detail ? "charts" : "inventory");
       signal.throwIfAborted();
       const { next, timing } = staged ?? validate(state.selection);
       const returning = target
@@ -404,9 +440,14 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
             (next_cursor !== from.cursor && !overlaps(history.samples, from.samples, retained_since_ms)))
         )
           cancelPage();
-        state.selection = refreshSelection(issued, current, detail, history, timing);
+        state.selection = refreshSelection(issued, current, detail, incident, history, timing);
       } else if (target) {
-        setFilter(doc, "check", "");
+        const win = doc.defaultView!;
+        const url = new URL(win.location.href);
+        url.pathname = "/checks";
+        if (url.searchParams.has("from")) url.search = "";
+        win.history.replaceState(win.history.state, "", url);
+        groups.restoreFilters();
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };
@@ -414,10 +455,11 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
       commitBindings(known, next);
       state.server = status.server;
-      state.checks = status.checks;
+      state.checks = status.checks.map((check) => ({ ...check, open: active.open.get(check.id) }));
       // Advance the generation even without list reads. A newer result can arrive in detail.
       groups.recent.update(state.selection.id ? undefined : background(), known, beforeCommit);
       updateView(returning);
+      return summary;
     },
   });
   if (!live) return;

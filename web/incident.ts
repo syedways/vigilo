@@ -1,8 +1,8 @@
+import type { Load } from "./connection";
 import { type CheckInfo, isCheckName, isFailure, matchesSource } from "./model";
 import { SERVER_SOURCE } from "./report";
 import {
   type Decoded,
-  type Guard,
   cursor,
   identity,
   isDiagnostic,
@@ -50,12 +50,6 @@ export function isIncident(value: unknown): value is Incident {
   );
 }
 
-export function descendingIds<T extends { id: number }>(valid: Guard<T>): Guard<T[]> {
-  const matches = list(valid);
-  return (value): value is T[] => matches(value) && value.every((row, i) => !i || row.id < value[i - 1]!.id);
-}
-
-export const isIncidents = shape({ incidents: descendingIds(isIncident), next_cursor: cursor });
 export function incidentTitle(item: Incident) {
   return "#" + item.id + " " + item.check_name;
 }
@@ -65,28 +59,51 @@ export function parentKey(item: Incident) {
 }
 
 export const OVERVIEW_INCIDENT_LIMIT = 3;
+const openPage = shape({ incidents: list(isIncident), next_cursor: cursor });
+
+// Keep the common Overview poll small. Only a truncated preview needs another
+// page to distinguish successful observations from unresolved incidents.
+export async function readOpen(load: Load, limit = 100) {
+  const path = "/api/v1/incidents?state=firing&limit=";
+  const incidents: Incident[] = [];
+  const open = new Map<string, Incident>();
+  const seen = new Set<string>();
+  let cursor = "";
+  do {
+    const page = await load(path + limit + (cursor && "&cursor=" + encodeURIComponent(cursor)), openPage);
+    cursor = page.next_cursor ?? "";
+    if (seen.has(cursor) || page.incidents.length > limit || (cursor && page.incidents.length !== limit))
+      throw new Error("Invalid incident page");
+    seen.add(cursor);
+    for (const item of page.incidents) {
+      if (item.state !== "firing" || open.has(item.check_id) || (incidents.at(-1)?.id ?? Infinity) <= item.id)
+        throw new Error("Invalid incident page");
+      open.set(item.check_id, item);
+      incidents.push(item);
+    }
+    limit = 100;
+  } while (cursor);
+  return { incidents, open };
+}
 
 export function overviewSources(
   inventory: CheckInfo[],
-  firing: Decoded<typeof isIncidents>,
+  firing: { incidents: Incident[] },
   known: ReadonlyMap<string, string | null>,
   previous: readonly Incident[],
 ) {
-  const { incidents, next_cursor } = firing;
+  const { incidents } = firing;
+  const names = new Map(inventory.map((check) => [check.id, check.name]));
   // even a removed check can have a stored incident under its id.
   const sources = new Map<string, string | null>(incidents.map((item) => [item.check_id, item.source]));
   if (
-    incidents.length > OVERVIEW_INCIDENT_LIMIT ||
-    (next_cursor && incidents.length !== OVERVIEW_INCIDENT_LIMIT) ||
-    sources.size !== incidents.length ||
     incidents.some(
       (item) =>
         previous.some((old) => old.id === item.id && parentKey(old) !== parentKey(item)) ||
         (item.source !== SERVER_SOURCE && !reportId(item.check_id)) ||
         !isFailure(item.source, item.reason, item.status_code) ||
         !matchesSource(known.get(item.check_id), item.source) ||
-        item.state !== "firing" ||
-        item.check_name !== (inventory.find((check) => check.id === item.check_id)?.name ?? item.check_id),
+        item.check_name !== (names.get(item.check_id) ?? item.check_id),
     )
   )
     throw new Error("Invalid firing incidents");

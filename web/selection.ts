@@ -133,7 +133,10 @@ export function rememberView(root: Element, fallback = "#check-search") {
   const id = active?.id;
   // A timestamp alone may not identify a probe. Never reopen a different row on refresh.
   const field = (name: string) => lookup(root, "data-focus", name);
-  const expanded = Array.from(root.querySelectorAll<HTMLElement>(OPEN_ROW), (b) => b.dataset.focus!).filter(field);
+  const expanded = Array.from(
+    root.querySelectorAll<HTMLElement>(OPEN_ROW + ",td details[open]>summary[data-focus]"),
+    (b) => b.dataset.focus!,
+  ).filter(field);
   const open = Array.from(root.querySelectorAll("details[open] > summary[id]"), (n) => n.id);
   return (focus?: () => void) => {
     for (const name of open) {

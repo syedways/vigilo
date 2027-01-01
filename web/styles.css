@@ -8,13 +8,26 @@
 .skip-link:focus {
   @apply fixed top-4 left-4 z-3 bg-panel p-3;
 }
+body {
+  @apply flex min-h-svh flex-col;
+}
 .wrap {
   --content-width: min(72.5rem, 92%);
   width: var(--content-width);
   margin-inline: auto;
 }
-:where(.flow, .toolbar, .detail-header, .detail-badges, .history-header, .server-meta),
-:where(.card-label, .monitor-heading, .detail-id, .result-tools) {
+:where(
+  .flow,
+  .toolbar,
+  .detail-header,
+  .detail-badges,
+  .history-header,
+  .server-meta,
+  .card-label,
+  .monitor-heading,
+  .detail-id,
+  .result-tools
+) {
   @apply flex flex-wrap items-center gap-[.65rem_1rem];
 }
 :is(.history-header, .detail-header, .server-meta) {
@@ -32,6 +45,30 @@
 .banner,
 .diag-callout {
   @apply rounded-xl px-(--pad) py-4 text-[.94rem];
+}
+.banner[data-tone] {
+  @apply sticky top-0 z-3 grid items-center;
+  grid-template-columns: 1fr auto;
+  gap: 0 0.5rem;
+  max-height: 35dvh;
+  overflow: auto;
+  padding-block: 0.45rem;
+  border: var(--border);
+  border-left: 3px solid var(--accent, var(--color-fail));
+  button {
+    grid-area: 1/2/3;
+    position: sticky;
+    top: 0;
+  }
+  small {
+    color: var(--color-muted);
+  }
+}
+:root:has(.banner:not([hidden]) + main :focus-visible) {
+  scroll-padding-top: min(35dvh, 8rem);
+}
+.banner[data-tone="warn"] {
+  --accent: var(--color-amber);
 }
 .live-bar[data-state="paused"] .pill {
   color: var(--color-neutral);
@@ -87,9 +124,8 @@ th > a:first-child,
 .event > .history-header > a {
   @apply text-ink hover:text-brand;
   font-weight: 600;
-}
-[data-check-ext] a {
-  @apply inline-block text-[.81rem];
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 tr:has(th > a),
 .event:has(> a, > .history-header > a) {
@@ -106,17 +142,8 @@ tr:has([aria-current]) {
   background: var(--color-selected);
 }
 .records tbody tr + tr,
-.group details + details,
 .event + .event {
   border-top: var(--rule);
-}
-.skeleton {
-  @apply min-h-76 text-muted;
-  @apply *:mt-[1.4rem] *:h-12 *:rounded-[.35rem] *:bg-subtle *:last:w-[74%];
-}
-noscript:has(p) + .skeleton,
-.banner:not([hidden]) + main .skeleton {
-  display: none;
 }
 [data-vigilo-sources] {
   display: contents;
@@ -138,7 +165,7 @@ noscript:has(p) + .skeleton,
   @apply py-12 text-center text-muted;
 }
 .icon {
-  @apply -order-1 inline-block size-[19px] flex-none fill-none stroke-current align-middle text-muted @max-[23rem]:hidden;
+  @apply inline-block size-[19px] fill-none stroke-current align-middle text-muted;
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -158,7 +185,7 @@ noscript:has(p) + .skeleton,
 }
 .page-title::before {
   inset: auto 0 0 auto;
-  height: min(100%, 9rem);
+  height: var(--title-h, 6rem);
   aspect-ratio: 4;
   max-width: min(54%, 31.56rem);
   background: var(--land) right 56% / auto 205% no-repeat;
@@ -174,19 +201,23 @@ nav a:is([aria-current], :hover) {
   @apply border-current text-brand no-underline;
 }
 nav a[aria-current] {
-  font-weight: 600;
+  text-shadow: 0.25px 0 0 currentColor;
 }
 @media (forced-colors: active) {
   nav a:not([aria-current]) {
     border-color: Canvas;
   }
 }
+/* A decorative background must not compete with first evidence. */
+body:not(:has(.skeleton)) .landscape {
+  --shore: url("/assets/lake.webp");
+}
 .landscape {
   background: linear-gradient(var(--color-paper), var(--color-sky));
 }
 .landscape::after {
   inset: 0;
-  background: url("/assets/lake.webp") center bottom / max(100%, 50rem) auto no-repeat;
+  background: var(--shore) center bottom / max(100%, 50rem) auto no-repeat;
   mask-image: linear-gradient(transparent 5%, black 52%);
   filter: var(--lake-filter);
   opacity: var(--lake);
@@ -194,6 +225,7 @@ nav a[aria-current] {
   @apply low:hidden;
 }
 .footbar a {
+  min-width: 1.5rem;
   color: var(--color-ink);
   line-height: 2.5rem;
   font-weight: 500;
@@ -222,50 +254,28 @@ nav a[aria-current] {
   min-height: 2.5rem;
 }
 .toolbar input {
-  @apply flex-[1_1_12rem] tablet:basis-full;
+  @apply flex-[1_1_12rem];
 }
 .toolbar select {
-  @apply text-ellipsis phone:flex-[1_1_8rem];
+  @apply text-ellipsis phone:flex-auto;
 }
-/* This control also appears in charts, outside the inventory toolbar. */
-.filter-group {
-  @apply max-w-full gap-[.15rem] rounded-lg bg-subtle p-1 phone:flex-auto phone:justify-between phone:gap-0;
-  button {
-    @apply min-h-8 rounded-md border-transparent bg-transparent px-2 py-1 text-[.86rem] text-muted wrap-normal;
-    font-weight: 550;
-    @apply hover:text-brand hover:underline phone:min-h-9.5 phone:flex-auto phone:px-1.5 phone:text-small;
-  }
-  button[aria-pressed="true"] {
-    background: #165e4d;
-    color: white;
-    border-color: light-dark(transparent, #419d82);
-    @media (forced-colors: active) {
-      text-decoration: underline 2px;
-      text-underline-offset: 0.2em;
-    }
-    strong {
-      color: inherit;
-    }
-  }
-  strong {
-    background: transparent;
-  }
+#clear-filters {
+  white-space: nowrap;
 }
-
 #top {
   @apply mb-(--gap) bg-sky;
   border-bottom: var(--rule);
 }
 .topbar {
   border-bottom: var(--border);
-  @apply grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-[clamp(.7rem,1.6vw,1.5rem)];
+  @apply grid grid-cols-[auto_auto_minmax(0,1fr)_2.625rem] items-center gap-x-[clamp(.7rem,1.6vw,1.5rem)];
   min-height: clamp(3.5rem, min(7.5vw, 9vh), 4.625rem);
 }
 .topbar nav {
   @apply flex flex-wrap self-stretch gap-x-[clamp(.65rem,1.55vw,1.6rem)];
 }
 .live-bar {
-  @apply flex-nowrap justify-end gap-2 text-label;
+  @apply min-h-10.5 flex-nowrap justify-end gap-2 text-label;
 }
 .theme {
   @apply min-h-[42px] bg-transparent p-[11px] hover:bg-subtle;
@@ -310,7 +320,7 @@ nav a[aria-current] {
 }
 @media (width < 48rem) {
   .topbar {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) 2.625rem;
     padding-top: 0.375rem;
   }
   .topbar nav {
@@ -336,8 +346,9 @@ nav a[aria-current] {
   }
 }
 .page-title {
-  @apply relative isolate flex min-h-24 w-full flex-col justify-center gap-1.5 py-4 *:max-w-[69%] tablet:data-long:*:max-w-full;
-  @apply tablet:min-h-19 short:py-3 low:min-h-16 low:py-2;
+  @apply relative isolate flex min-h-(--title-h) w-full flex-col justify-center gap-1.5 py-4 *:max-w-[69%] tablet:data-long:*:max-w-full;
+  --title-h: 6rem;
+  @apply tablet:[--title-h:4.75rem] short:py-3 low:[--title-h:4rem] low:py-2;
   padding-inline: calc((100% - var(--content-width)) / 2);
 }
 .crumb,
@@ -351,19 +362,27 @@ nav a[aria-current] {
   padding-block: 0.6rem;
 }
 main.wrap {
-  @apply min-h-[calc(100svh-18rem)] text-[.92rem] focus:outline-none low:min-h-0;
+  @apply grow text-[.92rem];
+  outline: none;
 }
 .landscape {
   @apply relative isolate mt-[clamp(2.5rem,5vw,4.4rem)] pb-[clamp(6rem,10vw,8rem)] phone:pb-20 low:mt-6 low:pb-3;
 }
 .footbar {
-  @apply justify-between pt-5 phone:flex-col phone:text-label;
   border-top: var(--border);
+  @apply @container justify-between pt-5 phone:flex-col phone:text-label;
 }
 .footbar .flow {
-  @apply justify-center gap-(--links) [--links:clamp(.65rem,8vw_-_1rem,2.375rem)];
+  justify-content: center;
+  gap: 0.2rem var(--links, 1rem);
 }
-.footbar a[href="#top"] {
-  padding-left: var(--links);
-  border-left: var(--border);
+/* Measure the link row in the footer's font so the divider stays on a single line. */
+@container (width >= 21em) {
+  .footbar .flow {
+    --links: clamp(0.4rem, 12vw - 2rem, min(3vw, 2.375rem));
+  }
+  .footbar a[href="#top"] {
+    padding-left: var(--links);
+    border-left: var(--border);
+  }
 }

@@ -2,7 +2,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { localTime } from "../../web/time";
-import * as shell from "../../web/shell";
 import {
   chartWindow, chooseWindow as choose, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextFrame, nextTurn,
   overviewPath, readinessPath, policy, reportedPolicy, sampleDefaults, server, statusPath,
@@ -42,7 +41,7 @@ async function inventoryPage(
 ) {
   const url = new URL(page === "checks" ? "http://localhost/checks" : "http://localhost/");
   if (query) url.searchParams.set("q", query);
-  if (selected) url.searchParams.set("check", selected.id);
+  if (selected) url.pathname = "/checks/" + selected.id;
   const ui = createDomHarness(page, url.href);
   ui.main.tabIndex = -1;
   if (page === "overview") {
@@ -55,7 +54,7 @@ async function inventoryPage(
     panel.innerHTML = `<table><tbody>${initial.rows}</tbody></table>`;
   }
   const paths: string[] = [];
-  const live = ui.start(async (path, { signal }) => {
+  const live = ui.startChecks(async (path, { signal }) => {
     paths.push(path);
     if (path === readinessPath && readiness) return readiness();
     if (path === overviewPath) return jsonResponse(emptyIncidents);
@@ -83,16 +82,6 @@ describe("Dashboard result windows", () => {
     await ui.refresh();
     expect(get(".crumb").hidden).toBe(true);
     expect(document.activeElement).toBe(ui.main);
-  });
-
-  it("can load Checks in a tab whose shared runtime still expects a subtitle before the detail", async () => {
-    using title = spyOn(shell, "pageTitle");
-    const checks = [check];
-    using ui = await inventoryPage(checks, () => result([pass]), { selected: detail });
-    expect(title).toHaveBeenLastCalledWith(document, "", { title: check.name, back: "/checks" });
-    checks.pop();
-    await ui.refresh();
-    expect(title).toHaveBeenLastCalledWith(document, "", undefined);
   });
 
   it("derives counts, bounds, successful durations and keyboard readouts from one loaded history", async () => {

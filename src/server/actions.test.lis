@@ -119,7 +119,11 @@ fn retry_backoff_doubles_until_capped() {
 #[test]
 fn click_url_preserves_custom_paths() {
   assert ntfy_click_url("https://vigilo.example.test/sub", 7) ==
-  Some("https://vigilo.example.test/sub?incident=7")
+  Some("https://vigilo.example.test/sub/7")
+  assert ntfy_click_url("https://vigilo.example.test/team%2Fblue/alerts/", 7) ==
+  Some("https://vigilo.example.test/team%2Fblue/alerts/7")
+  assert ntfy_click_url("https://vigilo.example.test/alerts%2F", 7) ==
+  Some("https://vigilo.example.test/alerts%2F/7")
 }
 
 #[test]
@@ -263,7 +267,7 @@ fn action_and_automation_builders_and_error_classification_redact_secrets() -> R
   let assert NotificationResult.Sent(200) = ntfy_res
   assert saw_ntfy_path == f"/ntfy/{secret_topic}"
   assert saw_ntfy_auth == f"Bearer {secret_ntfy_tok}"
-  assert saw_ntfy_click == "https://vigilo.example.test/incidents?incident=3"
+  assert saw_ntfy_click == "https://vigilo.example.test/incidents/3"
   assert saw_ntfy_event == "incident:3:open:alerts"
 
   let hook = ResolvedWebhook {

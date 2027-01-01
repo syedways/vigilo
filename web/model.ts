@@ -34,6 +34,8 @@ export type Sample = SampleSummary & { tls_expires_at_ms: number | null; detail:
 export type HistorySample = Sample & { id: number };
 
 export interface CheckInfo<T = SampleSummary> {
+  /** Joined from the validated open-incident list, independent of the latest result. */
+  open?: { id: number; consecutive_successes: number } | undefined;
   id: string;
   name: string;
   kind: "http" | "tcp" | "reported" | "agent";
@@ -160,28 +162,31 @@ export type Tone = "ok" | "warn" | "bad";
 const UNGROUPED_KEY = "__ungrouped__";
 
 export function checkGroup(check: CheckInfo): StatusGroup {
-  if (check.stale) return "attention";
+  if (check.open || check.stale) return "attention";
   if (!check.latest) return "pending";
   return check.latest.outcome === "up" ? "up" : "attention";
 }
 
-// Stale checks need attention even without a result. Their latest outcome
-// can still contribute a failure or a skip to the summary.
+// Count each affected check once. Only name a cause when it covers the whole group.
 export function checkCounts(checks: readonly CheckInfo[]) {
   let healthy = 0;
   let pending = 0;
-  let stale = 0;
-  let skipped = 0;
-  let failed = 0;
+  const reasons = new Set<string>();
   for (const check of checks) {
     const group = checkGroup(check);
     if (group === "up") healthy++;
-    if (group === "pending") pending++;
-    if (check.stale) stale++;
-    if (check.latest?.outcome === "skipped") skipped++;
-    if (check.latest?.outcome === "down") failed++;
+    else if (group === "pending") pending++;
+    else {
+      if (check.stale) reasons.add("stale");
+      if (check.latest?.outcome === "skipped") reasons.add("skipped");
+      if (check.latest?.outcome === "down") reasons.add("failed");
+      if (check.open && !check.stale && (!check.latest || check.latest.outcome === "up"))
+        reasons.add(check.latest && check.open.consecutive_successes ? "recovering" : "open");
+    }
   }
-  return { healthy, pending, stale, skipped, failed };
+  const attention = checks.length - healthy - pending;
+  const label = reasons.size === 1 ? [...reasons][0] : attention === 1 ? "needs attention" : "need attention";
+  return { healthy, pending, issueText: attention ? attention + " " + label : "" };
 }
 
 export function isProbe(kind: CheckInfo["kind"]) {
@@ -210,7 +215,7 @@ export function checkOutcomeLabel(check: CheckInfo, inStartupGrace = false): str
 
 export function checkOutcomeTone(check: CheckInfo): Tone {
   if (check.latest?.outcome === "down") return "bad";
-  return check.latest?.outcome === "up" && !check.stale ? "ok" : "warn";
+  return check.latest?.outcome === "up" && !check.stale && !check.open ? "ok" : "warn";
 }
 
 const REPORTED_REASONS = {
@@ -888,10 +893,12 @@ function filterChecks(
   statusFilter: CheckFilter,
   groupFilter = "all",
 ): CheckInfo[] {
-  const needle = query.trim().toLowerCase();
+  // Match Go's simple lowercase for dotted I and accept either lowercase sigma.
+  const fold = (text: string) => text.replaceAll("İ", "i").toLowerCase().replaceAll("ς", "σ");
+  const needle = fold(query.trim());
   return checks.filter(
     (check) =>
-      (!needle || `${check.id}\n${check.name}\n${check.group ?? ""}`.toLowerCase().includes(needle)) &&
+      (!needle || fold(`${check.id}\n${check.name}\n${check.group ?? ""}`).includes(needle)) &&
       (statusFilter === "all" || checkGroup(check) === statusFilter) &&
       (groupFilter === "all" || groupKey(check.group) === groupFilter),
   );

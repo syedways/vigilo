@@ -1,22 +1,49 @@
 import "go:bytes"
+import "go:compress/gzip"
 import "go:crypto/sha256"
 import "go:encoding/hex"
+import "go:io"
 import "go:net/http"
 import "go:time"
 import "go:vigilo.local/assets"
 
-struct Asset { body: Slice<byte>, content_type: string, etag: string }
+struct Representation { body: Slice<byte>, etag: string }
+
+struct Asset {
+  identity: Representation,
+  compressed: Option<Representation>,
+  content_type: string,
+}
 
 struct Assets { by_path: Map<string, Asset>, version: string }
 
-fn load_asset(path: string, content_type: string) -> Result<Asset, error> {
-  let body = assets.Files.ReadFile(path).wrap_err(f"read embedded asset {path}")?
+fn representation(body: Slice<byte>) -> Representation {
   let digest = sha256.Sum256(body).to_slice()
   let etag = f"\"sha256-{hex.EncodeToString(digest[..8])}\""
-  Ok(Asset { body, content_type, etag })
+  Representation { body, etag }
+}
+
+fn load_asset(
+  path: string,
+  content_type: string,
+  writer: mut Ref<gzip.Writer>,
+) -> Result<Asset, error> {
+  let body = assets.Files.ReadFile(path).wrap_err(f"read embedded asset {path}")?
+  let mut compressed = None
+  if content_type.starts_with("text/") || content_type == "image/svg+xml" {
+    let mut encoded = bytes.Buffer { .. }
+    writer.Reset(&encoded)
+    match writer.Write(body) {
+      Partial.Ok(_) => writer.Close()?,
+      Partial.Err(err) | Partial.Both(_, err) => return Err(err),
+    }
+    compressed = Some(representation(encoded.Bytes()))
+  }
+  Ok(Asset { identity: representation(body), content_type, compressed })
 }
 
 fn load_assets() -> Result<Assets, error> {
+  let mut writer = gzip.NewWriter(io.Discard)
   let mut by_path = Map.new<string, Asset>()
   let mut version = ""
   for file in [
@@ -41,9 +68,9 @@ fn load_assets() -> Result<Assets, error> {
     } else {
       "text/javascript; charset=utf-8"
     }
-    let asset = load_asset(f"dist/{file}", content_type)?
+    let asset = load_asset(f"dist/{file}", content_type, writer)?
     by_path[f"/assets/{file}"] = asset
-    version = f"{version}:{asset.etag}"
+    version = f"{version}:{asset.identity.etag}"
   }
   for (file, content_type) in [
     ("day.webp", "image/webp"),
@@ -59,9 +86,9 @@ fn load_assets() -> Result<Assets, error> {
     ("dm-sans-OFL.txt", "text/plain; charset=utf-8"),
     ("inter-OFL.txt", "text/plain; charset=utf-8"),
   ] {
-    let asset = load_asset(f"lookout/{file}", content_type)?
+    let asset = load_asset(f"lookout/{file}", content_type, writer)?
     by_path[f"/assets/{file}"] = asset
-    version = f"{version}:{asset.etag}"
+    version = f"{version}:{asset.identity.etag}"
   }
   let combined = sha256.Sum256(version.bytes()).to_slice()
   Ok(Assets { by_path, version: hex.EncodeToString(combined[..6]) })
@@ -78,6 +105,20 @@ fn serve_asset(
     http.NotFound(response, request)
     return
   }
+  // byte ranges refer to the original asset, even for gzip-capable clients.
+  let ranged = request.Header.map_or(false, |h| h.Get("Range") != "")
+  let encoding = negotiate_encoding(
+    response,
+    request,
+    !ranged && asset.compressed.is_some(),
+  )
+  let selected = match (encoding, asset.compressed) {
+    (Some(Encoding.Identity), _) => asset.identity,
+    (Some(Encoding.Gzip), Some(compressed)) => compressed,
+    _ => {
+      return
+    },
+  }
   response.Header().Set("Content-Type", asset.content_type)
   let cache = if request.URL.map_or("", |u| u.Query().Get("v")) == catalog.version {
     "private, max-age=31536000, immutable"
@@ -85,13 +126,13 @@ fn serve_asset(
     "private, no-cache"
   }
   response.Header().Set("Cache-Control", cache)
-  response.Header().Set("ETag", asset.etag)
+  response.Header().Set("ETag", selected.etag)
   response.Header().Set("X-Content-Type-Options", "nosniff")
   http.ServeContent(
     response,
     request,
     path,
     time.Time { .. },
-    bytes.NewReader(asset.body),
+    bytes.NewReader(selected.body),
   )
 }

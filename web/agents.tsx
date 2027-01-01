@@ -103,6 +103,15 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
     agentRow,
     new Set(),
   );
+  const empty = (
+    <p>
+      No agents configured.{" "}
+      <a href="https://vigilo.syed.page/reference/server/#agent-registrations" rel="noopener noreferrer">
+        Register an agent
+      </a>
+    </p>
+  );
+  const noMatch = <p>No agents match the active filter.</p>;
   let mounted = false;
   const renderAgents = () => {
     const { visible, restore } = rememberReports(mounted ? agentsHost : main, "#agent-search");
@@ -117,20 +126,8 @@ export function initAgents(doc: Document = document, fetchFn: FetchPage = fetch)
       table.update(filtered, visible);
     } else {
       table.update([]);
-      agentsHost.replaceChildren(
-        <p>
-          {agents.length ? (
-            "No agents match the active filter."
-          ) : (
-            <span>
-              No agents configured.{" "}
-              <a href="https://vigilo.syed.page/reference/server/#agent-registrations" rel="noopener noreferrer">
-                Register an agent
-              </a>
-            </span>
-          )}
-        </p>,
-      );
+      const message = agents.length ? noMatch : empty;
+      if (message.parentElement !== agentsHost) agentsHost.replaceChildren(message);
     }
     restore();
   };

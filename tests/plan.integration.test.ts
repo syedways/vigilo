@@ -1,6 +1,6 @@
+import { record } from "../web/guards";
 import { expect, it } from "bun:test";
 import { join } from "node:path";
-import { record } from "../web/guards";
 import { temporaryDirectory, runVigilo } from "./fixtures";
 
 const example = join(import.meta.dir, "../site/src/examples/source.toml");

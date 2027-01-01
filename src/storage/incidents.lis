@@ -690,6 +690,28 @@ fn scan_check_state_row(
   Ok(CheckIncidentState { phase, IncidentEvidence: evidence })
 }
 
+// Read the index once in the list snapshot, including checks whose latest
+// sample succeeded but whose incident still needs more recovery evidence.
+pub fn open_incident_ids(
+  db: Reader,
+  ctx: context.Context,
+) -> Result<Map<string, int64>, error> {
+  let mut rows = db.QueryContext(
+    ctx,
+    "SELECT check_name, incident_id FROM check_incident_state WHERE state='firing'",
+  )?
+  defer rows.Close()
+  let mut open = Map.new<string, int64>()
+  let mut name = ""
+  let mut id: int64 = 0
+  while rows.Next() {
+    rows.Scan(&name, &id)?
+    open[name] = id
+  }
+  if let Some(err) = rows.Err() { return Err(err) }
+  Ok(open)
+}
+
 pub fn read_check_incident_state(
   db: Reader,
   ctx: context.Context,

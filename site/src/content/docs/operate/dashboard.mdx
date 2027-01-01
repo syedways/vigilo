@@ -8,6 +8,11 @@ On **Overview**, check the [connection status](#hold-a-view-while-you-investigat
 before reading the counts. If you see **No checks configured**, [add your
 first check](/start/first-website/). The dashboard is read-only.
 
+To share a check, resource or incident, open it and copy the address.
+The path identifies the item, for example `/checks/backup`,
+`/resources/disk-1` or `/incidents/42`. Keep the query string to share
+the current filters and time window.
+
 | Question | Where to look |
 | --- | --- |
 | What needs attention? | On **Overview**, choose [**Attention**](#triage-an-outage). |
@@ -24,18 +29,19 @@ also report results without an agent. Even if both are named `nas`, their
 
 ## Triage an outage
 
-1. On **Overview**, look under **Healthy checks** for failed, stale or
-   skipped checks. When several reasons appear, the first number counts
-   each affected check once. A failed or skipped check can also be stale.
-   Pending checks have no result yet and haven't been marked stale.
-2. Select the count to see the affected checks. Open **View options** and
+1. On **Overview**, compare **Healthy checks** with **Open incidents**.
+   A check can be **Up** while an incident is still open. A failed or
+   skipped check can also be stale. Pending checks have no result yet
+   and haven't been marked stale.
+2. Select **Attention** to see the affected checks. Open **View options** and
    choose **By group** to spot failures in the same group. Expand a row to
-   see the check ID and the exact time of the latest result. When names
-   repeat, the ID is always visible. Select the name to open the check.
+   see the check ID, the exact time of the latest result and a link to
+   any open incident. When names repeat, the ID is always visible.
+   Select the name to open the check.
 3. Choose **Open incidents** for the full list. **Latest open incidents**
    shows at most three. An incident can stay open after a successful
-   result while Vigilo waits for more consecutive successes. Compare the
-   count with **Recovery threshold** under **Check settings**.
+   result while Vigilo waits for more consecutive successes. Open the check
+   to compare the success count with its recovery threshold.
 4. If the checks look healthy but you missed an alert, [trace its delivery](/operate/investigate/#trace-an-alert).
    Admins can also expand [**Monitor**](/operate/readiness/) to check the
    server's storage, overdue probes, and pending actions.
@@ -66,9 +72,10 @@ for the API fields.
 ## Narrow the list
 
 In **Overview** or **Checks**, search by name, ID or group. Choose
-**Attention** to see failed, skipped and stale checks, including overdue
-reports. The number beside each filter counts all configured checks.
-The count below the filters shows how many match. The summary and open
+**Attention** to see failed, skipped, and stale checks, including overdue
+reports. On **Overview**, look here for open incidents awaiting recovery
+even when the latest result passed. The count below the filters shows
+how many checks match. The summary and open
 incidents on **Overview** still cover the whole server.
 
 Open **View options** to select a configured group, change the sort order
@@ -78,7 +85,7 @@ appears as **Group “Ungrouped”**.
 
 Clear the search box to remove just the text. When a status or group
 filter is active, **Clear filters** resets all three and keeps your
-sorting and grouping. In **Resources**, **Clear** beside the count keeps
+sorting and grouping. In **Resources**, **Clear filters** beside the count keeps
 the sort order and selected resource.
 
 On **Overview**, healthy checks start folded by group. When two or more
@@ -87,9 +94,11 @@ ten checks at first. Use **Show more** for the rest or **Collapse all**
 to fold the groups again.
 
 Select a check to open its details. **Back to checks** at the top and
-bottom returns to the filtered list. If you started on **Overview**, use
-your browser’s Back button to return there. Bookmark the filtered URL to
-repeat the investigation with current data.
+bottom returns to the filtered list. When you open a check from **Source
+reports**, the link reads **Back to source reports** and returns there
+directly. If you started on **Overview**, use your browser’s Back button
+to return there. Bookmark the filtered URL to repeat the investigation
+with current data.
 
 ## Inspect check-ins and reports
 
@@ -100,10 +109,16 @@ heartbeat on record. Expand a row for the exact contact time.
 On a phone, the row also reveals **Offline after**. **Agents online** on
 **Overview** takes you straight to this list.
 
-Choose **Source reports** to search by source or check ID. Sources with
-failures come first, followed by those with overdue checks. Open a source
-to see its checks in the same order. When four or fewer sources match,
-their checks open automatically.
+In a resource’s history or a check’s **Job reports** section, choose
+**View source** to see reports from that source. From a heartbeat check,
+choose **View agent** to see when the agent last checked in. An agent and
+a source can share a name. Check the **Source** label before comparing them.
+
+In **Reporting**, choose **Source reports** to search by source or check
+ID. Sources with failures come first, followed by those with overdue checks.
+Open a source to see its checks in the same order. When four or fewer
+sources match, their checks open automatically. After inspecting a check,
+choose **Back to source reports** to restore your selection and filters.
 
 Both searches ignore case and put exact matches first. The count beside
 **Reporting** shows how many sources or agents match. The filters on each
@@ -171,10 +186,9 @@ Tap a point or use the left and right arrow keys to inspect samples.
 Choose **Failures only** to filter the history table without changing
 the charts.
 
-When a refresh confirms that the selected check was removed from the
-server configuration, its details close and its ID disappears from the
-URL. Vigilo keeps your search text. If the selected group no longer
-exists, the group filter resets. Choose **Clear filters** to see all checks.
+If an incident refers to a removed check, use the evidence in its
+[transitions](/operate/investigate/#find-the-outage). Confirm the exact
+ID before comparing an older outage with a similarly named check.
 
 ## Compare resource usage
 
@@ -200,7 +214,8 @@ check ID, guest, linked service, or warning. Search includes closed groups.
   limit before it has stayed there long enough to open an incident.
   Check **Incidents** to see which alerts are open.
 
-A **gap** in the resource list means a check has no fresh measurements.
+A **gap** in the resource list means a check lacks a fresh reading.
+A service that reports normally without optional counters has no gap.
 The count follows the active filters. **Overview** shows **Resource gaps**
 only when this affects at least one check across all sources. A failed
 service with fresh counters can still cause an issue without a gap.
@@ -216,7 +231,8 @@ linked service checks to see whether the guest answered a probe.
 Select a reading to open its history. Choose a time window and use the
 arrow keys on the slider to inspect one interval at a time. Expand the
 table below the slider for exact values. A gap in a chart can mean an
-unsupported sensor, a late report, or a counter reset.
+unsupported sensor, a late report, or a counter reset. Choose **Back to
+results** to return to the filtered resource list.
 
 Select a smaller chart to switch measurements. Expand **more series**
 to inspect constant capacity limits or cumulative counters. Expand

@@ -9,7 +9,8 @@ import {
 } from "./fixtures";
 import { reader, spec } from "./openapi";
 import { type Decoded, list, maybeStatus, maybeText, nonnegative, positive, shape, text } from "../web/guards";
-import { isIncident, isIncidents } from "../web/incident";
+import { isIncident } from "../web/incident";
+import { isIncidents } from "../web/incident-api";
 
 const isNotification = shape({
   id: positive, incident_id: positive, event_id: text, event_kind: text, destination: text, status: text,
@@ -194,7 +195,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
     expect(ntfyEvents).toEqual([{
       path: `/ntfy/${ntfyTopic}`,
       title: "[FIRING] Primary API",
-      click: "https://monitor.example.test/incidents?incident=1",
+      click: "https://monitor.example.test/incidents/1",
       eventId: "incident:1:open:ntfy",
     }]);
     expect(hookEvents).toHaveLength(1);
@@ -223,7 +224,7 @@ it("delivers opening, recovery, and failure-only automations once across restart
       }
     }
     const filteredHtml = await request(address, "/incidents?check=api&state=firing", adminAuth);
-    expect(filteredHtml.body).toContain("2 sent, 1 automation ok");
+    expect(filteredHtml.body).toContain("2 notifications sent, 1 automation ok");
     expect(filteredHtml.body).toContain("/assets/incidents.js?v=");
     expect(filteredHtml.body).not.toContain("/assets/app.js");
     expect((await request(address, "/incidents?check=other", adminAuth)).body).toContain("No incidents match the active filters.");
@@ -244,17 +245,17 @@ it("delivers opening, recovery, and failure-only automations once across restart
     );
     expect([...covered].toSorted()).toEqual(actionPaths.toSorted());
 
-    const html = await request(address, "/incidents?incident=1", adminAuth);
+    const html = await request(address, "/incidents/1", adminAuth);
     expect(html.status).toBe(200);
     expect(html.body).toContain("data-owner='detail:1'");
-    expect(html.body).toContain("2 sent, 1 automation ok");
+    expect(html.body).toContain("2 notifications sent, 1 automation ok");
     expect(html.body).toContain(">#1 Primary API Open</h2>");
-    expect(html.body).toContain("Find check <code>api</code>");
+    expect(html.body).toContain("Check <code>api</code>");
     for (const section of ["notifications", "automations"]) {
       expect(html.body).toContain(`href='#${section}'`);
       expect(html.body).toContain(`<h3 id='${section}' tabindex='-1'>`);
     }
-    expect(html.body).toContain("<th scope='col'>Next attempt</th>");
+    expect(html.body).not.toContain("data-field='next-attempt'");
     expect(html.body).toContain("<td>HTTP GET</td>");
     expect(html.body).toContain("<span class='pill' data-tone='ok'>Succeeded</span>");
     expect(html.body).toContain(`<td>${execution.duration_ms} ms</td>`);
@@ -406,10 +407,10 @@ it("retries transient errors, fails permanent errors, and marks slow automations
     expect(attempts).toHaveLength(3);
     const { incidents } = await getJson(address, "/api/v1/incidents?check=api", isIncidents, adminAuth);
     expect(incidents[0]).toMatchObject({ reason: "unexpected_response", status_code: 503 });
-    const incPageRes = await request(address, `/incidents?incident=${settled.ntfyRow.incident_id}`, adminAuth);
+    const incPageRes = await request(address, `/incidents/${settled.ntfyRow.incident_id}`, adminAuth);
     expect(incPageRes.status).toBe(200);
     expect(incPageRes.body).toContain("<details>");
-    expect(incPageRes.body).toMatch(/<summary id='attempts-(\d+)'>3\/4<span class='sr-only'> attempts for [^<]+notification #\1<\/span><\/summary>/);
+    expect(incPageRes.body).toMatch(/<summary id='attempts-(\d+)'>Attempts 3\/4<span class='sr-only'> for [^<]+notification #\1<\/span><\/summary>/);
     expect(incPageRes.body).toContain("503");
     const { raw: notifsText } = await responseFor(address, "/notifications");
     const { raw: automationsText } = await responseFor(address, "/automations");
@@ -881,13 +882,13 @@ it.each(["success", "failure", "restart"] as const)(
         expect(suppressed).toMatchObject({ suppression_reason: "cooldown", attempt_count: 0 });
         expect(openings).toEqual([1]);
         expect((await opening(address, 1))?.status).toBe("sent");
-        const html = (await request(address, "/incidents?incident=1")).body;
+        const html = (await request(address, "/incidents/1")).body;
         expect(html).toContain("<details>");
-        const attempts = /<summary id='attempts-(\d+)'>1\/3<span class='sr-only'> attempts for [^<]+notification #\1<\/span><\/summary>/.exec(html);
+        const attempts = /<summary id='attempts-(\d+)'>Attempts 1\/3<span class='sr-only'> for [^<]+notification #\1<\/span><\/summary>/.exec(html);
         expect(attempts).not.toBeNull();
         expect(html).toContain("data-owner='attempt:" + attempts![1] + ":1'");
         expect(html).toContain("<td>#1</td>");
-        expect(html).toContain("<td>200</td>");
+        expect(html).toContain("<td data-caption='HTTP'>200</td>");
       }, { timeout: 25_000 });
 
       if (outcome === "restart") {

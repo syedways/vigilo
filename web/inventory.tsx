@@ -3,6 +3,7 @@
 import { clearFilters, setCount, setFilter, statusFilter, viewParams, FilterToolbar, ToggleGroup } from "./controls";
 import { h } from "./dom";
 import { currentSearch } from "./live";
+import { viewFilters } from "./origin";
 import { rememberInventory } from "./row-focus";
 import { type GroupActions, groupRenderer } from "./groups";
 import { recentResults } from "./trends";
@@ -36,27 +37,26 @@ export function inventory(
   const host = <div data-vigilo-groups="" />;
   const recent = recentResults(host, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
   const renderer = groupRenderer(state, recent, clear, checkHref, actions);
-  const labels = { ...GROUP_TITLES, all: "All", attention: "Attention" };
   const filters = (["all", ...STATUS_GROUP_ORDER] as const).map((key): [CheckFilter, string, HTMLElement] => [
     key,
-    labels[key],
+    key === "all" ? "All" : key === "attention" ? "Attention" : GROUP_TITLES[key],
     doc.createElement("strong"),
   ]);
 
   let renderedSearch: string | undefined;
   let search: URLSearchParams;
   function checkHref(id: string) {
-    search.set("check", id);
-    return `/checks?${search}`;
+    return "/checks/" + id + (search.size ? `?${search}` : "");
   }
   function renderCheckGroups(initial?: string) {
     renderedSearch = currentSearch(doc);
     search = viewParams(doc);
     if (!actions.select) {
       // Only carry inventory settings into Checks.
-      search = new URLSearchParams([...search].filter(([key]) => ["q", "status", "group", "by", "sort"].includes(key)));
+      search = viewFilters(search);
     } else {
-      actions.onRender?.(new URLSearchParams(search));
+      actions.onRender?.(search);
+      if (!state.selection?.id) search.delete("from");
       for (const link of doc.querySelectorAll<HTMLAnchorElement>(".guest-details a"))
         link.href = checkHref(link.dataset.check!);
       if (state.selection?.id) return;
@@ -76,7 +76,7 @@ export function inventory(
     if (empty && doc.activeElement?.closest("#check-view")) doc.querySelector<HTMLElement>("main")?.focus();
     const toolbarHidden = toolbar.toggleAttribute("hidden", empty && !toolbar.contains(doc.activeElement));
     const { check, restore } = rememberInventory(host, toolbarHidden ? "main" : undefined);
-    clear.toggleAttribute("hidden", checkFilter === "all" && groupFilter === "all");
+    clear.toggleAttribute("hidden", !query && checkFilter === "all" && groupFilter === "all");
     renderer.renderGroups(host, groups, {
       focused: initial || check || "",
       query,

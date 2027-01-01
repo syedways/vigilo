@@ -140,7 +140,10 @@ describe("Server integration", () => {
       const checks = await request(address, "/checks");
       expect(checks.status).toBe(200);
       expect(checks.body).toContain("No checks configured.");
-      expect((await request(address, "/checks?check=unknown")).status).toBe(404);
+      expect((await request(address, "/checks/unknown")).status).toBe(404);
+      for (const path of ["/checks/", "/checks/a/b", "/checks/a%2Fb", "/resources/a/", "/incidents/01", "/incidents/1/actions"]) {
+        expect((await request(address, path)).status, path).toBe(404);
+      }
     }, { signal: "SIGINT" });
     expect(await Bun.file(dbPath).exists()).toBe(false);
   }, testTimeoutMs);
@@ -344,7 +347,7 @@ describe("Server integration", () => {
       expect(list.body).toContain("data-check-id='site'");
       expect(list.body).toContain("<td data-field='kind'>HTTP</td>");
       expect(list.body).not.toContain("data-check-settings");
-      const checks = await request(address, "/checks?check=site", { headers });
+      const checks = await request(address, "/checks/site", { headers });
       expect(checks.status).toBe(200);
       expect(checks.headers.get("content-type")).toBe("text/html; charset=utf-8");
       expect(checks.body).toContain("<h2>History for site</h2>");
@@ -355,10 +358,10 @@ describe("Server integration", () => {
       expect(checks.body).toContain("<td>Up</td>");
       expect(checks.body).toContain("<td>Down</td>");
       expect(checks.body).toContain("<td>Unexpected response</td>");
-      expect(checks.body).toContain("<td>503</td>");
-      expect(checks.body).toContain("<td>204</td>");
+      expect(checks.body).toContain("<td data-caption='HTTP'>503</td>");
+      expect(checks.body).toContain("<td data-caption='HTTP'>204</td>");
       expect(checks.body).not.toContain("unexpected HTTP status 503");
-      expect((await request(address, "/checks?check=unknown", { headers })).status).toBe(404);
+      expect((await request(address, "/checks/unknown", { headers })).status).toBe(404);
     });
   }, 2 * testTimeoutMs);
 
@@ -473,7 +476,7 @@ describe("Server integration", () => {
       expect(await read("/checks/https_site/incident")).toMatchObject({ state: "firing", reason: "certificate_expiring" });
       expect(await latest(address, "mixed")).toMatchObject({ outcome: "up", reason: null, tls_expires_at_ms: null });
       expect(await read("/checks/mixed/incident")).toMatchObject({ state: "firing", reason: "certificate_unverified" });
-      const page = (await request(address, "/checks?check=https_site")).body;
+      const page = (await request(address, "/checks/https_site")).body;
       const expiryIso = new Date(sample.tls_expires_at_ms).toISOString();
       const expiryText = expiryIso.slice(0, 19).replace("T", " ");
       expect(page).toContain(`<time datetime='${expiryIso}'>${expiryText} UTC</time>`);
@@ -487,7 +490,7 @@ describe("Server integration", () => {
     await checkServer(untrustedConfig, async (address) => {
       const sample = await latest(address, "https_site");
       expect(sample).toMatchObject({ outcome: "down", reason: "tls", tls_expires_at_ms: null });
-      expect((await request(address, "/checks?check=https_site")).body).toContain("<td>TLS</td>");
+      expect((await request(address, "/checks/https_site")).body).toContain("<td>TLS</td>");
     });
   }, 45_000);
 
@@ -515,7 +518,7 @@ describe("Server integration", () => {
       expect(byId.get("tcp_closed")?.latest).toMatchObject({
         outcome: "down", reason: "connect", status_code: null, detail: "connection refused",
       });
-      const page = (await request(address, "/checks?check=tcp_closed")).body;
+      const page = (await request(address, "/checks/tcp_closed")).body;
       expect(page).toContain("<span data-field='kind'>TCP</span>");
       expect(page).toContain("<td>Connection failed</td>");
       expect(page).toContain("<td data-field='detail'>connection refused</td>");
@@ -625,7 +628,7 @@ describe("Server integration", () => {
       const { samples }: HistoryPage = await read("/checks/site/history");
       expect(samples.map(sample => sample.checked_at_ms)).toContain(firstTimestamp);
 
-      const page = (await request(address, "/checks?check=site")).body;
+      const page = (await request(address, "/checks/site")).body;
       expect(page).toContain("Renamed Site");
       expect(page).toContain("<code class='detail-id'>site</code>");
       expect(page).toContain("<span>edge</span>");

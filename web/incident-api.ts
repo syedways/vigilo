@@ -1,7 +1,8 @@
 import type { Load } from "./connection";
-import { type Incident, descendingIds, parentKey, isIncident, isIncidents, evidenceFields } from "./incident";
+import { type Incident, parentKey, isIncident, evidenceFields } from "./incident";
 import {
   type Decoded,
+  type Guard,
   bool,
   cursor,
   exact,
@@ -93,6 +94,13 @@ const isCounts = exact({
   automation_abandoned: nonnegative,
 });
 const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
+
+function descendingIds<T extends { id: number }>(valid: Guard<T>): Guard<T[]> {
+  const matches = list(valid);
+  return (value): value is T[] => matches(value) && value.every((row, i) => !i || row.id < value[i - 1]!.id);
+}
+
+export const isIncidents = shape({ incidents: descendingIds(isIncident), next_cursor: cursor });
 const isTransitions = shape({ transitions: descendingIds(isTransition), next_cursor: cursor });
 const isNotifications = shape({ notifications: descendingIds(isNotification), next_cursor: cursor });
 const isAutomations = shape({ automations: descendingIds(isAutomation), next_cursor: cursor });
@@ -142,6 +150,12 @@ async function actionTotals(load: Load, ids: number[]) {
   return totals;
 }
 
+async function readSilences(load: Load) {
+  const { silences } = await load("/api/v1/silences", isSilences);
+  requireUniqueIds(silences.map((row) => row.id));
+  return silences;
+}
+
 async function readDetail(load: Load, selected: number, params: URLSearchParams) {
   const path = "/api/v1/incidents/" + selected;
   const notificationCursor = params.get("notif_cursor");
@@ -149,16 +163,30 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
   const item = await load(path, isIncident);
   if (item.id !== selected) invalidSnapshot();
   const [
+    check,
+    silences,
     { summaries, dry_run },
     { transitions, next_cursor: nextTransitions },
     { notifications, next_cursor: nextNotifications },
     { automations, next_cursor: nextAutomations },
   ] = await Promise.all([
+    load("/api/v1/checks/" + item.check_id, shape({ id: identity, group: maybeText }), 404),
+    readSilences(load),
     actionTotals(load, [selected]),
     load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
     load("/api/v1/notifications" + query({ incident: selected, cursor: notificationCursor }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: automationCursor }), isAutomations),
   ]);
+  if (check && check.id !== item.check_id) invalidSnapshot();
+  const maintenance =
+    check &&
+    silences.find(
+      ({ active, checks, groups }) =>
+        active &&
+        ((!checks.length && !groups.length) ||
+          checks.includes(check.id) ||
+          (check.group && groups.includes(check.group))),
+    )?.id;
   if (notifications.some((n) => n.attempt_count > n.max_attempts || n.max_attempts > 20)) invalidSnapshot();
   requireUniqueIds(automations.map((row) => row.automation));
   if (transitions.some((step) => step.source !== item.source)) invalidSnapshot();
@@ -189,6 +217,8 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
     dry_run,
     detail: {
       item,
+      removed: !check,
+      maintenance,
       counts,
       transitions,
       notifications,
@@ -238,13 +268,9 @@ function countsMatchPage(
   cursor: string | null,
   next: string | null,
 ) {
-  const remaining = new Map<string, number>();
+  const remaining = new Map(Object.entries(counts).filter(([key]) => key.startsWith("automation_") === !!prefix));
   let total = 0;
-  for (const [key, count] of Object.entries(counts)) {
-    if (key.startsWith("automation_") !== (prefix === "automation_")) continue;
-    remaining.set(key, count);
-    total += count;
-  }
+  for (const count of remaining.values()) total += count;
   if (next ? total <= rows.length : !cursor && total !== rows.length) return false;
   for (const row of rows) {
     const key = prefix + (row.status === "in_flight" ? "pending" : row.status);
@@ -257,8 +283,7 @@ function countsMatchPage(
 
 export type Detail = NonNullable<Awaited<ReturnType<typeof readDetail>>>["detail"];
 
-export async function snapshot(load: Load, params: URLSearchParams) {
-  const raw = params.get("incident");
+export async function snapshot(load: Load, { id: raw, params }: { id: string; params: URLSearchParams }) {
   const selected = Number(raw);
   if (raw && (!positive(selected) || String(selected) !== raw)) invalidSnapshot();
   if (!selected && (params.get("notif_cursor") || params.get("automation_cursor") || params.get("transition_cursor")))
@@ -271,11 +296,7 @@ export async function snapshot(load: Load, params: URLSearchParams) {
       if (!data) continue;
       return { data, visible: byId([data.detail.item]) };
     }
-    const [lists, { silences }] = await Promise.all([
-      incidentLists(load, params),
-      load("/api/v1/silences", isSilences),
-    ]);
-    requireUniqueIds(silences.map((row) => row.id));
+    const [lists, silences] = await Promise.all([incidentLists(load, params), readSilences(load)]);
     const visible = byId(lists.flatMap((page) => page.incidents));
     const { summaries, dry_run } = await actionTotals(load, [...visible.keys()]);
     // Bracket open incidents' action totals with one more list read, regardless of row count.
