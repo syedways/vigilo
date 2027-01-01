@@ -12,6 +12,20 @@ pub struct LocalResult<T> {
   pub evidence: Option<T>,
 }
 
+// known evidence can be encoded directly. keep the public LocalResult
+// shape independent of this projection to avoid marshaling through Option.
+#[json]
+struct LocalFields<T> {
+  source: string,
+  check: string,
+  run_id: string,
+  observed_at_ms: int64,
+  collector: string,
+  outcome: string,
+  reason: string,
+  evidence: T,
+}
+
 pub struct Report {
   pub source: string,
   pub check: string,
@@ -130,9 +144,9 @@ impl ReportData {
 }
 
 impl Report {
-  fn local<T>(self, evidence: Option<T>) -> LocalResult<T> {
+  fn local<T>(self, evidence: T) -> LocalFields<T> {
     let (outcome, reason) = self.data.status()
-    LocalResult {
+    LocalFields {
       source: self.source,
       check: self.check,
       run_id: self.run_id,
@@ -144,32 +158,43 @@ impl Report {
     }
   }
 
-  #[allow(non_snake_case_function)]
-  pub fn MarshalJSON(self) -> Result<Slice<byte>, error> {
+  fn wire(self) -> Unknown {
     match self.data {
-      ReportData.Job { outcome, stage, exit_status, duration_ms } => json.Marshal(
-        JobResult {
-          source: self.source,
-          check: self.check,
-          run_id: self.run_id,
-          observed_at_ms: self.observed_at_ms,
-          outcome,
-          stage,
-          exit_status,
-          duration_ms,
-        },
+      ReportData.Job { outcome, stage, exit_status, duration_ms } => JobResult {
+        source: self.source,
+        check: self.check,
+        run_id: self.run_id,
+        observed_at_ms: self.observed_at_ms,
+        outcome,
+        stage,
+        exit_status,
+        duration_ms,
+      },
+      ReportData.Resource(reading) => host_fields(reading).map_or_else(
+        || self.local(reading) as Unknown,
+        |host| self.local(host) as Unknown,
       ),
-      ReportData.Resource(reading) => json.Marshal(self.local(Some(reading))),
-      ReportData.Systemd { unit, .. } => json.Marshal(self.local(Some(unit))),
-      ReportData.File { modified_at_ms, .. } => json.Marshal(self.local(Some(
+      ReportData.Systemd { unit, .. } => self.local(unit),
+      ReportData.File { modified_at_ms, .. } => self.local(
         FilesystemEvidence { stage: "file", modified_at_ms },
-      ))),
-      ReportData.Mount { stage, .. } => json.Marshal(self.local(Some(
+      ),
+      ReportData.Mount { stage, .. } => self.local(
         FilesystemEvidence { stage, modified_at_ms: None },
-      ))),
-      ReportData.Script(_) | ReportData.Unavailable { .. } => json.Marshal(
-        self.local<UnitEvidence>(None),
+      ),
+      ReportData.Script(_) | ReportData.Unavailable { .. } => self.local<Option<UnitEvidence>>(
+        None,
       ),
     }
   }
+
+  #[allow(non_snake_case_function)]
+  pub fn MarshalJSON(self) -> Result<Slice<byte>, error> {
+    json.Marshal(self.wire())
+  }
+}
+
+// marshal the batch in one pass so the encoder does not have to parse
+// a separate JSON buffer returned by each report's MarshalJSON method.
+pub fn encode_results(results: Slice<Report>) -> Result<Slice<byte>, error> {
+  json.Marshal(results.map(|report| report.wire()))
 }
