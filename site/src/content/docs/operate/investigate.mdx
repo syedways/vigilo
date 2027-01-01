@@ -46,14 +46,15 @@ reads the history again without resending an alert.
 - For a **Failed** notification, match the `event_id` from the
   [notifications response](api.ref:api:listNotifications) with the
   receiver's `X-Vigilo-Event-Id` header. All attempts share that ID.
-- If a notification or its attempts are missing, check **Dry-run mode**
-  and the destination's filters and cooldown. Look for an open incident
-  on a [dependency](/reference/server/#incident-policy-and-maintenance).
-  In **Incidents**, compare **Opened** with the
-  [**Maintenance silences**](/notify/silences/#check-the-result) below
-  the list. A silence may have expired since then. A quick recovery can
-  also cancel an opening before its first attempt. A destination subscribed
-  to both events then skips the recovery too.
+- If a notification or its attempts are missing, find the opening under
+  **Transitions**. **Suppressed then by** names the
+  [dependency](/reference/server/#incident-policy-and-maintenance) whose
+  incident was open. **Silenced then by** names the
+  [maintenance silence](/notify/silences/#check-the-result) in effect
+  at the time. The dependency may have recovered or the silence expired.
+- Check **Dry-run mode** and the destination's filters and cooldown.
+  A quick recovery can cancel an opening before its first attempt.
+  A destination subscribed to both events then skips the recovery too.
 
 Choose **Automations** to inspect execution separately. If the outcome
 is `uncertain`, check the receiver before intervening. It may have acted
