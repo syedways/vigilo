@@ -144,6 +144,8 @@ async function duringRead(
   const gate = Promise.withResolvers<void>();
   await page.route(path, async route => {
     await gate.promise;
+    // Following a server-rendered link can cancel this request before the gate opens.
+    if (route.request().failure()) return;
     if (failure) await route.fulfill({ status: failure });
     else await route.continue();
   }, { times: 1 });
@@ -744,6 +746,30 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await link.evaluate(focused)).toBe(true);
     await afterPaint(page);
     expect(await link.evaluate(inViewport)).toBe(true);
+  }, timeout);
+
+  it("follows server-rendered check links before hydration and recovers from a failed return", async ({ dashboard: { page } }) => {
+    const list = "/checks?q=api";
+    const detail = list + "&check=api";
+    const row = page.locator('[data-check-id="api"] th a').first();
+    await duringRead(page, "**/api/v1/status?view=summary", () => page.goto(list), async () => {
+      await row.press("Enter");
+      await page.locator("#check-history").waitFor();
+      expect(await page.locator("[data-vigilo-detail]").evaluate(focused)).toBe(true);
+      await page.locator(".crumb a").press("Enter");
+      await page.locator('[data-check-id="api"] th a:focus').waitFor();
+    });
+    await duringRead(page, "**/api/v1/checks/api/history?limit=100", () => page.goto(detail), async () => {
+      await page.route("**/api/v1/status?view=summary", route => route.fulfill({ status: 503 }), { times: 1 });
+      await page.locator(".crumb a").press("Enter");
+      await page.getByText("Select Refresh to retry.").waitFor();
+      expect(new URL(page.url()).search).toBe("?q=api");
+      expect(await page.locator("h1").innerText()).toBe("Checks");
+      expect(await page.locator("[data-check-settings], .crumb a[href], .list-return a[href]").count()).toBe(0);
+      await page.getByRole("button", { name: "Refresh" }).click();
+      await row.waitFor();
+      expect(await page.getByLabel("Search checks").inputValue()).toBe("api");
+    });
   }, timeout);
 
   it("jumps to history and keeps an expanded sample aligned with its result", async ({ dashboard: { page } }) => {

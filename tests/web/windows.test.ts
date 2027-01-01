@@ -412,6 +412,24 @@ describe("Dashboard result windows", () => {
     expect(duration.querySelector("svg")).toBeNull();
   });
 
+  it("marks an older pass rate as previous before the returning list refreshes", async () => {
+    const failure = { ...fail, checked_at_ms: 100_100 };
+    const checks: CheckInfo[] = [check];
+    using ui = await inventoryPage(checks, path => {
+      if (path === api) return jsonResponse({ ...detail, latest: failure });
+      if (path.endsWith("limit=100")) return result([{ ...failure, id: 1001 }, { ...pass, id: 1000 }]);
+      return result(checks[0] === check ? [pass] : [{ ...failure, id: 1001 }, { ...pass, id: 1000 }]);
+    });
+    await inventoryWindow(15, "100%");
+    checks[0] = { ...check, latest: failure };
+    await clickAndWait(get('[data-check-id="api"] a'));
+    expect(ui.get(".check-detail").textContent).toContain("503");
+    ui.triggerPopState("/checks");
+    expect(ui.get(".pass-rate").textContent).toBe("Previous 100%");
+    await nextTurn();
+    expect(ui.get(".pass-rate").textContent).toBe("50%");
+  });
+
   it("stops inventory history reads on detail and restores the selected window on return", async () => {
     const waiting = Promise.withResolvers<Response>();
     let request: AbortSignal | undefined;

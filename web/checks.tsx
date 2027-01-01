@@ -110,7 +110,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
 
   function selectCheck(id: string, href?: string) {
     if (href && !groups.host.isConnected) return;
-    if (id && !state.selection.id && groups.host.isConnected) {
+    if (id && !state.selection.id) {
       point.save("check:" + id);
       groups.recent.suspend();
     }
@@ -118,12 +118,10 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     cancelPage();
     limit = 0;
     state.selection = { kind: "pending", id };
-    if (mounted) {
-      updateView(!id);
-      if (id) {
-        detailHost.focus({ preventScroll: true });
-        doc.defaultView?.scrollTo(0, 0);
-      }
+    updateView(!id);
+    if (id) {
+      detailHost.focus({ preventScroll: true });
+      doc.defaultView?.scrollTo(0, 0);
     }
     void live?.refresh();
   }
@@ -131,25 +129,27 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   const groups = inventory(doc, state, {
     select: selectCheck,
     onRender(back) {
-      const source = state.checks.find((c) => c.id === state.selection.id);
+      const { id } = state.selection;
       back.delete("check");
       back.delete("history");
       pageTitle(
         doc,
         "",
-        state.selection.id
-          ? { title: source?.name ?? "Check details", back: "/checks" + (back.size ? "?" + back.toString() : "") }
+        id
+          ? {
+              title: state.checks.find((c) => c.id === id)?.name ?? "Check details",
+              back: "/checks" + (back.size ? "?" + back.toString() : ""),
+            }
           : undefined,
       );
     },
   });
   const detailHost = doc.createElement("div");
-  const loading = <p role="status">Loading check details…</p>;
-  const retry = <p role="status">Select Refresh to retry.</p>;
   detailHost.dataset.vigiloDetail = "";
   detailHost.tabIndex = -1;
+  const loading = <p role="status">Loading checks…</p>;
+  const retry = <p role="status">Select Refresh to retry.</p>;
 
-  let mounted = false;
   const expanded = new Set<string>();
   let lastSignature = "";
   let limit = 0;
@@ -264,14 +264,19 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
   };
 
   const updateView = (returning = false) => {
-    const previous = mounted
+    // A real server link can be followed before the first inventory arrives.
+    if (!state.server && !state.selection.id) {
+      initial = null;
+      main.replaceChildren(loading);
+      pageTitle(doc, "");
+      main.focus();
+      return;
+    }
+    const previous = detailHost.parentNode
       ? undefined
       : rememberInventory(main, state.selection.id || !state.checks.length ? "main" : undefined);
     renderDetail();
-    if (!mounted) {
-      main.replaceChildren(detailHost);
-      mounted = true;
-    }
+    if (previous) main.replaceChildren(detailHost);
     initial = null;
     if (state.selection.id) {
       groups.toolbar.remove();
@@ -334,7 +339,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
     state.historyFilter = next.get("history") === "failures" ? "failures" : "all";
     lastSignature = "";
     if (nextCheck !== state.selection.id) selectCheck(nextCheck);
-    else if (mounted) updateView();
+    else if (state.server) updateView();
   };
 
   const live = startLive(doc, fetchFn, {
@@ -380,11 +385,13 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         return { next, timing };
       };
       // Validate staged cross-endpoint snapshots before committing the new main element.
-      const staged = !mounted ? validate(issued) : undefined;
+      const staged = state.server ? undefined : validate(issued);
       await beforeCommit(signal);
       signal.throwIfAborted();
       const { next, timing } = staged ?? validate(state.selection);
-      const returning = !!target && !detail && detailHost.contains(doc.activeElement);
+      const returning = target
+        ? !detail && detailHost.contains(doc.activeElement)
+        : loading.isConnected && doc.activeElement === main;
       if (detail && history) {
         const current = state.selection;
         // several polls can pass while a page stalls. compare with the snapshot that issued it.
@@ -408,7 +415,8 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
       commitBindings(known, next);
       state.server = status.server;
       state.checks = status.checks;
-      if (!state.selection.id) groups.recent.update(background(), known, beforeCommit);
+      // Advance the generation even without list reads. A newer result can arrive in detail.
+      groups.recent.update(state.selection.id ? undefined : background(), known, beforeCommit);
       updateView(returning);
     },
   });

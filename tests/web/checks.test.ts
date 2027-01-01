@@ -816,7 +816,7 @@ describe("Checks dashboard", () => {
     expect(moved().hidden).toBe(false);
   });
 
-  it("switches pending checks on Back without replacing server evidence before validation", async () => {
+  it("discards the previous check on Back while the newly selected check loads", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=b&q=b");
     const checks = [tcp("a"), tcp("b")];
     let previous: AbortSignal | null | undefined;
@@ -835,7 +835,8 @@ describe("Checks dashboard", () => {
     });
     ui.triggerPopState("/checks?check=a&q=a&history=failures");
     expect(previous?.aborted).toBe(true);
-    expect(ui.main.querySelector("[data-check-settings]")).not.toBeNull();
+    expect(previousPanel.isConnected).toBe(false);
+    expect(ui.main.textContent).toContain("Loading checks");
     await nextTurn();
     expect(ui.main.querySelector(".check-detail h2")?.textContent).toBe("a");
     expect(ui.main.querySelector('[data-focus="samples"]')?.scrollLeft).toBe(0);

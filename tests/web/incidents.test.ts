@@ -661,6 +661,37 @@ describe("Incidents dashboard", () => {
     expect(ui.main.textContent).toContain("No incidents match the active filters.");
   });
 
+  it("keeps the filtered return links during a pending and failed incident read", async () => {
+    const list = "/incidents?state=firing&check=backup&cursor=old%2B";
+    using ui = createDomHarness("incidents", "http://localhost" + list);
+    ui.root.insertAdjacentHTML("afterbegin", `
+      <div class="page-title" data-page="Incidents"><div class="crumb" hidden><a></a></div><h1>Incidents</h1></div>
+      <div class="list-return" hidden><a></a></div>`);
+    const pending = Promise.withResolvers<Response>();
+    ui.start(incidentApi({
+      "/api/v1/incidents": firingPage([incident]),
+      "/api/v1/incidents/4": () => pending.promise,
+      "/api/v1/action-summaries": () => summaries([4]),
+    }));
+    await nextTurn();
+    ui.get("#incident-4").click();
+    const top = ui.get<HTMLAnchorElement>(".crumb a");
+    const bottom = ui.get<HTMLAnchorElement>(".list-return a");
+    expect(top.getAttribute("href")).toBe(list);
+    pending.resolve(unavailable());
+    await nextTurn();
+    expect(ui.main.textContent).toContain("Refresh to retry");
+    for (const link of [top, bottom]) {
+      expect(link.closest("[hidden]")).toBeNull();
+      expect(link.getAttribute("href")).toBe(list);
+    }
+    top.focus();
+    ui.triggerPopState(top.href);
+    await nextTurn();
+    expect(document.activeElement).toBe(ui.get("#incident-4"));
+    expect(top.hasAttribute("href")).toBe(false);
+  });
+
   it("returns to the expanded row after it moves past ten and avoids restoring a reused ID", async () => {
     const list = "http://localhost/incidents?state=firing&check=backup&cursor=old%2B";
     using ui = createDomHarness("incidents", list);

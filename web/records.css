@@ -89,8 +89,7 @@
   }
 }
 @container (width < 36rem) {
-  :is([data-vigilo-history], [id^="history-"])
-    :is([data-label="Duration"], [data-label="HTTP status"], [data-label="Evidence"]) {
+  .check-detail :is([data-label="Duration"], [data-label="HTTP status"], [data-label="Evidence"]) {
     @apply order-1 col-span-full;
     display: var(--reveal, none);
     &::before {
@@ -100,7 +99,7 @@
   }
 }
 @container (width < 16rem) {
-  :is([data-vigilo-history], [id^="history-"]) .records {
+  .check-detail .records {
     grid-template-columns: minmax(0, 1fr);
     thead {
       position: absolute;

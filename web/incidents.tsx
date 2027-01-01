@@ -259,6 +259,11 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     return query({ state: p.get("state"), check: p.get("check"), cursor: p.get("cursor") });
   }
 
+  // Return stays available while the requested history loads or awaits a retry.
+  function title(id: number | string | null | undefined) {
+    pageTitle(doc, "", id ? { title: "Incident #" + id, back: "/incidents" + listKey(params) } : undefined);
+  }
+
   let blocked = false;
   function blockAttempts(value: boolean) {
     if (blocked === value) return;
@@ -432,8 +437,9 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     clearLoadingTimer();
     signature = "";
     focusAfterNavigation = focus ?? (to ? "incident-detail" : "incident-list");
-    activeAtNavigation = doc.activeElement;
     syncForm();
+    title(to);
+    activeAtNavigation = doc.activeElement;
     checkInput.value = params.get("check") ?? "";
     stateInput.value = params.get("state") ?? "";
     navigating = true;
@@ -719,11 +725,7 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
     const restore = rememberView(host, "#incident-list");
     // Browsers reset scroll offsets when the open panels are reparented.
     const offsets = Array.from(host.querySelectorAll("[id^=history-]"), (el) => [el, el.scrollLeft] as const);
-    pageTitle(
-      doc,
-      "",
-      detail ? { title: "Incident #" + detail.item.id, back: "/incidents" + listKey(params) } : undefined,
-    );
+    title(detail?.item.id);
     const focusId = active && host.contains(active) ? active.getAttribute("id") : null;
     const visible = inspectedRows(host);
     if (active && active !== doc.body && active !== activeAtNavigation) focusAfterNavigation = "";
@@ -768,7 +770,6 @@ export function initIncidents(doc: Document = document, fetchFn: FetchPage = fet
       if (state === "live") updateDuration(now);
       if (!refreshing && navigating && !retry.isConnected) {
         clearLoadingTimer();
-        pageTitle(doc, "");
         paint(retry);
       }
     },
