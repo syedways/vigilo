@@ -132,7 +132,6 @@
   }
   #healthy-heading + button {
     @apply px-2 text-label whitespace-nowrap;
-    color: var(--color-brand);
   }
   .open-incidents {
     @apply pb-3 tablet:px-3.5 tablet:py-2.5 short:pt-4;

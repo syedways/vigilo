@@ -104,6 +104,9 @@
   .action-counts span {
     white-space: nowrap;
   }
+  .incident-facts .action-counts {
+    @apply mt-[.4rem] text-label;
+  }
   .incident-facts .detail-header {
     @apply flex-nowrap items-start gap-x-2;
     h2 {
