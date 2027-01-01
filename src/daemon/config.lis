@@ -1,6 +1,5 @@
 import "go:encoding/json"
 import "go:errors"
-import "go:flag"
 import "go:fmt"
 import "go:os"
 import "go:path/filepath"
@@ -22,7 +21,9 @@ fn config_command() -> Command {
         desc: "Validate a configuration file",
         action: Action.Run {
           args_usage: "[path]",
-          details: config_lookup_help(),
+          details: f"Validate declarations without opening secrets, TLS files or storage.
+Success is silent. Start the service to check runtime access.
+{config_lookup_help()}",
           handler: config_check,
         },
       },
@@ -31,7 +32,8 @@ fn config_command() -> Command {
         desc: "Show effective checks without addresses, commands or credentials",
         action: Action.Run {
           args_usage: "[path]",
-          details: config_lookup_help(),
+          details: f"Print JSON for a server configuration or local source plan.
+{config_lookup_help()}",
           handler: config_show,
         },
       },
@@ -40,7 +42,9 @@ fn config_command() -> Command {
         desc: "Preview or install systemd units for a local source",
         action: Action.Run {
           args_usage: "[--directory DIR] [--apply] [path]",
-          details: "Print file changes as JSON. Only --apply writes files. No service is started.",
+          details: f"Preview changes as JSON. Only --apply writes files. No service is started.
+The unit directory defaults to /etc/systemd/system. Put options before the path.
+{config_lookup_help()}",
           handler: systemd_units,
         },
       },
@@ -49,7 +53,8 @@ fn config_command() -> Command {
         desc: "Print the server checks for a local declaration as TOML",
         action: Action.Run {
           args_usage: "[path]",
-          details: config_lookup_help(),
+          details: f"Use a local source plan. Review the TOML before adding it to the server.
+{config_lookup_help()}",
           handler: config_export,
         },
       },
@@ -64,6 +69,9 @@ fn config_lookup_help() -> string {
 fn config_path(args: Slice<string>) -> Result<string, error> {
   match args {
     [] => Ok(config.default_path()),
+    [path] if path.starts_with("-") || path.is_empty() => Err(errors.New(
+      "expected a configuration path. Use './' before a filename starting with '-'.",
+    )),
     [path] => Ok(path),
     _ => Err(errors.New("expected at most one path")),
   }
@@ -158,11 +166,9 @@ fn config_show(args: Slice<string>) -> Result<(), error> {
 }
 
 fn systemd_units(args: Slice<string>) -> Result<(), error> {
-  let mut flags = flag.NewFlagSet("systemd", flag.ContinueOnError)
-  let root = flags.String("directory", "/etc/systemd/system", "unit directory")
-  let apply = flags.Bool("apply", false, "apply changes")
-  flags.Parse(args)?
-  let argument = config_path(flags.Args())?
+  let flags = parse_flags(args, ["directory"], ["apply"])?
+  let root = flags.values.get("directory").unwrap_or("/etc/systemd/system")
+  let argument = config_path(flags.rest)?
   if strings.Split(argument, "/").contains("..") {
     return Err(errors.New("parent traversal in configuration path"))
   }
@@ -181,7 +187,7 @@ fn systemd_units(args: Slice<string>) -> Result<(), error> {
     (local, Some(pin))
   }
   let files = units.render(checked, os.Executable()?, path, revision)?
-  let changes = units.reconcile(root.*, files, apply.*)?
+  let changes = units.reconcile(root, files, flags.enabled("apply"))?
   let data = json.Marshal(changes)?
   output(data as string, Ok(()))
 }

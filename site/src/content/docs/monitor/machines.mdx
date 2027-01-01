@@ -30,7 +30,8 @@ token_file = "/run/secrets/vigilo-web-01"
 offline_after = "90s"
 ```
 
-On `web-01` save the agent file as `/etc/vigilo/agent.toml`.
+On `web-01`, [install Vigilo](/reference/cli/#install-vigilo) and save the
+agent file as `/etc/vigilo/agent.toml`.
 
 ```toml
 [agent]
@@ -48,8 +49,10 @@ vigilo config check /etc/vigilo/agent.toml
 vigilo agent /etc/vigilo/agent.toml
 ```
 
-Look for `agent: heartbeat acknowledged`. To keep sending heartbeats
-after logout, run the same command under your service manager.
+Look for `agent: heartbeat acknowledged` after the first successful delivery.
+If delivery fails, the agent prints the error and retries at the next interval.
+Check **Agents** for a recent heartbeat. To keep sending heartbeats after
+logout, run the same command under your service manager.
 
 ## Connect on NixOS
 

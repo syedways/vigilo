@@ -1,0 +1,105 @@
+---
+title: Command line
+description: Install Vigilo, find a command, and interpret its output and exit status in a script.
+aiGenerated: true
+---
+
+Run `vigilo` to list commands. Use `vigilo help check` to see the local
+checks or `vigilo check file -h` for one command. Each command accepts
+`-h` or `--help` on its own. Run `vigilo --version` to identify the build.
+
+## Install Vigilo
+
+On x86-64 Linux with Nix and flakes enabled, open a shell with Vigilo on
+your path.
+
+```sh
+nix shell github:syedways/vigilo
+```
+
+Run `vigilo --version` in that shell. Type `exit` to leave it. For a service on NixOS,
+[install the module](/start/nixos/). On other x86-64 Linux hosts with
+Nix, use a stable path so the service can find Vigilo after you log out.
+Check that the destination is unused before installing.
+
+```sh
+package=$(nix build --no-link --print-out-paths github:syedways/vigilo) &&
+  sudo install -D -m 0755 "$package/bin/vigilo" /usr/local/bin/vigilo
+/usr/local/bin/vigilo --version
+```
+
+## Create a server
+
+Run `vigilo demo [PORT]` for a [disposable dashboard](/start/try-locally/).
+The default port is 8080. Anyone on this machine can read the demo.
+Ctrl+C stops it and removes the temporary database.
+
+To keep history, run `vigilo init DIRECTORY [ID=]URL ...`. Use a new
+directory under an existing parent, without symlinks or `..`. Replace the
+URLs with pages you operate. Keep credentials out of URLs.
+
+```sh
+vigilo init monitor 'homepage=https://example.org/' 'docs=https://docs.example.org/' &&
+  vigilo config show monitor/vigilo.toml &&
+  vigilo server monitor/vigilo.toml
+```
+
+- Use lowercase ASCII letters, digits, hyphens, and underscores for IDs.
+  Choose an ID that starts with a letter, digit, or underscore.
+  Quote each argument, especially when the URL includes `&` or `?`.
+  A URL alone gets an ID starting with `site-`. IDs and URLs must be unique.
+- `init` prints the absolute path to `vigilo.toml`. It stores the password
+  for `admin` in `DIRECTORY/admin.password`. If a write fails, inspect the
+  directory privately before retrying with a new name.
+- The server prints its listening address. [Open the dashboard](/start/first-website/)
+  and check your first result. To restart, run the same `server` command.
+  Keep the directory private.
+
+## Operate a server or agent
+
+Run each command below after `vigilo`. For commands with `[path]`, pass
+one configuration path, set `VIGILO_CONFIG_PATH`, or use the default
+`/etc/vigilo/vigilo.toml`, in that order. An empty environment variable
+uses the default. Prefix a relative filename starting with `-` with `./`.
+
+| Command | Effect and output |
+| --- | --- |
+| `server [path]` | Run the [server](/reference/server/) in the foreground. Send SIGHUP to [reload access](/operate/reload/). |
+| `ready [ORIGIN]` | Print `ready` if [the monitor is ready](/operate/readiness/). Defaults to `http://127.0.0.1:8080` independently of the configuration. |
+| `agent [path]` | Send [heartbeats](/monitor/machines/). Print the first acknowledgment. Later delivery errors go to stderr and the process keeps retrying. |
+| `config check [path]` | Validate declarations silently. Startup also checks access to credentials, TLS files, and storage. |
+| `config show [path]` | Print effective check settings for a server or local source as JSON, without targets, commands, or secrets. |
+| `config export [path]` | Print the server check tables for a [source plan](/reference/source-plans/) as TOML. |
+| `config systemd [--directory DIR] [--apply] [path]` | Preview [unit changes](/reference/source-plans/#install-systemd-units) as JSON. Only `--apply` writes files. The default directory is `/etc/systemd/system`. |
+| `token create PATH` | Write a new [bearer token](/operate/credentials/) in a private directory. |
+| `token rotate PATH` | Save `PATH.previous` and replace the token. Neither token command prints the value. |
+| `notification test NAME [path]` | Send one [test notification](/notify/first-notification/) unless dry run is enabled. Use `--` before a name starting with `-`. No automations run. |
+
+`ready` makes an unauthenticated GET request to `/readyz` with a five-second
+timeout. Use an HTTPS origin or a loopback IP address over HTTP. A redirect,
+an unexpected body, or an HTTP status other than 200 fails the command.
+A ready server can still be monitoring an outage.
+
+## Check and report
+
+| Command | When to use it |
+| --- | --- |
+| `check file`, `check mount`, `check systemd` | Test one [local condition](/reference/local-checks/) without a server. |
+| `check install`, `check run`, `check schedule`, `check recover` | Pin, run, or recover [installed scripts](/monitor/scripts/) as root. `schedule` executes one run and queues a connected result. |
+| `integration check`, `integration request` | Validate [collector evidence](/reference/integration-protocol/) offline or print a structured request with its settings. Neither runs the program. |
+| `report` | Record one [completed job](/reference/reporting-cli/#record-one-outcome). Print a JSON object. |
+| `collect` | Read JSON from stdin until EOF or use `--config` to [run local checks](/reference/reporting-cli/#run-local-checks). Print a JSON array. |
+| `collect --status`, `--quiesce`, `--resume`, `--flush` | [Inspect, pause, resume, or retry a queue](/operate/queues/). The first three print queue status as JSON. A successful flush is silent. |
+
+## Use exit statuses in scripts
+
+Read data from stdout and diagnostics from stderr. Most commands exit
+0 on success and 1 on error. A command that prints JSON can still fail.
+
+| Operation | Exit status |
+| --- | --- |
+| `check file`, `check mount`, `check systemd` | 0 for healthy, 1 otherwise. Read `outcome` to distinguish unhealthy from unavailable. Invalid arguments produce no result. |
+| `check run`, `check schedule` | 0 for healthy, 1 for unhealthy, 2 for unavailable or a failed run. Read `status` in the JSON summary. |
+| `check install`, `check recover` | 0 on success, 2 on failure. |
+| `integration check` | Valid evidence exits 0, including an unhealthy result. |
+| `report`, `collect` | A recorded failure can exit 0. A reporting or delivery error exits 1. [Check the queue](/operate/queues/) before retrying. |

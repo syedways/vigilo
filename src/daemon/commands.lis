@@ -20,14 +20,15 @@ fn root_commands() -> Slice<Command> {
   [
     demo_command(),
     init_command(),
-    token_command(),
-    notification_command(),
     config_command(),
     server_command(),
+    ready_command(),
     agent_command(),
     check_command(),
     report_command(),
     collect_command(),
+    token_command(),
+    notification_command(),
     integration_command(),
   ]
 }
@@ -41,10 +42,18 @@ pub fn run(
     toml.Unmarshal(manifest.TOML.bytes(), &build)?
     return Ok(Some(f"vigilo v{build.project.version}"))
   }
-  if let [] | ["--help"] = args {
+  if let [] | ["--help" | "-h" | "help"] = args {
     let help = group_help(root_commands(), binary_name)
     return Ok(Some(
-      f"{help}\nRun '{binary_name} --version' for the build version.",
+      f"{help}
+Run '{binary_name} --version' for the build version.
+
+Try a temporary dashboard:
+  {binary_name} demo
+
+Monitor your own website:
+  {binary_name} init monitor 'homepage=https://example.com/' &&
+    {binary_name} server monitor/vigilo.toml",
     ))
   }
   if let ["__resource", kind, target, qgroup] = args {
@@ -53,28 +62,47 @@ pub fn run(
   if let ["__filesystem", kind, ..rest] = args {
     return filesystem_worker(kind, rest)
   }
-  dispatch(root_commands(), binary_name, args)
+  match args {
+    ["help", ..path] => dispatch(root_commands(), binary_name, path, true),
+    _ => dispatch(root_commands(), binary_name, args, false),
+  }
 }
 
 fn dispatch(
   commands: Slice<Command>,
   parent_path: string,
   args: Slice<string>,
+  help_only: bool,
 ) -> Result<Option<string>, error> {
   let (name, command_args) = match args {
-    [] | ["--help"] => return Ok(Some(group_help(commands, parent_path))),
+    [] | ["--help" | "-h"] => return Ok(Some(group_help(commands, parent_path))),
     [name, ..rest] => (name, rest),
   }
 
   let Some(command) = commands.find(|entry| entry.name == name) else {
-    return Err(errors.New(f"{parent_path}: unknown command: {name}"))
+    return Err(errors.New(
+      f"{parent_path}: unknown command. Run '{parent_path} --help' to list commands.",
+    ))
   }
   let command_path = f"{parent_path} {name}"
 
   match command.action {
-    Action.Group(children) => dispatch(children, command_path, command_args),
+    Action.Group(children) => dispatch(
+      children,
+      command_path,
+      command_args,
+      help_only,
+    ),
     Action.Run { args_usage, details, handler } => {
-      if let ["--help"] = command_args {
+      let show_help = match command_args {
+        ["--help" | "-h"] => true,
+        [] => help_only,
+        _ if help_only => return Err(errors.New(
+          f"expected a command path. Run '{command_path} --help'.",
+        )),
+        _ => false,
+      }
+      if show_help {
         let syntax = strings.TrimSpace(f"{command_path} {args_usage}")
         return Ok(Some(f"Usage: {syntax}\n\n{command.desc}\n\n{details}"))
       }
@@ -85,12 +113,16 @@ fn dispatch(
 }
 
 fn group_help(commands: Slice<Command>, path: string) -> string {
-  let rows = commands.map(|command| f"  {command.name}  {command.desc}")
+  let width = commands.fold(0, |n, entry| max(n, entry.name.length()))
+  let rows = commands.map(|command| {
+    let padding = strings.Repeat(" ", width - command.name.length())
+    f"  {command.name}{padding}  {command.desc}"
+  })
   let listing = strings.Join(rows, "\n")
   let sections = [
     f"Usage: {path} <command> [args]",
     f"Commands:\n{listing}",
-    f"Run '{path} <command> --help' for command help.",
+    f"Run '{path} <command> --help' or '{path} <command> -h' for details.",
   ]
   strings.Join(sections, "\n\n")
 }

@@ -3,7 +3,6 @@ import "go:crypto/rand"
 import "go:database/sql"
 import "go:encoding/json"
 import "go:errors"
-import "go:flag"
 import "go:fmt"
 import "go:io"
 import "go:os"
@@ -14,20 +13,34 @@ import "agent"
 import "secret"
 import "storage"
 
-const DELIVERY_HELP = "Print local JSON by default. Add --queue /path/to/queue.db for durable storage.
-To send queued results, also set --server-url ORIGIN and either --token-file PATH
-or --token-credential NAME. A failed delivery leaves the result queued."
+const DELIVERY_HELP = "Delivery:
+  Print JSON locally by default. Add --queue PATH to save before sending.
+  To deliver, also pass --server-url ORIGIN and one of --token-file PATH
+  or --token-credential NAME. Use HTTPS or loopback HTTP.
+  Check the exit status. JSON alone does not confirm storage or delivery."
 
 fn report_command() -> Command {
   Command {
     name: "report",
     desc: "Record a single job result",
     action: Action.Run {
-      args_usage: "--source ID --check ID (--outcome success|failure|skipped | --systemd) [options]",
-      details: f"Use --stage ID and --exit-status N for evidence, or --systemd for completion metadata.
-Add --duration-ms MS if you measured elapsed job time.
-Set --run-id ID and --observed-at-ms MS to preserve an earlier observation.
-{DELIVERY_HELP}",
+      args_usage: "--source ID --check ID [options]",
+      details: f"Choose how to report the job:
+  --exit-status N     Infer success for 0 or failure for 1 to 255.
+  --outcome RESULT    Set success, failure or skipped, overriding inference.
+  --systemd           Read completion metadata instead of outcome, stage and exit.
+
+Optional evidence:
+  --stage ID          Step reached by the job
+  --duration-ms MS    Measured elapsed time
+  --run-id ID         Execution ID (default: a new random ID)
+  --observed-at-ms MS Observation time in Unix milliseconds (default: now)
+
+{DELIVERY_HELP}
+
+  vigilo report --source nas --check backup --exit-status 23
+
+A recorded job failure exits zero. Reporting errors exit nonzero.",
       handler: report,
     },
   }
@@ -36,15 +49,25 @@ Set --run-id ID and --observed-at-ms MS to preserve an earlier observation.
 fn collect_command() -> Command {
   Command {
     name: "collect",
-    desc: "Run local checks, read results or retry pending deliveries",
+    desc: "Run local checks, read results or manage a delivery queue",
     action: Action.Run {
-      args_usage: "--source ID [--config PATH | --status | --quiesce | --resume | --flush [--retry-exhausted | --due-only]] [options]",
-      details: f"Read a JSON result or up to {agent.MAX_RESULTS} results ({agent.MAX_RESULTS_KIB} KiB) from stdin by default.
-Use --config PATH to run the declared local checks once without reading stdin.
-Use --flush to deliver queued results without reading stdin. Timers use --due-only.
-Use --status with --queue to inspect capacity. --quiesce stops enqueueing and
---resume allows new observations after maintenance.
-{DELIVERY_HELP}",
+      args_usage: "--source ID [options]",
+      details: f"By default, read a JSON result or up to {agent.MAX_RESULTS} results ({agent.MAX_RESULTS_KIB} KiB) from stdin.
+Use --config PATH instead to run declared local checks once.
+
+{DELIVERY_HELP}
+
+Queue operations (choose one with --queue PATH, no stdin):
+  --status     Show capacity and retry counts.
+  --quiesce    Pause new writes for the whole source.
+  --resume     Allow new writes again.
+  --flush      Send pending batches using the delivery options above.
+               Add --due-only for timers or --retry-exhausted to retry
+               rejected and exhausted batches after fixing the cause.
+
+  vigilo collect --source nas --status --queue /var/lib/vigilo-nas/results.db
+  vigilo collect --source nas --flush --queue /var/lib/vigilo-nas/results.db \\
+    --server-url https://monitor.example.com --token-file /etc/vigilo/secrets/nas",
       handler: collect,
     },
   }
@@ -56,40 +79,30 @@ struct Options {
   destination: Option<agent.Destination>,
 }
 
-fn nonempty_flag(
-  flags: mut Ref<flag.FlagSet>,
-  name: string,
-  usage: string,
-) -> Ref<Option<string>> {
-  let mut value: Option<string> = None
-  flags.Func(name, usage, |text| {
-    if text == "" { return Err(errors.New(f"--{name} must not be empty")) }
-    value = Some(text)
-    Ok(())
-  })
-  &value
-}
-
 fn options(
-  flags: mut Ref<flag.FlagSet>,
   args: Slice<string>,
-) -> Result<Options, error> {
-  flags.SetOutput(io.Discard)
-  let source = flags.String("source", "", "source ID")
-  let queue = nonempty_flag(flags, "queue", "path to local queue")
-  let server = nonempty_flag(flags, "server-url", "reporting origin")
-  let file = nonempty_flag(flags, "token-file", "token path")
-  let credential = nonempty_flag(
-    flags,
+  names: Slice<string>,
+  switches: Slice<string>,
+) -> Result<(Options, Flags), error> {
+  let shared = [
+    "source",
+    "queue",
+    "server-url",
+    "token-file",
     "token-credential",
-    "systemd credential name",
-  )
-  flags.Parse(args)?
-  if flags.NArg() != 0 {
+  ]
+  let flags = parse_flags(args, shared.append(names...), switches)?
+  if !flags.rest.is_empty() {
     return Err(errors.New("unexpected positional arguments"))
   }
-  agent.validate_source(source.*)?
-  let destination = match (server.*, file.*, credential.*) {
+  let source = flags.require("source")?
+  agent.validate_source(source)?
+  let queue = flags.values.get("queue")
+  let destination = match (
+    flags.values.get("server-url"),
+    flags.values.get("token-file"),
+    flags.values.get("token-credential"),
+  ) {
     (None, None, None) => None,
     (None, _, _) => return Err(errors.New("a token requires --server-url")),
     (_, None, None) => return Err(errors.New(
@@ -103,48 +116,67 @@ fn options(
     ),
     _ => return Err(errors.New("choose one reporting credential")),
   }
-  if destination.is_some() && queue.*.is_none() {
+  if destination.is_some() && queue.is_none() {
     return Err(errors.New("delivery requires --queue"))
   }
-  Ok(Options { source: source.*, queue: queue.*, destination })
+  Ok((Options { source, queue, destination }, flags))
 }
 
 fn report(args: Slice<string>) -> Result<(), error> {
-  let mut flags = flag.NewFlagSet("report", flag.ContinueOnError)
-  let check = flags.String("check", "", "check ID")
-  let outcome = flags.String("outcome", "", "job outcome")
-  let stage = flags.String("stage", "", "stage ID")
-  let status = flags.String("exit-status", "", "exit status")
-  let run = flags.String("run-id", "", "run ID")
-  let mut duration_ms = None
-  flags.Func("duration-ms", "elapsed job time in milliseconds", |text| {
-    duration_ms = Some(strconv.ParseInt(text, 10, 64)?)
-    Ok(())
-  })
-  let mut observed_at_ms = time.Now().UnixMilli()
-  flags.Func("observed-at-ms", "Unix milliseconds", |text| {
-    observed_at_ms = strconv.ParseInt(text, 10, 64)?
-    Ok(())
-  })
-  let systemd = flags.Bool("systemd", false, "read systemd completion metadata")
-  let opts = options(flags, args)?
+  let (opts, flags) = options(
+    args,
+    [
+      "check",
+      "outcome",
+      "stage",
+      "exit-status",
+      "run-id",
+      "duration-ms",
+      "observed-at-ms",
+    ],
+    ["systemd"],
+  )?
+  let values = flags.values
+  let observed_at_ms = match values.get("observed-at-ms") {
+    None => time.Now().UnixMilli(),
+    Some(text) => strconv
+      .ParseInt(text, 10, 64)
+      .map_err(|_| errors.New("expected --observed-at-ms in Unix milliseconds"))?,
+  }
+  let duration_ms = match values.get("duration-ms") {
+    None => None,
+    Some(text) => Some(
+      strconv
+        .ParseInt(text, 10, 64)
+        .map_err(|_| errors.New("expected --duration-ms in whole milliseconds"))?,
+    ),
+  }
   let mut result = agent.JobResult {
     source: opts.source,
-    check: check.*,
-    run_id: run.*,
+    check: flags.require("check")?,
+    run_id: values.get("run-id").unwrap_or(""),
     observed_at_ms,
     duration_ms,
-    outcome: outcome.*,
-    stage: stage.*,
+    outcome: values.get("outcome").unwrap_or(""),
+    stage: values.get("stage").unwrap_or(""),
     ..,
   }
-  if systemd.* {
-    if outcome.* != "" || stage.* != "" || status.* != "" {
+  let status = values.get("exit-status")
+  if flags.enabled("systemd") {
+    if result.outcome != "" || result.stage != "" || status.is_some() {
       return Err(errors.New("--systemd supplies outcome, stage and exit status"))
     }
     result = completion(result, os.Getenv)?
-  } else if status.* != "" {
-    result.exit_status = Some(strconv.Atoi(status.*)?)
+  } else if let Some(text) = status {
+    let code = strconv
+      .Atoi(text)
+      .map_err(|_| errors.New("expected --exit-status between 0 and 255"))?
+    result.exit_status = Some(code)
+    if result.outcome.is_empty() {
+      result.outcome = if code == 0 { "success" } else { "failure" }
+    }
+  } else if result.outcome.is_empty() {
+    return Err(errors.New("expected --outcome, --exit-status or --systemd"))
   }
   if result.run_id == "" { result.run_id = rand.Text() }
   agent.validate_result(result)?
@@ -178,53 +210,57 @@ fn completion(
 }
 
 fn collect(args: Slice<string>) -> Result<(), error> {
-  let mut flags = flag.NewFlagSet("collect", flag.ContinueOnError)
-  let path = nonempty_flag(flags, "config", "path to local checks")
-  let status = flags.Bool("status", false, "inspect the queue")
-  let pause = flags.Bool("quiesce", false, "stop accepting new batches")
-  let resume = flags.Bool("resume", false, "allow new batches")
-  let due = flags.Bool("due-only", false, "honor automatic retry backoff")
-  let flush = flags.Bool("flush", false, "send queued results")
-  let retry = flags.Bool(
+  let (opts, flags) = options(args, ["config"], [
+    "status",
+    "quiesce",
+    "resume",
+    "due-only",
+    "flush",
     "retry-exhausted",
-    false,
-    "reset exhausted retry counters",
-  )
-  let opts = options(flags, args)?
-  if status.* || pause.* || resume.* {
+  ])?
+  let path = flags.values.get("config")
+  let status = flags.enabled("status")
+  let pause = flags.enabled("quiesce")
+  let resume = flags.enabled("resume")
+  let due = flags.enabled("due-only")
+  let flush = flags.enabled("flush")
+  let retry = flags.enabled("retry-exhausted")
+  if status || pause || resume {
     let Some(queue) = opts.queue else {
       return Err(errors.New("expected --queue"))
     }
-    if [status.*, pause.*, resume.*].filter(|enabled| enabled).length() != 1 || path.*.is_some() || opts.destination.is_some() || flush.* || retry.* || due.* {
+    if [status, pause, resume].filter(|enabled| enabled).length() != 1 || path.is_some() || opts.destination.is_some() || flush || retry || due {
       return Err(errors.New(
         "choose one queue operation without delivery or collection options",
       ))
     }
     let mut db = storage.existing_queue(queue, opts.source)?
     defer db.Close()
-    let change = if status.* { None } else { Some(pause.*) }
+    let change = if status { None } else { Some(pause) }
     let summary = storage.queue_status(db, change)?
     return output(json.Marshal(summary)? as string, Ok(()))
   }
-  if due.* && (!flush.* || retry.*) {
+  if due && (!flush || retry) {
     return Err(errors.New(
       "--due-only requires --flush without --retry-exhausted",
     ))
   }
-  if flush.* {
-    if path.*.is_some() {
+  if flush {
+    if path.is_some() {
       return Err(errors.New("--config and --flush are mutually exclusive"))
     }
     if opts.destination.is_none() {
-      return Err(errors.New("--flush requires delivery options"))
+      return Err(errors.New(
+        "--flush requires --queue, --server-url and either --token-file or --token-credential",
+      ))
     }
-    let mode = if retry.* {
+    let mode = if retry {
       storage.FlushMode.RetryExhausted
-    } else if due.* { storage.FlushMode.Due } else { storage.FlushMode.Pending }
+    } else if due { storage.FlushMode.Due } else { storage.FlushMode.Pending }
     return deliver(opts, None, mode)
   }
-  if retry.* { return Err(errors.New("--retry-exhausted requires --flush")) }
-  let results = match path.* {
+  if retry { return Err(errors.New("--retry-exhausted requires --flush")) }
+  let results = match path {
     Some(file) => collect_local(file, opts.source)?,
     None => read_results(opts.source)?,
   }
