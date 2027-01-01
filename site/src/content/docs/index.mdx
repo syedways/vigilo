@@ -29,7 +29,7 @@ import IncidentTimeline from "../../components/IncidentTimeline.astro";
       <div>
         ## From HTTP 503 <em>to recovery</em>
 
-        Vigilo checks **Flaky edge** every 15 seconds in this example. Three failures in a row open an incident. With notifications enabled, Vigilo queues an alert. Two successes confirm recovery. The original error stays in the incident history.
+        Vigilo checks **Flaky edge** every 15 seconds. Three failures in a row open an incident. The first success brings the site back to **Up**, but the incident stays open until the second success. This demo records the outage without sending alerts.
 
         [Investigate an incident](/operate/investigate/)
       </div>
