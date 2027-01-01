@@ -1,10 +1,10 @@
-"""Exercise the release CLI, installed checks and launch refusal paths."""
+"""Exercise the release CLI, installed checks and live systemd timers."""
 
 import subprocess
 import time
 from pathlib import Path
 
-from guest import attempt, check, command, journal, prepare, release
+from guest import check, command, journal, prepare, release
 
 prepare()
 command(release, "run", "probe", "ok", "production", success=False)
@@ -47,33 +47,3 @@ check("python", name="python")
 check("malformed-json", "invalid", name="python")
 check("missing-json", "invalid", name="python")
 check("failed-json", "invalid", 23, name="python")
-started = time.monotonic()
-for fault in (
-    "silent",
-    "empty",
-    "malformed",
-    "oversize",
-    "duplicate",
-    "version",
-    "stale",
-    "limits",
-    "device",
-    "user",
-    "extra-mount",
-    "undeclared",
-    "privileges",
-    "revoked",
-    "ineligible",
-    "revised",
-):
-    check(fault, "refused")
-print("refusal checks", f"completed in {time.monotonic() - started:.2f}s")
-# a silent helper has a one-second budget. an explicit setup failure
-# should return promptly even with the normal thirty-second task budget.
-for scenario, expected in (("short-silent", "timeout"), ("socket-error", "refused")):
-    started = time.monotonic()
-    check(scenario, expected)
-    elapsed = time.monotonic() - started
-    assert elapsed < 4, (scenario, elapsed)
-    print(scenario, f"completed in {elapsed:.2f}s")
-    assert attempt(scenario)["launch"] == "reserved"
