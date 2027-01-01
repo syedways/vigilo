@@ -5,17 +5,6 @@ import { parseFrontmatter } from "astro/markdown";
 import { docs } from "../astro.config.ts";
 import { writeExamples } from "./write-examples.mjs";
 
-// The site and the embedded dashboard use the same artwork and font notices.
-const site = join(import.meta.dirname, "..");
-const brand = join(site, "../assets/lookout");
-copyFileSync(join(brand, "fav.svg"), join(site, "public/favicon.svg"));
-for (const file of ["vigilo-logo-wordmark.svg", "vigilo-light-wordmark.svg"]) {
-  copyFileSync(join(brand, file), join(site, "public/lookout", file));
-}
-for (const file of ["dm-mono-OFL.txt", "dm-sans-OFL.txt", "inter-OFL.txt"]) {
-  copyFileSync(join(brand, file), join(site, "public/lookout/fonts", file));
-}
-
 const examples = {
   "source-toml": ["source.toml", "toml"],
   "source-nix": ["source.nix", "nix"],
@@ -30,16 +19,31 @@ const examples = {
   "python-response": ["integrations/python/response.json", "json"],
 };
 
-writeExamples(site, examples);
+export function generateExamples() {
+  // The site and the embedded dashboard use the same artwork and font notices.
+  const site = join(import.meta.dirname, "..");
+  const brand = join(site, "../assets/lookout");
+  copyFileSync(join(brand, "fav.svg"), join(site, "public/favicon.svg"));
+  for (const file of ["vigilo-logo-wordmark.svg", "vigilo-light-wordmark.svg"]) {
+    copyFileSync(join(brand, file), join(site, "public/lookout", file));
+  }
+  for (const file of ["dm-mono-OFL.txt", "dm-sans-OFL.txt", "inter-OFL.txt"]) {
+    copyFileSync(join(brand, file), join(site, "public/lookout/fonts", file));
+  }
 
-// Give the Guides page and its Markdown export the same list, in sidebar order.
-const escapeMdx = (text) => text.replace(/[\\`*_[\]{}<&]/g, "\\$&");
-const groups = docs.sidebar.items.flatMap(({ label, items }) => {
-  const links = items.flatMap((id) => {
-    const source = readFileSync(join(site, `src/content/docs/${id}.mdx`), "utf8");
-    const { title, description, draft } = parseFrontmatter(source).frontmatter;
-    return draft ? [] : [`- [<GuideIcon href="${id}" /> **${escapeMdx(title)}** ${escapeMdx(description)}](/${id}/)`];
+  writeExamples(site, examples);
+
+  // Give the Guides page and its Markdown export the same list, in sidebar order.
+  const escapeMdx = (text) => text.replace(/[\\`*_[\]{}<&]/g, "\\$&");
+  const groups = docs.sidebar.items.flatMap(({ label, items }) => {
+    const links = items.flatMap((id) => {
+      const source = readFileSync(join(site, `src/content/docs/${id}.mdx`), "utf8");
+      const { title, description, draft } = parseFrontmatter(source).frontmatter;
+      return draft ? [] : [`- [<GuideIcon href="${id}" /> **${escapeMdx(title)}** ${escapeMdx(description)}](/${id}/)`];
+    });
+    return links.length ? [`## ${escapeMdx(label)}`, links.join("\n")] : [];
   });
-  return links.length ? [`## ${escapeMdx(label)}`, links.join("\n")] : [];
-});
-writeFileSync(join(site, "src/content/partials/guide-list.mdx"), groups.join("\n\n") + "\n");
+  writeFileSync(join(site, "src/content/partials/guide-list.mdx"), groups.join("\n\n") + "\n");
+}
+
+if (import.meta.main) generateExamples();

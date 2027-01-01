@@ -10,7 +10,7 @@ local linters = new Mapping<String, Step> {
   ["betterleaks"] {
     // scan the whole tree even when hk selects only staged files.
     check = new CommandSpec {
-      command = "betterleaks fs --config=.betterleaks.toml --redact --no-banner ."
+      command = "betterleaks fs --config=tools/betterleaks.toml --redact --no-banner ."
       effect = "read"
     }
   }

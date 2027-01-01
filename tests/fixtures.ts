@@ -122,7 +122,7 @@ export async function checkProcess(
       runClient(command, deadline, options) {
         const signal = AbortSignal.any([deadline, stopped.signal]);
         signal.throwIfAborted();
-        return readProcess(Bun.spawn(command, { ...options, stderr: "pipe", signal, killSignal: "SIGKILL" }));
+        return readProcess(Bun.spawn(command, { env: {}, ...options, stderr: "pipe", signal, killSignal: "SIGKILL" }));
       },
     });
     child.kill(signal);
