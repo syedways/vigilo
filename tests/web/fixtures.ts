@@ -128,7 +128,7 @@ export function createDomHarness(page: keyof typeof pages, href = "http://127.0.
   window.happyDOM.setURL(href);
   document.body.innerHTML = `
     <div data-vigilo-live></div><div data-vigilo-announce></div><div data-vigilo-banner hidden></div>
-    <main data-vigilo-page="${page}">${html}</main>`;
+    <main data-vigilo-page="${page}">${html}</main><span data-vigilo-tz>Times in UTC</span>`;
   return {
     get,
     root: document.body,
@@ -136,6 +136,7 @@ export function createDomHarness(page: keyof typeof pages, href = "http://127.0.
     live: get("[data-vigilo-live]"),
     announce: get("[data-vigilo-announce]"),
     banner: get("[data-vigilo-banner]"),
+    tz: get("[data-vigilo-tz]"),
     start(fetch: FetchPage) {
       if (handle) throw new Error(`${page} is already running`);
       handle = init(document, fetch);

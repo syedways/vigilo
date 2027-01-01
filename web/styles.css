@@ -20,7 +20,7 @@
   @apply max-w-full justify-self-start wrap-anywhere;
 }
 .live-bar button {
-  @apply min-w-[4.95rem] px-[.6rem] compact:first-of-type:ml-auto phone:row-[1/span_2] phone:min-h-[2.65rem];
+  @apply min-w-[4.95rem] px-[.6rem] compact:first-of-type:ml-auto phone:min-h-[2.65rem];
   @apply aria-pressed:bg-subtle aria-pressed:text-brand;
 }
 .banner,
@@ -110,24 +110,6 @@ tr:has([aria-current]),
 .group details + details,
 .event + .event {
   border-top: var(--rule);
-}
-:is(.stamp, .freshness) {
-  @apply inline-block max-w-full align-top;
-  summary {
-    @apply list-none text-inherit underline decoration-dotted underline-offset-[.2rem];
-  }
-  summary::-webkit-details-marker {
-    display: none;
-  }
-  small {
-    display: block;
-  }
-}
-.freshness {
-  @apply mr-1.5 max-w-48 text-muted phone:text-[.76rem];
-}
-.records .stamp small {
-  @apply max-w-40 whitespace-normal;
 }
 .skeleton {
   @apply min-h-76 text-muted;
@@ -267,7 +249,7 @@ nav a[aria-current] {
   @apply flex flex-wrap self-stretch gap-[clamp(.8rem,1.75vw,1.625rem)] narrow:col-span-full narrow:row-start-2 narrow:justify-between phone:gap-[.3rem] max-[451px]:grid max-[451px]:grid-cols-3 max-[451px]:gap-0;
 }
 .live-bar {
-  @apply justify-end gap-2 text-label compact:col-span-full compact:row-start-3 compact:min-h-[3.8rem] phone:my-2 phone:grid phone:min-h-12 phone:grid-flow-col phone:grid-cols-[minmax(0,1fr)_auto_auto] phone:gap-y-1;
+  @apply justify-end gap-2 text-label compact:col-span-full compact:row-start-3 compact:min-h-[3.8rem] phone:my-2 phone:grid phone:min-h-12 phone:grid-cols-[minmax(0,1fr)_auto_auto];
 }
 .theme {
   @apply -col-start-2 row-start-1 border-0 bg-transparent p-2.5 hover:bg-subtle;

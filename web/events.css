@@ -93,6 +93,7 @@
   }
   .timeline time {
     color: var(--color-muted);
+    @apply phone:mt-1 phone:block;
   }
   .timeline .response {
     margin-left: 0.4rem;
@@ -111,9 +112,6 @@
   }
   :is(.event:not(.incident-row) > div + div, [id^="history-"]) {
     margin-top: 0.55rem;
-  }
-  .timeline .stamp {
-    @apply phone:mt-1 phone:block;
   }
   [data-vigilo-incidents] > .table-scroll table {
     min-width: 66rem;

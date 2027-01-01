@@ -7,6 +7,7 @@ import { initIncidents } from "../../web/incidents";
 import { initResources } from "../../web/resources";
 import { bindInitialHandle, bootPage, installRouter, setMonitorAllowed } from "../../web/router";
 import { initSources } from "../../web/sources";
+import { localTime, shortTime } from "../../web/time";
 import type { FetchPage } from "../../web/connection";
 import { emptyIncidents, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
 
@@ -158,7 +159,8 @@ describe("Shell router", () => {
       expect(get("main").textContent).toContain("Edge API");
       const live = get("[data-vigilo-live]");
       expect(live.dataset.state).toBe("partial");
-      expect(live.textContent).toContain("30 seconds ago");
+      expect(get(".pill", live).title).toBe("Updated " + localTime(statusBody.captured_at_ms));
+      expect(get("[data-vigilo-banner]").textContent).not.toContain("Last updated");
       get('header nav a[href="/resources"]').click();
       await jest.advanceTimersByTimeAsync(1_000);
       expect(live.dataset.state).toBe("stale");
@@ -167,7 +169,10 @@ describe("Shell router", () => {
       expect(banner.textContent).toContain("Monitor diagnostics");
       expect(banner.textContent).toContain("Waiting for fresh data");
       const announce = get("[data-vigilo-announce]");
-      expect(announce.textContent).toBe(banner.textContent);
+      expect(announce.textContent).not.toContain("Last updated");
+      expect(banner.textContent).toBe(
+        `${announce.textContent} Last updated 31 seconds ago (${shortTime(statusBody.captured_at_ms)}).`,
+      );
       const pause = get("button", live);
       pause.click();
       expect(announce.textContent).toContain("Live updates paused.");
@@ -214,6 +219,8 @@ describe("Shell router", () => {
       expect(window.location.pathname).toBe("/");
       expect(get("[data-vigilo-banner]").hidden).toBe(false);
       expect(get("[data-vigilo-banner]").textContent).toContain("Couldn’t load Resources");
+      const announce = get("[data-vigilo-announce]");
+      expect(announce.textContent).toContain("Couldn’t load Resources");
 
       // Rapid tab switch supersedes the slower first click.
       failResources = false;
@@ -226,6 +233,8 @@ describe("Shell router", () => {
       expect(window.location.pathname).toBe("/agents");
       expect(get("main").dataset.vigiloPage).toBe("agents");
       expect(get("h1").textContent).toBe("Agents");
+      expect(get("[data-vigilo-banner]").hidden).toBe(true);
+      expect(announce.textContent).toBe("");
     } finally {
       router.destroy();
       initial.destroy();

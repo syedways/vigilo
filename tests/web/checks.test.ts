@@ -422,12 +422,14 @@ describe("Checks dashboard", () => {
     void live.refresh();
     await nextTurn();
     expect(link.isConnected).toBe(true);
-    expect(ui.get(".freshness").hidden).toBe(true);
+    expect(ui.get(".pill", ui.live).textContent).toBe("Connecting");
+    expect(ui.get(".pill", ui.live).hasAttribute("title")).toBe(false);
     link.dispatchEvent(new Event("pointerup", { bubbles: true }));
     expect(link.isConnected).toBe(true);
     await new Promise(window.requestAnimationFrame.bind(window));
     expect(link.isConnected).toBe(false);
-    expect(ui.get(".freshness").hidden).toBe(false);
+    expect(ui.get(".pill", ui.live).textContent).toBe("Live");
+    expect(ui.get(".pill", ui.live).title).toContain("Updated ");
     expect(ui.get('[data-focus="policy-link"]').getAttribute("href")).toBe(link.getAttribute("href"));
   });
 

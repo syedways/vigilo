@@ -99,7 +99,12 @@ async function withPage(browser: Browser, address: string, use: (page: Page) => 
   page.setDefaultTimeout(5_000);
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await use(page);
+  try {
+    await use(page);
+  } finally {
+    // A navigation can show cached data while a routed refresh is still in flight.
+    await page.unrouteAll({ behavior: "wait" });
+  }
   expect(errors).toEqual([]);
 }
 
@@ -369,9 +374,10 @@ describe("Embedded dashboard in Chromium", () => {
     const incident = page.locator(".incident-row").getByRole("link", { name: /media-volume/ });
     await incident.press("Enter");
     expect(await page.locator("#incident-detail:visible").evaluate(focused)).toBe(true);
-    const timestamp = page.locator(".incident-facts .stamp").first();
-    await timestamp.locator("summary").press("Enter");
-    expect(await timestamp.locator("small").innerText()).toContain("GMT");
+    const timestamp = page.locator(".incident-facts time").first();
+    expect(await timestamp.getAttribute("title")).toContain("GMT");
+    expect(await page.locator("[data-vigilo-tz]").innerText()).toMatch(/^Times in \S+$/);
+    expect(await page.locator(".stamp, .freshness").count()).toBe(0);
     await page.goBack();
     await incident.waitFor();
     expect(new URL(page.url()).searchParams.has("incident")).toBe(false);

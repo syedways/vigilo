@@ -73,6 +73,7 @@ const PAGE = "<!doctype html>
 <footer class='landscape footer'>
   <div class='footbar wrap flow'>
     <a class='brand h-[2.05rem] w-26' href='/' aria-label='Vigilo home'><span class='sr-only'>Vigilo</span></a>
+    <span class='text-small text-soft' data-vigilo-tz>Times in UTC</span>
     <div class='flow'>
       <a href='__DOCS_URL__/start/introduction/' rel='noopener noreferrer'>Docs</a>
       <a href='__DOCS_URL__/operate/dashboard/' rel='noopener noreferrer'>Dashboard guide</a>
