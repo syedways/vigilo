@@ -5,7 +5,8 @@ aiGenerated: true
 ---
 
 Vigilo is a self-hosted monitor for Linux. The server checks network services,
-receives results from other machines, and stores their history in SQLite.
+receives job results and resource readings from other machines, and stores
+their history in SQLite.
 One binary includes the server, dashboard, agent, and
 [command-line tools](/reference/cli/).
 
@@ -16,12 +17,16 @@ sending traffic off your machine. To keep the history for a site you run,
 [monitor your first website](/start/first-website/) or
 [deploy on NixOS](/start/nixos/).
 
+These docs track `main`. Until v1.0.0, use matching revisions on all hosts
+and check [Versions and compatibility](/reference/compatibility/) before upgrading.
+
 ## Choose what to measure
 
 | Question | Check | Where to look |
 | --- | --- | --- |
 | Can the server reach my site or open a port? | [HTTP or TCP probe](/monitor/http-tcp/) | **Checks** |
 | Has a machine checked in recently? | [Agent heartbeat](/monitor/machines/) | **Agent check-ins** |
+| Is a host short of memory or disk space? | [Linux resources](/monitor/resources/) | **Resources** |
 | Is a service running? | [systemd unit](/monitor/systemd/) | **Source reports** |
 | Is a snapshot fresh or a disk mounted? | [File or mount](/monitor/files-and-mounts/) | **Source reports** |
 | Did the backup finish on time? | [Scheduled job](/monitor/jobs/) | **Source reports** |
@@ -30,6 +35,13 @@ sending traffic off your machine. To keep the history for a site you run,
 
 Open **Reporting** for **Agent check-ins** and **Source reports**.
 
-If you need to know about failures while the dashboard is closed,
-[send a test notification](/notify/first-notification/). To use the same
-results in your own tools, [connect an API client](/reference/monitoring-api/).
+## Decide when to alert
+
+A site can still respond while its certificate is about to expire.
+An online machine can miss a backup. Use [alert policies](/reference/server/#reuse-an-alert-policy)
+to decide when these conditions count as failures, then
+[send a test notification](/notify/first-notification/).
+
+Follow an [incident through recovery](/operate/investigate/) in the dashboard
+or [read the same data from your own tools](/reference/monitoring-api/).
+To detect an outage of the monitor itself, [set up an independent observer](/notify/independent-monitoring/).

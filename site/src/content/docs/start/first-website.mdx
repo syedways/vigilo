@@ -63,8 +63,8 @@ Open **Checks** and select **homepage**. Vigilo makes the first request
 at startup and repeats it every 30 seconds. In **History**, look for two
 samples with **Up** and a 2xx **HTTP status**.
 
-If the result is **Down**, read **Reason** and **Detail**. A 301 or 302
-usually means you're checking a redirect. To follow it, stop Vigilo
+If the result is **Down**, read **Reason** and any available **Detail**.
+A 301 or 302 usually means you're checking a redirect. To follow it, stop Vigilo
 with Ctrl+C and add `follow_redirects = true` under
 `[server.checks.homepage]`. To check the destination directly, change
 `url` instead. For a timeout, check reachability from the machine
@@ -87,5 +87,6 @@ fresh result. The configuration stores absolute paths to
 stop the server first and update both paths.
 
 Monitoring stops when you exit the foreground process. Keep the directory
-private for the next run. For unattended monitoring, you can
-[deploy on NixOS](/start/nixos/).
+private for the next run. To try another check on this server,
+[collect Linux resource readings](/monitor/resources/). For unattended
+monitoring, you can [deploy on NixOS](/start/nixos/).

@@ -35,7 +35,8 @@ resource reports. Both commands use port 8080 by default.
 mise run dev:demo
 ```
 
-Wait for the demo to announce its URL. On **Agents**, look for `dedi`
+Wait for the demo to announce its URL. In **Reporting**, open
+**Agent check-ins** and look for `dedi`
 (**Online**), `nuc` (**Offline**) and `archive` (**Never seen**).
 If the server rejects either initial heartbeat, the demo stops before
 loading sample history.

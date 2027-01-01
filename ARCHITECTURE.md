@@ -78,7 +78,7 @@ The source, scope and time window must match before the view updates.
 [Check summaries](web/model.ts), [source snapshots](web/source.ts) and
 [incident reads](web/incident-api.ts) validate data before a page commits
 it. [Report evidence](web/report.ts) has the same rules in detail,
-history and Sources. Count stale checks separately from their last
+history, and **Source reports**. Count stale checks separately from their last
 outcomes. A failed check can also be stale.
 
 The [browser dependency test](tests/web/architecture.test.ts) follows

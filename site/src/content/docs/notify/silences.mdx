@@ -42,9 +42,11 @@ Keep the reason on one line and omit secrets. Incident readers can see it.
 
 ## Check the result
 
-During maintenance, inspect **Incidents** for the affected checks. Compare
-the suppression reason with the configured window. Check pending or
-in-flight deliveries separately before starting work.
+Open **Incidents** and scroll to **Maintenance silences** below the
+incident list. Find `upgrade` and check the times, reason, and affected
+checks or groups. The status changes from **Scheduled** to **Active**
+and then **Expired**. Check pending or in-flight deliveries separately
+before starting work.
 
 After the window, review any open incidents. An opening suppressed by a
 silence won’t generate a matching recovery for a destination subscribed

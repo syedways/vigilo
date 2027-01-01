@@ -94,8 +94,11 @@ that ID. For example, open
 [notifications for incident 1](http://127.0.0.1:8082/api/v1/notifications?incident=1)
 in the exercise, substituting the incident number if needed.
 
-If there are no recorded actions or no attempts, check for **Dry-run mode**, the destination's
-check and event filters, a maintenance silence, a dependency or cooldown.
+If there are no recorded actions or no attempts, check **Dry-run mode**
+and the destination's filters and cooldown. Look for an open incident
+on a [dependency](/reference/server/#incident-policy-and-maintenance).
+In **Incidents**, compare the event time with any
+[**Maintenance silences**](/notify/silences/#check-the-result) below the list.
 A quick recovery can cancel a queued opening before the first attempt.
 A destination subscribed to both events then skips the recovery too.
 

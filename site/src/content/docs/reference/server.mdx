@@ -50,7 +50,7 @@ secret selector in `settings` fails the build.
 
 | Key | Default | Accepted values |
 | --- | --- | --- |
-| `server.listen` | `"127.0.0.1:8080"` | Host and a decimal port from 0 to 65535. A non-loopback address requires both TLS and password auth. Use brackets for IPv6, as in `"[::1]:8080"`. |
+| `server.listen` | `"127.0.0.1:8080"` | Host and a decimal port from 0 to 65535. Use a literal loopback IP unless you enable both TLS and password authentication. Put IPv6 addresses in brackets, as in `"[::1]:8080"`. |
 | `server.auth` | `"password"` | `"password"` for one configured admin, or `"none"` to disable built-in authentication |
 | `server.tls.certificate_file` | None | Absolute path to the PEM certificate chain. Required if `server.tls` is present. |
 | `server.tls.key_file` | None | Absolute path to the matching PEM private key. Required if `server.tls` is present. |
@@ -126,10 +126,13 @@ to serve HTTPS on another interface.
 auth = "none"
 ```
 
-Omit `[server.admin]` in this mode. If you proxy the listener to other machines, require authentication at the proxy and set the
-upstream `Host` header to the loopback address, such as `127.0.0.1:8080`.
-Vigilo accepts only `localhost` and loopback IPs in the `Host` header when
-built-in authentication is disabled.
+Omit `[server.admin]` in this mode. Leave `listen` at its default or use
+a literal loopback IP. Vigilo accepts `localhost` in the HTTP `Host`
+header but rejects `listen = "localhost:8080"` with authentication disabled.
+
+If you proxy the listener to other machines, require authentication at
+the proxy and set the upstream `Host` header to `localhost` or a loopback
+IP, such as `127.0.0.1:8080`.
 
 ## Storage and readiness
 
@@ -655,7 +658,7 @@ Use HTTPS for any request carrying a secret.
 | `server.notifications.<id>.cooldown` | Disabled | Window from the previous event time for this destination ID, resolved target, check and event kind. Use at least `"1s"` or `"0s"` to disable. |
 | `server.notifications.<id>.timeout` | `server.actions.timeout` | Optional per-destination HTTP timeout, from `"100ms"` to `"2m"`. |
 | `server.notifications.<id>.base_url` | Required for `ntfy` | HTTP or HTTPS base URL without credentials, query string, or fragment. |
-| `server.notifications.<id>.topic_file` / `topic_credential` | Required for `ntfy` | Single-line ntfy topic (`a-z`, `A-Z`, `0-9`, `-`, `_`) loaded via file or systemd credential. |
+| `server.notifications.<id>.topic_file` / `topic_credential` | Required for `ntfy` | Topic of 1–256 ASCII letters, digits, hyphens, or underscores, loaded from a file or systemd credential. |
 | `server.notifications.<id>.token_file` / `token_credential` | None | Optional bearer token for authenticated self-hosted ntfy servers. |
 | `server.notifications.<id>.priority` | `3` | Optional ntfy priority from `1` to `5`. |
 | `server.notifications.<id>.click_url` | None | Optional HTTP or HTTPS dashboard URL without credentials, a query string or a fragment. Vigilo sets the path to `/incidents` when empty or `/` and appends `?incident=<id>`. |
@@ -738,6 +741,10 @@ The event is `open`, `reminder` or `recover`. Timestamps are Unix milliseconds.
 A recovery includes `recovered_at_ms`. Store credentials in files or systemd
 credentials and reference them through `header_secrets` or `query_secrets`.
 Use HTTPS for requests carrying secrets.
+
+Header secrets, query secrets, and ntfy bearer tokens must each contain
+1–1,024 bytes of valid UTF-8 after Vigilo strips a final LF or CRLF.
+Embedded newlines and NUL bytes are invalid.
 
 Header names must be unique regardless of case. Header names and secret
 prefixes each have a 64-byte limit. Plain values take 1–1,024 bytes.
