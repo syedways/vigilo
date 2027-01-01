@@ -56,7 +56,7 @@
   [data-vigilo-incidents] button {
     font-size: 0.9rem;
   }
-  .event {
+  .event:not(.incident-row) {
     padding-block: 0.95rem;
   }
   .action-counts span {

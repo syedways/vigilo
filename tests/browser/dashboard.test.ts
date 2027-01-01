@@ -840,6 +840,7 @@ describe("Embedded dashboard in Chromium", () => {
     await page.getByRole("button", { name: "Pause" }).click();
     await page.locator('[data-state="paused"]').waitFor();
 
+    expect(await page.locator(".incident-row").first().evaluate(row => parseFloat(getComputedStyle(row).paddingTop))).toBeLessThan(10);
     const stamps = page.locator(".incident-row time[data-relative]");
     const first = stamps.first();
     const opened = Number(await first.getAttribute("data-relative"));
@@ -890,6 +891,7 @@ describe("Embedded dashboard in Chromium", () => {
       await form.getByRole("link", { name: "Clear filters" }).evaluate(background),
     );
     const row = page.locator(".incident-row");
+    expect(await row.evaluate(element => parseFloat(getComputedStyle(element).paddingBlockStart))).toBeLessThanOrEqual(6);
     expect(await row.getByText("1 pending").isVisible()).toBe(true);
     expect(await row.getByText(/^Duration /).isVisible()).toBe(true);
     expect(await row.getByRole("button").getAttribute("aria-expanded")).toBe("false");
@@ -1158,6 +1160,14 @@ describe("Embedded dashboard in Chromium", () => {
     await page.locator('main[data-vigilo-page="sources"]').waitFor();
     expect(await activeStyles()).toEqual(["app", "reports"]);
     await compareHeader("/reporting/sources");
+    await page.getByRole("link", { name: "Agent check-ins", exact: true }).click();
+    await page.locator('main[data-vigilo-page="agents"]').waitFor();
+    await compareHeader("/reporting/agents");
+    await nav.getByRole("link", { name: "Resources", exact: true }).click();
+    await page.locator('main[data-vigilo-page="resources"]').waitFor();
+    await compareHeader("/resources");
+    await nav.getByRole("link", { name: "Reporting", exact: true }).click();
+    await page.locator('main[data-vigilo-page="sources"]').waitFor();
 
     await page.locator(media).getByRole("link", { name: "media-volume" }).click();
     await page.locator('main[data-vigilo-page="checks"] [data-vigilo-detail]').waitFor();
