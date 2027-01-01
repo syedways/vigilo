@@ -315,9 +315,35 @@ describe("Embedded dashboard in Chromium", () => {
     await snapshot.getByRole("link", { name: "Clear filters" }).click();
     expect(await snapshot.locator("tr[data-check-id]").count()).toBe(4);
     const incident = await snapshot.locator(media + ' a[href^="/incidents/"]').getAttribute("href");
-    for (const route of ["/checks", "/checks/api", incident!, "/reporting/agents", "/reporting/sources"]) {
+    for (const route of ["/checks", "/checks/api", "/incidents", incident!, "/reporting/agents", "/reporting/sources"]) {
       await snapshot.goto(route);
       await snapshot.evaluate(() => document.fonts.ready.then(() => undefined));
+      await snapshot.setViewportSize({ width: 375, height: 812 });
+      if (route === "/incidents") {
+        const check = snapshot.locator("td:has(strong)").first();
+        const name = await check.locator("strong").boundingBox();
+        const source = await check.locator("small").boundingBox();
+        expect(source!.y).toBeGreaterThanOrEqual(name!.y + name!.height);
+      }
+      if (route === "/checks/api" || route === incident || route === "/reporting/sources") {
+        const table = snapshot.locator("table").first();
+        const columns = route === "/reporting/sources" ? 3 : 2;
+        const aligned = await table.evaluate((table, count) => {
+          const header = table.querySelector("thead tr")!;
+          const row = table.querySelector("tbody tr")!;
+          return [...header.children].slice(0, count).every((cell, i) => {
+            const label = cell.getBoundingClientRect();
+            return label.width > 1 && label.x === row.children[i]!.getBoundingClientRect().x;
+          });
+        }, columns);
+        expect(aligned, route).toBe(true);
+      }
+      if (route === "/reporting/sources") {
+        const times = snapshot.locator(media + " summary");
+        await times.press("Enter");
+        expect(await snapshot.locator(media + ' [data-field="Observed"]').isVisible()).toBe(true);
+        expect(await times.evaluate(focused)).toBe(true);
+      }
       if (route === incident) {
         expect(await snapshot.getByText("Next attempt", { exact: false }).isVisible()).toBe(true);
         await snapshot.locator('[id^="attempts-"]').press("Enter");

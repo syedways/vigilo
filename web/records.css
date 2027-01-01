@@ -93,11 +93,12 @@
   .snapshot .blank {
     display: none;
   }
-  .snapshot thead {
+  .snapshot:not(.history, .jobs) thead,
+  .history thead th:nth-child(n + 3) {
     @apply absolute size-px overflow-hidden;
     clip-path: inset(50%);
   }
-  .snapshot tbody tr {
+  .snapshot tr {
     @apply flex flex-wrap items-baseline gap-x-3 p-2;
     + tr {
       border-top: var(--rule);
@@ -106,6 +107,10 @@
       @apply min-w-0 h-auto p-0;
       border: 0;
     }
+  }
+  .history tr {
+    display: grid;
+    grid-template-columns: min(12rem, 65%) 1fr;
   }
   .snapshot [data-caption]::before {
     content: attr(data-caption) " ";

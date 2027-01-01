@@ -520,8 +520,12 @@ fn incidents_page_prioritizes_firing_and_paginates_older_incidents() -> Result<(
     "<h2 id='incidents-recovered'>Recovered incidents</h2>",
   )
   assert found && open.contains("<h2 id='incidents-firing'>Open incidents</h2>")
-  assert open.contains("<table aria-labelledby='incidents-firing'>")
-  assert recovered.contains("<table aria-labelledby='incidents-recovered'>")
+  assert open.contains(
+    "<table class='snapshot incident-snapshot' aria-labelledby='incidents-firing'>",
+  )
+  assert recovered.contains(
+    "<table class='snapshot incident-snapshot' aria-labelledby='incidents-recovered'>",
+  )
   assert recovered.contains("<div>Duration 1s</div>")
   assert open.contains("href='/incidents/1'>#1</a>")
   assert strings.Count(recovered, ">#105</a>") == 1

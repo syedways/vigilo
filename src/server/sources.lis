@@ -309,7 +309,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
   <span data-owner='delivery:{{.Id}}'><span class='source-context'>Last report · </span>{{if .Received.Iso}}{{template \"report_stamp\" .Received}}{{else}}Never seen{{end}}</span>
 </summary>
 <div class='table-scroll' tabindex='0' data-focus='source:{{.Id}}'>
-<table class='snapshot' aria-labelledby='reports-for-{{.Id}}'>
+<table class='snapshot jobs' aria-labelledby='reports-for-{{.Id}}'>
 <thead><tr><th scope='col'>Check</th><th scope='col'>Outcome</th><th scope='col'>Latest run</th><th scope='col'>Evidence</th><th scope='col'>Times</th></tr></thead>
 <tbody>{{$source := .Id}}{{range .Checks}}
 <tr data-check-id='{{.Id}}' data-owner='check:{{.Id}}'{{if .Run}} data-version='{{$source}}:{{.Run}}:{{.Observed.Iso}}'{{end}}>
@@ -321,7 +321,7 @@ const SOURCES_CONTENT = "{{define \"content\"}}
   </th>
   <td>{{.Outcome}}</td><td data-field='Latest run'{{if not .Run}} class='blank'{{end}}>{{if .Run}}{{.Run}}{{else}}&mdash;{{end}}</td><td data-field='Evidence'{{if not .Evidence}} class='blank'{{end}}>{{if .Evidence}}{{.Evidence}}{{else}}&mdash;{{end}}</td>
   <td><details>
-    <summary data-focus='fields:{{.Id}}' aria-label='Times for {{.Id}}'>Times</summary>
+    <summary data-focus='fields:{{.Id}}' aria-label='Times for {{.Id}}'><span>Times</span></summary>
     <dl>
       <dt>Observed</dt><dd data-field='Observed'>{{template \"report_stamp\" .Observed}}</dd>
       <dt>Received</dt><dd data-field='Received'>{{template \"report_stamp\" .Received}}</dd>

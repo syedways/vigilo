@@ -185,9 +185,32 @@
     outline-offset: -1px;
   }
   @container (width < 42rem) {
-    .snapshot td[data-field]::before {
+    .snapshot td[data-field]:not([data-field="Latest run"])::before {
       content: attr(data-field) " ";
       color: var(--color-muted);
+    }
+    .jobs th:nth-child(n + 4) {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+    .jobs tr {
+      @apply relative grid items-center gap-x-2;
+      grid-template-columns: 1fr 1.2fr 1fr 1.25rem;
+    }
+    .jobs td:nth-child(n + 4) {
+      @apply col-span-full text-small;
+    }
+    .jobs summary {
+      @apply absolute top-1 right-1 w-6 text-center;
+    }
+    .jobs summary span {
+      display: none;
+    }
+  }
+  @container (width < 17rem) {
+    .jobs thead th {
+      @apply normal-case wrap-anywhere;
+      letter-spacing: normal;
     }
   }
   [data-source] [data-overdue] {

@@ -44,14 +44,18 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{with .Current}}
   <div class='detail-badges'>
     <strong data-field='outcome' data-version='{{.Version}}'>{{.Outcome}}</strong>
-    {{if .OpenId}}<a data-focus='open' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}} · Recovery {{.Progress}}</a>{{end}}
     {{if ne .Id .Name}}<code class='detail-id'>{{.Id}}</code>{{end}}
     <span data-field='kind'>{{.Kind}}</span>
     {{if .Group}}<span>{{.Group}}</span>{{end}}
     <a data-focus='incidents' href='/incidents?check={{.Id}}'>Incidents</a>
     {{if .Link}}<a data-focus='target' href='{{.Link}}' rel='noopener noreferrer'>Open target</a>{{end}}
   </div>
-  {{if .OpenId}}<p data-tone='warn'>Last failure · {{.Failure}}</p>{{end}}
+  {{if .OpenId}}
+  <p class='text-small'>
+    <a data-focus='open' href='/incidents/{{.OpenId}}'>Open #{{.OpenId}} · Recovery {{.Progress}}</a>
+    <span class='text-muted'> · Last failure · {{.Failure}}</span>
+  </p>
+  {{end}}
   {{end}}
   {{if .Guest.Runner}}
   {{with .Guest}}
@@ -112,7 +116,7 @@ const CHECKS_CONTENT = "{{define \"content\"}}
   {{if .Samples}}
   <h2>History for {{.SelectedName}}</h2>
     <div class='table-scroll' data-focus='samples' tabindex='0'>
-      <table class='snapshot'>
+      <table class='snapshot history'>
         <thead>
           <tr>
             <th scope='col'>Time</th>

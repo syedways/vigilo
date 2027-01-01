@@ -114,9 +114,6 @@ th > a:first-child,
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
-[data-check-ext] a {
-  @apply inline-block text-[.81rem];
-}
 tr:has(th > a),
 .event:has(> a, > .history-header > a) {
   cursor: pointer;
@@ -132,7 +129,6 @@ tr:has([aria-current]) {
   background: var(--color-selected);
 }
 .records tbody tr + tr,
-.group details + details,
 .event + .event {
   border-top: var(--rule);
 }

@@ -37,8 +37,8 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
       {{if .Heading}}<h2 id='incidents-{{.Filter}}'>{{.Heading}}</h2>{{else}}<h2>Incident history</h2>{{end}}
       <small>{{if and .NextHref (not $.LatestHref)}}More than {{end}}{{len .Items}}{{if $.LatestHref}} on this page{{end}}</small>
     </div>
-    <div class='table-scroll incident-snapshot' tabindex='0'>
-      <table{{if .Heading}} aria-labelledby='incidents-{{.Filter}}'{{end}}>
+    <div class='table-scroll' tabindex='0'>
+      <table class='snapshot incident-snapshot'{{if .Heading}} aria-labelledby='incidents-{{.Filter}}'{{end}}>
         <thead>
           <tr>
             <th scope='col'>ID</th>
@@ -129,7 +129,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   {{if .TransitionResetHref}}<p><a id='latest-transitions' href='{{.TransitionResetHref}}'>Latest transitions</a></p>{{end}}
   {{if .Transitions}}
     <div class='table-scroll' tabindex='0'>
-      <table class='snapshot'>
+      <table class='snapshot history'>
         <thead>
           <tr>
             <th scope='col'>Time</th>
