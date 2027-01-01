@@ -732,7 +732,7 @@ in
     firing = json.loads(machine.succeed(incidents, timeout=timeout))["incidents"]
     assert any(i["check_id"] == "remote_copy" and i["reason"] == "job_failed" for i in firing)
     assert all(i["check_id"] != "local_copy" for i in firing)
-    page = machine.succeed(read_source.replace("/api/v1/sources/backup", "/sources"), timeout=timeout)
+    page = machine.succeed(read_source.replace("/api/v1/sources/backup", "/reporting/sources"), timeout=timeout)
     assert "/assets/sources.js?v=" in page and "data-vigilo-sources" in page
     assert local[0]["run_id"] in page and "upload exit 23" in page
     mount = f"nsenter -t {pid} -m --"

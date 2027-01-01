@@ -1809,7 +1809,7 @@ describe("Checks dashboard", () => {
     expect(selection.toString()).toBe("");
   });
 
-  it("shows Back to source reports when opened from Source reports", async () => {
+  it("shows Back to source reports when opened from Source reports and clears from on removal", async () => {
     using ui = createDomHarness("checks", "http://localhost/checks?check=backup&from=sources");
     ui.root.insertAdjacentHTML(
       "afterbegin",
@@ -1817,10 +1817,12 @@ describe("Checks dashboard", () => {
     );
     ui.root.insertAdjacentHTML("beforeend", `<div class="list-return" hidden><a></a></div>`);
     const check: CheckInfo<Sample> = { ...tcp("backup", "Backup"), kind: "reported" };
+    const other: CheckInfo<Sample> = tcp("web", "Web");
+    let present = true;
     const live = ui.start(async path => {
-      if (path === statusPath) return status([check], 2000);
-      if (path.endsWith("/backup")) return jsonResponse({ ...check, ...reportedSettings });
-      return historyPage([]);
+      if (path === statusPath) return status(present ? [check, other] : [other], 2000);
+      if (path.endsWith("/backup")) return present ? jsonResponse({ ...check, ...reportedSettings }) : new Response(null, { status: 404 });
+      return present ? historyPage([]) : new Response(null, { status: 404 });
     });
     await live.refresh();
     const links = [...document.querySelectorAll<HTMLAnchorElement>(".crumb a, .list-return a")];
@@ -1829,5 +1831,9 @@ describe("Checks dashboard", () => {
       expect(link.textContent).toBe("Back to source reports");
       expect(link.getAttribute("href")).toBe("/reporting/sources");
     }
+    present = false;
+    await live.refresh();
+    expect(window.location.search).toBe("");
+    expect(ui.get('[data-check-id="web"] a').getAttribute("href")).toBe("/checks?check=web");
   });
 });

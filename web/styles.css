@@ -33,7 +33,7 @@
 .diag-callout {
   @apply rounded-xl px-(--pad) py-4 text-[.94rem];
 }
-.banner {
+.banner[data-tone] {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 0.15rem 0.75rem;
@@ -42,6 +42,7 @@
   border-left: 3px solid var(--accent, var(--color-fail));
   &::before {
     content: "!";
+    content: "!" / "";
     grid-row: span 2;
     margin-top: 0.1rem;
     @apply grid size-5 place-items-center text-paper;

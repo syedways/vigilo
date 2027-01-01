@@ -93,7 +93,7 @@ def check_credentials():
     def bearer(path):
         return {"Authorization": "Bearer " + Path(path).read_text().strip()}
 
-    code, page = get("/agents", ADMIN)
+    code, page = get("/reporting/agents", ADMIN)
     assert code == 200 and ">vm-agent</th><td>Online</td>" in page, (code, page)
     assert "/assets/agents.js?v=" in page and "/assets/app.css?v=" in page, page
 

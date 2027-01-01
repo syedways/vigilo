@@ -313,7 +313,7 @@ echo 'new styles'
       "agents.js": [66, 24],
       "sources.js": [72, 26],
       "resources.js": [80, 28],
-      "checks.js": [113, 41],
+      "checks.js": [114, 41],
       "incidents.js": [76, 27],
     } as const;
     const styles = await measure("app.css");

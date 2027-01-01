@@ -69,7 +69,11 @@ function initPagination(root: HTMLElement): () => void {
 
   // The highlight follows its half when the layout shifts under it.
   const resize = new ResizeObserver(() => {
-    if (current) place(current);
+    if (!current || !highlight) return;
+    highlight.style.transition = "none";
+    place(current);
+    void highlight.offsetWidth;
+    highlight.style.transition = "";
   });
   resize.observe(root);
 

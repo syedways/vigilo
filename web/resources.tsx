@@ -714,6 +714,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
     async update(load, signal, beforeCommit) {
       const { id, size } = requested(doc);
       if (navigation) {
+        delete note.dataset.tone;
         note.textContent = "Loading requested view…";
         note.removeAttribute("hidden");
       }
@@ -727,6 +728,7 @@ export function initResources(doc: Document = document, fetchFn: FetchPage = fet
         bindings = next;
       } catch (error) {
         if (!signal.aborted && navigation) {
+          note.dataset.tone = "bad";
           note.textContent = "Requested view unavailable. Showing the previous view. Refresh to retry.";
         }
         throw error;

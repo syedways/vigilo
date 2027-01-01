@@ -410,6 +410,7 @@ export function initChecks(doc: Document = document, fetchFn: FetchPage = fetch)
         state.selection = refreshSelection(issued, current, detail, history, timing);
       } else if (target) {
         setFilter(doc, "check", "");
+        setFilter(doc, "from", "");
         cancelPage();
         limit = 0;
         state.selection = { kind: "pending", id: "" };

@@ -153,13 +153,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     pauseBtn.setAttribute("aria-pressed", String(paused));
 
     bannerHost.hidden = !banner;
-    if (banner) bannerHost.dataset.tone = navError ? "bad" : tone;
-    if (bannerHost.textContent !== banner) {
-      bannerTitle.textContent = primary;
-      if (detail) {
-        bannerMeta.textContent = detail;
-        bannerHost.replaceChildren(bannerTitle, " ", bannerMeta);
-      } else bannerHost.replaceChildren(bannerTitle);
+    if (banner) {
+      bannerHost.dataset.tone = navError ? "bad" : tone;
+      if (bannerTitle.parentNode !== bannerHost) bannerHost.replaceChildren(bannerTitle);
+      if (bannerTitle.textContent !== primary) bannerTitle.textContent = primary;
+      if (bannerMeta.textContent !== detail) bannerMeta.textContent = detail;
+      if (detail && !bannerMeta.parentNode) bannerHost.append(" ", bannerMeta);
+      else if (!detail && bannerMeta.parentNode) bannerHost.replaceChildren(bannerTitle);
     }
     const message = eff === "paused" ? ("Live updates paused. " + baseBanner).trim() : baseBanner;
     if (lastMessage !== message) {
