@@ -533,11 +533,10 @@ fn request_failure(detail: string) -> storage.RequestFailure {
 
 fn send_http_request(
   timeout: time.Duration,
-  req: mut Ref<http.Request>,
+  req: Ref<http.Request>,
 ) -> Result<int, error> {
-  let response = new_http_client(timeout, RedirectMode.Stop).Do(req)?
-  if let Some(body) = response.Body { let _ = body.Close() }
-  Ok(response.StatusCode)
+  let client = new_http_client(timeout, RedirectMode.Stop)
+  Ok(client.response_metadata(req)?.StatusCode)
 }
 
 fn transport_failure(
@@ -839,8 +838,7 @@ impl ActionWorker {
         "invalid automation request",
       ))
     }
-    let mut request = req
-    classify_automation_result(send_http_request(dest.timeout, request))
+    classify_automation_result(send_http_request(dest.timeout, req))
   }
 
   fn run_automation(self: mut Ref<ActionWorker>, exec: storage.AutomationRecord) {
@@ -909,8 +907,7 @@ impl ActionWorker {
         "invalid notification request",
       )),
       Ok(req) => {
-        let mut http_req = req
-        let res = send_http_request(timeout, http_req)
+        let res = send_http_request(timeout, req)
         if let Err(err) = res {
           if self.ctx.Err().is_some() && errors.Is(err, context.Canceled) {
             // startup reconciles interrupted requests and their cooldown waiters.

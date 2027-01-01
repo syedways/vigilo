@@ -69,6 +69,10 @@ fn batch_fields_belong_to_one_result() -> Result<(), error> {
   assert full as string == SAMPLE
   let bare = json.Marshal(bare_job)?
   assert bare as string == job
+  let mixed = [first, next, full_job, bare_job]
+  let expected = json.Marshal(mixed)?
+  let encoded = encode_results(mixed)?
+  assert encoded as string == expected as string
 
   let missing = f"[{reading(1, 0)},{{{file(2)}}}]"
   assert decode_results(missing.bytes()).is_err()
@@ -87,7 +91,11 @@ fn batch_size_limit() {
   let batch = strings.Join(items, ",")
   let assert Ok(results) = decode_results(f"[{batch}]".bytes())
   assert results.length() == 64
-  assert decode_results(f"[{batch},{SAMPLE}]".bytes()).is_err()
+  // escaped names still count as run IDs, independent of the capacity hint.
+  let escaped = strings.ReplaceAll(batch, "run_id", "run_\\u0069d")
+  let assert Ok(decoded) = decode_results(f"[{escaped}]".bytes())
+  assert decoded.equals(results)
+  assert decode_results(f"[{escaped},{SAMPLE}]".bytes()).is_err()
 }
 
 #[test]
@@ -157,6 +165,8 @@ fn local_results_require_exact_evidence_for_the_outcome_and_collector() -> Resul
     assert report.data.collector() == kind
     let encoded = json.Marshal(report)?
     assert encoded as string == raw
+    let batch = encode_results([report])?
+    assert batch as string == f"[{raw}]"
     for extra in [
       "\"stage\":\"backup\"",
       "\"exit_status\":0",

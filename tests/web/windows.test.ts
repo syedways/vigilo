@@ -4,8 +4,8 @@ import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
 import { localTime } from "../../web/time";
 import * as shell from "../../web/shell";
 import {
-  clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextFrame, nextTurn, overviewPath, readinessPath, policy, reportedPolicy,
-  sampleDefaults, server, statusPath,
+  chartWindow, chooseWindow as choose, clickAndWait, createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextFrame, nextTurn,
+  overviewPath, readinessPath, policy, reportedPolicy, sampleDefaults, server, statusPath,
 } from "./fixtures";
 
 const pass = { ...sampleDefaults, source: "server", outcome: "up", status_code: 200, checked_at_ms: 100_000, duration_ms: 42 } satisfies Sample;
@@ -16,13 +16,6 @@ const api = "/api/v1/checks/api";
 const result = (samples: unknown[], next_cursor: string | null = null) =>
   jsonResponse({ samples: samples.map((sample, i) => Object.assign({ id: 1000 - i }, sample)), next_cursor, retained_since_ms: 0 });
 
-function choose(size: number, selector = '[aria-label="Inventory result window"]') {
-  const select = get<HTMLSelectElement>(selector);
-  select.focus();
-  select.value = String(size);
-  select.dispatchEvent(new Event("change", { bubbles: true }));
-}
-const chartWindow = (size: number) => choose(size, '[data-focus="window"]');
 async function inventoryWindow(size: number, expected: string) {
   choose(size);
   await nextTurn();
@@ -210,15 +203,16 @@ describe("Dashboard result windows", () => {
   });
 
   it("drops expired samples from selected windows after retention removes an older page", async () => {
-    let retained = Array.from({ length: 100 }, (_, i) => i ? { ...fail, checked_at_ms: 100_000 - i } : pass);
+    let retained = Array.from({ length: 15 }, (_, i) => i ? { ...fail, checked_at_ms: 100_000 - i } : pass);
     using ui = await inventoryPage([check], path => path.endsWith("&cursor=older")
-      ? result([{ ...fail, id: 900, checked_at_ms: 90_000 }])
-      : result(retained, retained.length === 100 ? "older" : null), { selected: detail });
+      ? result([{ ...fail, id: 985, checked_at_ms: 90_000 }])
+      : result(retained, retained.length === 15 ? "older" : null), { selected: detail });
     await clickAndWait(ui.get(".history-actions button"));
-    expect(ui.get(".chart-summary").textContent).toContain("1 of 101 passed");
-    chartWindow(90);
-    choose(90);
-    expect(ui.get(".pass-rate").textContent).toBe("1.1%");
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 16 passed");
+    chartWindow(15);
+    choose(15);
+    expect(ui.get(".chart-summary").textContent).toContain("1 of 15 passed");
+    expect(ui.get(".pass-rate").textContent).toBe("6.7%");
     retained = [pass];
     await ui.refresh();
     expect(ui.get(".pass-rate").textContent).toBe("100%");

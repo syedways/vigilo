@@ -89,11 +89,19 @@ fn fields(
   if assert_type<json.Delim>(opening) != Some('{' as json.Delim) {
     return Err(invalid())
   }
-  let mut seen = Map.new<string, bool>()
+  // the largest object reader recognizes eleven keys. keep those slots on
+  // the stack without making this estimate a new protocol limit.
+  let mut seen = Slice.make<string>(11)
+  let mut count = 0
   while decoder.More() {
     let name = assert_type<string>(decoder.Token()?).ok_or_else(invalid)?
-    if seen.get(name).is_some() { return Err(invalid()) }
-    seen[name] = true
+    if seen[..count].contains(name) { return Err(invalid()) }
+    if count == seen.length() {
+      seen = seen.append(name)
+    } else {
+      seen[count] = name
+    }
+    count += 1
     read(name)?
   }
   let _ = decoder.Token()?
@@ -293,7 +301,10 @@ pub fn decode_results(contents: Slice<byte>) -> Result<Slice<Report>, error> {
   let _ = decoder.Token()?
   if !decoder.More() { return Err(errors.New("empty result batch")) }
   let mut row = ResultFields { .. }
-  let mut results = Slice.new<Report>()
+  // every report has a run ID. escaped keys or matching values can change the
+  // estimate, so use it only to reserve space and enforce the limit below.
+  let capacity = min(MAX_RESULTS, bytes.Count(data, "\"run_id\"".bytes()))
+  let mut results = Slice.new<Report>().reserve(capacity)
   while decoder.More() {
     if results.length() == MAX_RESULTS {
       return Err(errors.New("too many results"))
