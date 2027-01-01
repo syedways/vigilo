@@ -77,20 +77,6 @@ with the required reader scopes.
 Run `mise run verify` before submitting changes. It runs lint, unit tests and
 integration tests. CI runs Chromium separately.
 
-### Coordinate related pull requests
-
-For a batch of ready changes, settle the landing order before publishing.
-Land prerequisites first, then update dependent branches together against
-their intended base. Group small fixes into one push when they're ready.
-Publish early when you need feedback. Each new PR revision starts six jobs
-and supersedes its previous run. A green result on an older base cannot
-replace the checks on the proposed merge.
-
-Use `gh run view RUN_ID --json headSha,createdAt,updatedAt,jobs` to compare
-revisions. Check the head SHA, then separate time waiting to start from time
-inside each job. Compare the elapsed time and the sum of job durations.
-A dependency can save runner time while making everyone wait longer.
-
 ### Test the dashboard
 
 Run `mise run web:test` for DOM tests without a server. For the full dashboard
@@ -120,16 +106,7 @@ to check examples, links and generated Markdown.
 
 ## Run the VM tests
 
-CI uses KVM on hosted runners. On eligible changes it compares each VM
-group's Nix derivations with a recent successful build of the merged base.
-The default is to report matches and still run the tests. Keep that default
-until at least 20 varied PRs show agreement with full runs, including
-changes to tests, the dashboard, Nix, examples and the workflow.
-
-Setting the repository variable `CI_REUSE_KVM` to `true` lets an exact
-match skip that group's build. A different runner image, incomplete evidence,
-or a previous reuse runs the full group. Re-run the workflow to force fresh
-VM checks. Clear the variable to return to reporting only.
+To reproduce a CI failure without KVM, use the matching `-emulated` build.
 
 Run `nix build --no-link .#capacity-emulated` to measure resource use and
 test full-disk recovery in a disposable VM. The test advances the guest
