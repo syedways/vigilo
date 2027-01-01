@@ -379,7 +379,8 @@ describe("Dashboard result windows", () => {
     using ui = await inventoryPage([{ ...check, latest: fail }], () => result([fail, pass]), {
       page: "overview", readiness: () => jsonResponse({}, 503),
     });
-    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(ui.live.dataset.state).toBe("partial");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics");
     await inventoryWindow(15, "50%");
     await ui.refresh();
     expect(ui.get(".pass-rate").textContent).toBe("50%");

@@ -4,9 +4,10 @@ description: Locate failures, compare resource usage and probe history, and tell
 aiGenerated: true
 ---
 
-Start on **Overview**. Check **Updated** before reading the counts. When the
-page loses contact, the last data you saw can be older than the problem
-you’re investigating.
+Open **Overview** and check **Updated** before reading the counts. If this
+is your first visit and you see **No checks configured**, add a check to
+the [server configuration](/start/first-website/). The dashboard reads the
+configuration and results. It cannot change checks or run actions.
 
 | Question | Where to look |
 | --- | --- |
@@ -19,6 +20,24 @@ you’re investigating.
 
 An agent can be online while a job on that host has stopped reporting.
 A source can also report results without running an agent.
+
+## Triage an outage
+
+1. Read the number of checks that need attention under **Overview**.
+   It counts each check once. A failed or skipped check can also be stale,
+   so adding the reasons under **Healthy checks** can overcount. A pending
+   check has no result yet and hasn't been marked stale.
+2. Select the combined failure, skip, and stale counts to see all checks
+   that need attention. Choose **By group** to compare sources when several
+   checks fail together. Expand a row to read
+   the check ID, failure reason, and fields hidden on a small screen.
+3. Choose **Open incidents** for the full list. **Latest open incidents**
+   shows at most three. An incident can stay open after a successful
+   result while Vigilo waits for more consecutive successes. Compare the
+   count with **Recovery threshold** in the check's settings.
+4. If the checks look healthy but you missed an alert, [trace its delivery](/operate/investigate/#trace-an-alert).
+   Admins can also expand [**Monitor**](/operate/readiness/) to check the
+   server's storage, overdue probes, and pending actions.
 
 ## Inspect an alert policy
 
@@ -50,8 +69,16 @@ reports. Choose **By group** to see each group’s checks together.
 **Ungrouped** lists checks without a group. If you named a group
 `Ungrouped`, it appears as **Group “Ungrouped”**.
 
-Search and filters affect the check list. **Latest open incidents**
-still shows the three most recent open incidents across all checks.
+Search and filters affect the check list. The summary and incidents on
+**Overview** still cover all checks. Select a check, then use the **Checks**
+link above its name to return to the filtered inventory. Use your browser's
+Back button to return to **Overview**. Bookmark the filtered URL to repeat
+the investigation with current data.
+
+Choose **Clear filters** to remove the search and filters together.
+In the check list this keeps your sorting and grouping. In **Resources**
+it keeps the sort order and the selected resource.
+
 On **Agents**, select a status to filter the list. The counts beside
 each status include all agents, even when you search by name.
 
@@ -65,8 +92,8 @@ A check can appear under several filters.
   spot late arrivals.
 - **Overdue successes** shows checks past **Success due**.
 
-Select a check ID for its history. Choose **All** and clear the search
-to see every source, including those without expected checks.
+Select a check ID for its history. Choose **Clear filters** to see every
+source, including those without expected checks.
 
 ## Read a check’s history
 
@@ -87,7 +114,9 @@ excludes skipped results after it picks that window. The **Latest results**
 menu above the check list changes only the list.
 
 Expand a row in **History** to see exact timestamps and any fields hidden
-on smaller screens. Use **Show older results** to load up to 500 samples.
+on smaller screens. **Show more** reveals rows already loaded beyond
+the first ten. It flags hidden results that need attention. **Show older
+results** requests another page, up to 500 loaded samples in all.
 Check the timestamps for gaps. A high pass rate alone can’t tell you how
 long a site was available.
 Loading more results can change the pass rate without changing
@@ -106,8 +135,7 @@ the charts.
 When a refresh confirms that the selected check was removed from the
 server configuration, its details close and its ID disappears from the
 URL. Vigilo keeps your search text. If the selected group no longer
-exists, the group filter resets. To see all checks, clear the search
-box and any remaining filters.
+exists, the group filter resets. Choose **Clear filters** to see all checks.
 
 ## Compare resource usage
 
@@ -139,10 +167,18 @@ or **Resume** to follow changes. Screen readers announce when updates
 pause and resume.
 
 - **Stale** means more than 30 seconds have passed without a fresh update.
+- **Partial** on **Overview** means the inventory and incidents updated,
+  but **Monitor** diagnostics could be older. **Updated** tracks the
+  inventory refresh. Check **Captured** in **Monitor** before relying on
+  its readiness status. If retries slow down, the inventory can turn
+  **Stale** while the diagnostics warning remains visible.
 - **Disconnected** shows the last known data while Vigilo retries. Choose
   **Refresh** to try again now.
 - **Sign in required** clears the monitoring data and stops updates.
   Reload the page to sign in again.
 
 Browser timestamps use local time. Compare the UTC offsets when sharing
-evidence. Without JavaScript, reload for fresh data and read timestamps in UTC.
+evidence. Without JavaScript, use **Checks** and **Incidents** to read a
+snapshot in UTC. Reload those pages for fresh data. **Overview** needs
+JavaScript to show the inventory and open incidents. Charts, live filters,
+and automatic updates also need JavaScript.

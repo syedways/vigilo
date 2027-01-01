@@ -212,9 +212,19 @@ describe("Readiness diagnostics", () => {
     expect(ui.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Storage writable");
 
     mode = "malformed";
+    status.checks = [];
     await handle.refresh();
-    expect(ui.live.textContent).toContain("Disconnected");
+    expect(ui.live.textContent).toContain("Partial");
+    expect(ui.banner.textContent).toContain("Monitor diagnostics may be out of date");
+    expect(ui.announce.textContent).toBe(ui.banner.textContent);
+    expect(ui.main.textContent).toContain("No checks configured.");
     expect(ui.main.querySelector("[data-vigilo-monitor]")?.textContent).toContain("Storage writable");
+
+    mode = "ok";
+    status.checks = [backup];
+    await handle.refresh();
+    expect(ui.live.textContent).toContain("Live");
+    expect(ui.banner.hidden).toBe(true);
 
     // 403 clears protected monitor diagnostics immediately while leaving Overview checks live.
     const summary = ui.get("#monitor-summary");

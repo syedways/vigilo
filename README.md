@@ -63,6 +63,10 @@ Open the address Vigilo prints. Sign in as `admin` with the password in
 Keep the password file private. Your configuration
 and check history stay in `monitor/` across restarts.
 
+In [the dashboard](https://vigilo.syed.page/operate/dashboard/), open **Checks**
+and select the ID from your configuration. Compare two results in **History**.
+If a request failed, expand its row to see the reason and any diagnostic detail.
+
 ## What you can monitor
 
 - **[Websites and ports](https://vigilo.syed.page/monitor/http-tcp/)** — Check HTTP responses and TCP connections, then compare response times across recent probes.

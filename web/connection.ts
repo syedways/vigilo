@@ -37,7 +37,7 @@ export function createLoader(fetchFn: FetchPage, owner: AbortSignal, stopUnautho
   return load;
 }
 
-export type Connection = "connecting" | "live" | "unauthorized" | "disconnected";
+export type Connection = "connecting" | "live" | "partial" | "unauthorized" | "disconnected";
 export type ConnectionState = Connection | "paused" | "stale";
 
 export const POLL_INTERVAL_MS = 5_000;
@@ -90,16 +90,19 @@ export function deriveConnectionState(conn: Connection, paused: boolean, ageMs: 
 const messages = {
   connecting: ["Connecting", "warn"],
   live: ["Live", "ok"],
+  partial: ["Partial", "warn", "Monitor diagnostics may be out of date. Select Refresh to retry."],
   paused: ["Paused", "warn"],
   stale: ["Stale", "warn", "Waiting for fresh data."],
   disconnected: ["Disconnected", "bad"],
   unauthorized: ["Sign in required", "bad", "Reload to sign in."],
 } satisfies Record<ConnectionState, [string, Tone, string?]>;
 
-export function selectStatusMessage(state: ConnectionState, failures: number) {
+export function selectStatusMessage(state: ConnectionState, failures: number, connection: Connection) {
   const [label, tone, message = ""] = messages[state];
   let banner = message;
-  if (state === "paused" && failures) banner = "Refresh failed. Select Refresh to retry.";
+  if (connection === "partial" && state !== "partial") {
+    banner = state === "paused" ? messages.partial[2] : message + " " + messages.partial[2];
+  } else if (state === "paused" && failures) banner = "Refresh failed. Select Refresh to retry.";
   if (state === "disconnected") banner = "Connection lost (retry #" + failures + "). Showing last known state.";
   return { label, tone, banner };
 }

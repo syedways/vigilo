@@ -133,6 +133,7 @@ tr:has([aria-current]),
   @apply min-h-76 text-muted;
   @apply *:mt-[1.4rem] *:h-12 *:rounded-[.35rem] *:bg-subtle *:last:w-[74%];
 }
+noscript:has(p) + .skeleton,
 .banner:not([hidden]) + main .skeleton {
   display: none;
 }

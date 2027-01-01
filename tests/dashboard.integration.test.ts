@@ -407,7 +407,7 @@ describe("Live dashboard integration", () => {
       expect(cells()).toHaveLength(4);
       search.value = "";
       search.dispatchEvent(new Event("input"));
-      ui.main.querySelectorAll("button")[1]!.click();
+      ui.get<HTMLButtonElement>('.filter-group button[data-focus="failures"]').click();
       expect(cells().map(row => row[1])).toEqual(workload === "jobs" ? ["failure", "failure"] : ["unavailable", "unhealthy"]);
     });
   }, testTimeoutMs);

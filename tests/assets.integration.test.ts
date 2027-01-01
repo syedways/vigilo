@@ -346,7 +346,7 @@ echo 'new styles'
       expect(loaded.reduce((n, asset) => n + asset.raw, 0), file).toBeLessThanOrEqual(rawKiB * 1024);
       expect(loaded.reduce((n, asset) => n + asset.gzip, 0), file).toBeLessThanOrEqual(gzipKiB * 1024);
     }
-    expect(total).toBeLessThanOrEqual(288 * 1024);
+    expect(total).toBeLessThanOrEqual(292 * 1024);
 
     // Every file built, tracked or embedded must be counted in the budget.
     measured.sort();
