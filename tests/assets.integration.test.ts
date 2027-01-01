@@ -53,7 +53,7 @@ describe("Embedded dashboard assets", () => {
     expect(await Bun.file(asset).text()).toBe("first");
 
     await Bun.write(join(dir.path, "src/main.lis"), "changed");
-    await Bun.write(join(dir.path, "vigilo.dev.toml"), "changed");
+    await Bun.write(join(dir.path, "tools/vigilo.dev.toml"), "changed");
     await refresh();
     expect(builds).toBe(2);
 
