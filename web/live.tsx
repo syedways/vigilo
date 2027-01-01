@@ -13,6 +13,7 @@ import {
   hasRouter,
   setMonitorAllowed,
   stageMain,
+  stopNavigation,
 } from "./router";
 import {
   type Connection,
@@ -161,6 +162,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
       stageCommitted = true;
       stage.commit(() => activate(true));
     }
+    stopNavigation(doc);
     suspend();
     pageTitle(doc, "");
     pillEl.removeAttribute("title");

@@ -11,10 +11,12 @@ import type { FetchPage } from "./connection";
 import {
   type ExpectedCheck,
   type Source,
+  type SourceBinding,
   type SourceFilter,
   isSources,
   matches,
   needsAttention,
+  sourceBindings,
   sourceRows,
 } from "./source";
 import { reportEvidence } from "./model";
@@ -81,6 +83,11 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
   localizeTimes(host);
   let mounted = false;
   let sources: Source[] | undefined;
+  let bindings = new Map<string, SourceBinding>();
+  for (const row of host.querySelectorAll<HTMLElement>("[data-check-id]")) {
+    const source = row.closest<HTMLElement>("[data-source]")?.dataset.source;
+    if (source) bindings.set(row.dataset.checkId!, { source });
+  }
   const expanded = new Set<string>();
   function render() {
     if (!sources || !host) return;
@@ -176,6 +183,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       const body = await load("/api/v1/sources", isSources);
       await beforeCommit(signal);
       signal.throwIfAborted();
+      bindings = sourceBindings(bindings, body.sources);
       sources = body.sources;
       render();
       const checks = sources.reduce((sum, source) => sum + source.checks.length, 0);
@@ -183,6 +191,7 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     },
     unauthorized() {
       sources = undefined;
+      bindings.clear();
       toolbar.remove();
       host.replaceChildren();
     },

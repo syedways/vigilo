@@ -64,6 +64,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <p>{{if .SelectedLabel}}No incidents on this page.{{else}}No {{if .LatestHref}}older {{end}}incidents recorded.{{end}}</p>
 {{end}}
 {{if .Selected}}
+<section class='stack incident-history' data-owner='detail:{{.Selected}}'>
   <h2{{if .SelectedParent}} data-parent='{{.SelectedParent}}'{{end}}>#{{.Selected}}{{if .SelectedLabel}} {{.SelectedLabel}}{{end}}</h2>
   <p>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
   {{if or .Transitions .TransitionResetHref}}
@@ -214,6 +215,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
     <p>No {{if .AutomationResetHref}}older {{end}}automations recorded.</p>
   {{end}}
   {{end}}
+</section>
 {{end}}
 {{if .Silences}}
 <h2>Maintenance silences</h2>

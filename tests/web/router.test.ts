@@ -9,7 +9,7 @@ import { bindInitialHandle, bootPage, installRouter, setMonitorAllowed } from ".
 import { initSources } from "../../web/sources";
 import { localTime, shortTime } from "../../web/time";
 import type { FetchPage } from "../../web/connection";
-import { emptyIncidents, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
+import { createDomHarness, emptyIncidents, forbidden, get, jsonResponse, nextTurn, overviewPath, ready, readinessPath, server, statusPath } from "./fixtures";
 
 function mountShell(href = "http://127.0.0.1:8080/") {
   window.happyDOM.setURL(href);
@@ -193,7 +193,7 @@ describe("Shell router", () => {
     }
   });
 
-  it("keeps the current page usable if target navigation fails and cancels superseded transitions", async () => {
+  it.each([200, 403])("keeps the current page usable after failure and ignores a superseded %i", async status => {
     mountShell();
     const slowSources = Promise.withResolvers<Response>();
     let failResources = true;
@@ -228,13 +228,19 @@ describe("Shell router", () => {
       await nextTurn();
       get<HTMLAnchorElement>('header nav a[href="/agents"]').click();
       await nextTurn();
-      slowSources.resolve(jsonResponse({ sources: [] }));
+      slowSources.resolve(jsonResponse({ sources: [] }, status));
       await nextTurn();
       expect(window.location.pathname).toBe("/agents");
       expect(get("main").dataset.vigiloPage).toBe("agents");
       expect(get("h1").textContent).toBe("Agents");
       expect(get("[data-vigilo-banner]").hidden).toBe(true);
       expect(announce.textContent).toBe("");
+      expect(get("main").textContent).toContain("archive");
+      expect(get("[data-vigilo-live]").dataset.state).toBe("live");
+
+      get<HTMLAnchorElement>('header nav a[href="/resources"]').click();
+      await nextTurn();
+      expect(get("main").dataset.vigiloPage).toBe("resources");
     } finally {
       router.destroy();
       initial.destroy();
@@ -248,8 +254,12 @@ describe("Shell router", () => {
     const fetchFn = apiFetch({
       "/api/v1/agents": () => new Response("unauthorized", { status: 401 }),
     });
+    const requests: string[] = [];
     const router = installRouter(document, {
-      fetchFn,
+      fetchFn(path, options) {
+        requests.push(path);
+        return fetchFn(path, options);
+      },
       importModule: async (url) => modules[url] ?? Promise.reject(new Error(url)),
       skipStyles: true,
     });
@@ -264,11 +274,41 @@ describe("Shell router", () => {
       expect(window.location.pathname).toBe("/agents");
       expect(get("main").childNodes).toHaveLength(0);
       expect(get("[data-vigilo-live]").dataset.state).toBe("unauthorized");
+
+      // returning to Overview in the same document must not restart polling.
+      window.history.replaceState(null, "", "/");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await nextTurn();
+      expect(requests).toEqual(["/api/v1/agents"]);
+      expect(get("main").childNodes).toHaveLength(0);
+      expect(get("[data-vigilo-live]").dataset.state).toBe("unauthorized");
     } finally {
       router.destroy();
       initial.destroy();
       document.head.replaceChildren();
       document.body.replaceChildren();
+    }
+  });
+
+  it("clears a newly loaded page when the open tab still has the earlier router", async () => {
+    using ui = createDomHarness("agents", "http://127.0.0.1:8080/agents");
+    // a page imported after an upgrade can only rely on the original teardown method.
+    const key = Symbol.for("vigilo.router");
+    let stopped = false;
+    Reflect.set(window, key, { destroy() { stopped = true; } });
+    try {
+      const allowed = apiFetch();
+      let denied = false;
+      const live = ui.start(async (path, options) => denied ? forbidden() : allowed(path, options));
+      await live.refresh();
+      expect(ui.main.textContent).toContain("archive");
+      denied = true;
+      await live.refresh();
+      expect(ui.main.childNodes).toHaveLength(0);
+      expect(ui.live.dataset.state).toBe("unauthorized");
+      expect(stopped).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, key);
     }
   });
 

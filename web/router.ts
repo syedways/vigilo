@@ -77,7 +77,7 @@ interface RouterState {
   modules: Map<string, Promise<Record<string, unknown>>>;
   styles: Map<string, Promise<HTMLLinkElement>>;
   go(url: URL, mode: "push" | "pop", trigger?: Element | null): Promise<void>;
-  destroy(): void;
+  destroy(scope?: "navigation"): void;
 }
 
 const ROUTER_KEY = Symbol.for("vigilo.router");
@@ -115,6 +115,12 @@ export function claimStage(doc: Document): LiveStage | undefined {
 
 export function hasRouter(doc: Document): boolean {
   return Boolean(getRouter(doc));
+}
+
+// an open tab may import an updated page with an earlier router.
+// its destroy method stops all activity, including navigation.
+export function stopNavigation(doc: Document) {
+  getRouter(doc)?.destroy("navigation");
 }
 
 export function setMonitorAllowed(doc: Document, allowed: boolean) {
@@ -322,6 +328,7 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
     modules: new Map(),
     styles: new Map(),
     async go(url, mode, trigger) {
+      if (signal.aborted) return;
       const route = routeFor(url.pathname);
       if (!route) return win.location.assign(url.href);
       state.pending?.cancel();
@@ -446,12 +453,14 @@ export function installRouter(doc: Document, options: RouterOptions = {}): Route
       if (!nextHandle) currentStage.fail();
       else if (state.staging !== currentStage && state.pathname === url.pathname) state.active = nextHandle;
     },
-    destroy() {
+    destroy(scope) {
       state.pending?.cancel();
+      lifecycle.abort();
+      // keep the sign-in message active and prevent a late module from booting again.
+      if (scope === "navigation") return;
       state.active?.destroy();
       state.active = undefined;
       state.activeControls = undefined;
-      lifecycle.abort();
       if (win[ROUTER_KEY] === state) delete win[ROUTER_KEY];
     },
   };

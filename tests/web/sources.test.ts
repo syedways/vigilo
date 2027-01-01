@@ -77,6 +77,77 @@ describe("Live Sources", () => {
     expect(isSources({ sources: [advanced, { ...remote, checks: [{ ...check, processed_at_ms: 3000 }] }] })).toBe(false);
   });
 
+  it("retains the server-rendered source through a conflicting first response", async () => {
+    using ui = createDomHarness("sources");
+    const host = ui.get("[data-vigilo-sources]");
+    host.innerHTML = `<section data-source="nas"><table><tbody>
+      <tr data-check-id="backup"><th>backup</th><td>server evidence</td></tr>
+    </tbody></table></section>`;
+    let sources: object[] = [{ ...unused, checks: [quiet] }];
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await nextTurn();
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(host.textContent).toContain("server evidence");
+
+    sources = [nas];
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(host.textContent).toContain("copy exit 23");
+  });
+
+  it("retains check ownership across removals and rejects a whole conflicting refresh", async () => {
+    using ui = createDomHarness("sources");
+    let sources: object[] = [nas];
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await live.refresh();
+    const previous = ui.get('[data-check-id="backup"]');
+    const archive = { ...quiet, id: "archive" };
+
+    // The first row must not bind archive to a source if a later row changes owner.
+    sources = [{ ...unused, checks: [archive, quiet] }];
+    expect(isSources({ sources })).toBe(true);
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(ui.get('[data-check-id="backup"]')).toBe(previous);
+    expect(ui.main.textContent).toContain("copy exit 23");
+
+    sources = [unused];
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(previous.isConnected).toBe(false);
+    sources = [{ ...nas, checks: [{ ...quiet, collector: "file" }] }];
+    expect(isSources({ sources })).toBe(true);
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("disconnected");
+    expect(ui.main.textContent).toContain("No expected checks.");
+
+    sources = [{ ...nas, checks: [archive, backup] }];
+    await live.refresh();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.get('[data-source="nas"] [data-check-id="archive"]').textContent).toContain("archive");
+    expect(ui.main.textContent).toContain("copy exit 23");
+  });
+
+  it("does not bind a check from a cancelled refresh while a press holds the view", async () => {
+    using ui = createDomHarness("sources");
+    let sources: object[] = [unused];
+    const live = ui.start(async () => jsonResponse({ sources }));
+    await live.refresh();
+    window.dispatchEvent(new PointerEvent("pointerdown"));
+    sources = [{ ...unused, checks: [quiet] }];
+    const held = live.refresh();
+    await nextTurn();
+    ui.setVisibility("hidden");
+    await held;
+    expect(ui.main.textContent).toContain("No expected checks.");
+
+    sources = [nas];
+    ui.setVisibility("visible");
+    await nextTurn();
+    expect(ui.live.dataset.state).toBe("live");
+    expect(ui.main.textContent).toContain("copy exit 23");
+  });
+
   it("brings a new failure or deadline breach into the source summary", async () => {
     using ui = createDomHarness("sources");
     const others = Array.from({ length: 10 }, (_, i) => ({ ...quiet, id: "a" + i }));
