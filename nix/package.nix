@@ -213,30 +213,61 @@ let
         ${lib.getExe zstd} -q -o "$out"
     '';
   };
+  offline = {
+    strictDeps = true;
+    dontConfigure = true;
+    nativeBuildInputs = [
+      lisette
+      # bindgen type-checks native packages with cgo enabled. the application remains static.
+      stdenv.cc
+      go_1_27
+    ];
+    CGO_ENABLED = "0";
+    GOTOOLCHAIN = "local";
+    # emission also resolves modules, and Lisette clears GOFLAGS.
+    GOPROXY = "file://${goModules}";
+    GOSUMDB = "off";
+    preBuild = goEnv + ''
+      mkdir -p "$GOCACHE"
+      # refresh timestamps so go keeps entries from older seed archives.
+      ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"
+    '';
+  };
+  mkOffline = attrs: stdenvNoCC.mkDerivation (final: offline // attrs final);
+  # Warm the Go bindings independently of the application and dashboard.
+  # Lisette still resolves new imports and checks the local packages' stamps.
+  typedefs = mkOffline (_: {
+    name = "vigilo-go-typedefs";
+    src = source (lib.fileset.unions [ ]);
+    dontFixup = true;
+    allowedReferences = [ ];
+    buildPhase = ''
+      runHook preBuild
+      mkdir src
+      cat > src/main.lis <<'LIS'
+      import "go:github.com/godbus/dbus/v5"
+      import "go:github.com/pelletier/go-toml/v2"
+      import "go:golang.org/x/sys/unix"
+      import "go:vigilo.local/assets"
+      import "go:vigilo.local/manifest"
+
+      fn main() {}
+      LIS
+      lis check --errors-only
+      runHook postBuild
+    '';
+    installPhase = "cp -r target/.lisette/typedefs $out";
+  });
 in
-stdenvNoCC.mkDerivation (finalAttrs: {
+mkOffline (finalAttrs: {
   pname = "vigilo";
   version = manifest.project.version;
   src = productionSource;
-  strictDeps = true;
-  dontConfigure = true;
-  nativeBuildInputs = [
-    lisette
-    # bindgen type-checks native packages with cgo enabled. the application remains static.
-    stdenv.cc
-    go_1_27
-  ];
-  CGO_ENABLED = "0";
-  GOTOOLCHAIN = "local";
-  # emission also resolves modules, and Lisette clears GOFLAGS.
-  GOPROXY = "file://${goModules}";
-  GOSUMDB = "off";
   assetsDir = webAssets;
-  preBuild = goEnv + ''
+  preBuild = offline.preBuild + ''
     cp -r --no-preserve=mode "$assetsDir"/{dist,lookout} assets/
-    mkdir -p "$GOCACHE"
-    # refresh timestamps so go keeps entries from older seed archives.
-    ${lib.getExe zstd} -dc ${goBuildCache} | tar -xmf - -C "$GOCACHE"
+    mkdir -p target/.lisette
+    cp -r --no-preserve=mode ${typedefs} target/.lisette/typedefs
   '';
   buildPhase = ''
     runHook preBuild
@@ -267,6 +298,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       lisette
       goModules
       goBuildCache
+      typedefs
       webAssets
       ;
     tests.unit = finalAttrs.finalPackage.overrideAttrs {
