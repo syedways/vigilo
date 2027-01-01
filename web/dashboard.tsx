@@ -2,7 +2,6 @@
 /** @jsx h */
 import { rowToggle } from "./controls";
 import { rememberView } from "./selection";
-import { countLabel, pageTitle } from "./shell";
 import { localizeTimes, relative, time } from "./time";
 import { type Incident, OVERVIEW_INCIDENT_LIMIT, isIncidents, incidentTitle, overviewSources } from "./incident";
 import { inventory } from "./inventory";
@@ -165,30 +164,19 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
       {agentNotes}
     </a>
   );
-  const coverage = <strong />;
-  const peaks = <span />;
+  const gaps = <strong />;
   const resources = (
     <a href="/resources" hidden>
-      <span>Current resources</span>
-      {coverage}
-      {peaks}
+      <span>Resource gaps</span>
+      {gaps}
+      <span>Without fresh readings</span>
     </a>
   );
   function updateResources(summary?: ResourceSummary) {
-    if (!summary && doc.activeElement === resources) focusInventory();
-    resources.toggleAttribute("hidden", !summary);
-    if (!summary) return;
-    const { current, total, highest_load_1m: load, least_free_percent: free, largest_cgroup_bytes: memory } = summary;
-    coverage.textContent = `${current} / ${total}`;
-    coverage.dataset.tone = current < total ? "warn" : "ok";
-    peaks.textContent =
-      [
-        load !== null && `Peak 1m load ${load.toFixed(2)}`,
-        free !== null && `Least space ${free.toFixed(1)}% free`,
-        memory !== null && `Largest cgroup ${(memory / 1048576).toFixed(1)} MiB`,
-      ]
-        .filter(Boolean)
-        .join(" · ") || "Compare readings";
+    const missing = summary ? summary.total - summary.current : 0;
+    if (!missing && doc.activeElement === resources) focusInventory();
+    resources.toggleAttribute("hidden", !missing);
+    if (missing && summary) gaps.textContent = `${missing} of ${summary.total}`;
   }
   const health = doc.createElement("progress");
   health.setAttribute("aria-label", "Healthy checks");
@@ -282,11 +270,6 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     const { healthy, pending, stale, skipped, failed } = checkCounts(checks);
     // A stale check can also have failed or skipped its last run.
     const attention = checks.length - healthy - pending;
-    const total = countLabel(checks.length, "check");
-    const summary = attention
-      ? attention + " of " + total + (attention === 1 ? " needs" : " need") + " attention"
-      : total;
-    pageTitle(doc, summary + " · " + countLabel(agents.length, "agent"));
     const checksCard = checkCount.parentElement!;
     const metrics = checksCard.parentElement!;
     const empty = !checks.length && !agents.length && !incidents.length && resources.hasAttribute("hidden");
@@ -297,9 +280,13 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
     health.hidden = !checks.length;
     health.max = checks.length || 1;
     health.value = healthy;
-    const issueText = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"]
-      .filter(Boolean)
-      .join(", ");
+    const reasons = [failed && failed + " failed", stale && stale + " stale", skipped && skipped + " skipped"].filter(
+      Boolean,
+    );
+    const issueText =
+      reasons.length > 1
+        ? attention + (attention === 1 ? " needs" : " need") + " attention (" + reasons.join(", ") + ")"
+        : reasons.join("");
     if ((doc.activeElement === issues && !issueText) || (doc.activeElement === pendingLink && !pending))
       focusInventory();
     issues.toggleAttribute("hidden", !issueText);

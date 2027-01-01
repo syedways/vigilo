@@ -2,7 +2,7 @@
 /** @jsx h */
 /** @jsxFrag Fragment */
 import { h, Fragment } from "preact";
-import { countLabel, pageTitle } from "./shell";
+import { countLabel } from "./shell";
 import { sourceIcon, Icon, Table, Stamp, render as draw } from "./tables";
 import { rowToggle, listFilters } from "./controls";
 import { rememberInventory } from "./row-focus";
@@ -93,10 +93,14 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
     if (!sources || !host) return;
     const { restore } = rememberInventory(host, "#source-search");
     const groups = [];
+    let matches = 0;
+    let checks = 0;
     const search = state.query.trim().toLowerCase();
     for (const source of sources) {
       const rows = sourceRows(source, search, state.filter);
+      checks += source.checks.length;
       if (!rows) continue;
+      matches += rows.length;
       groups.push(
         <section key={source.id} data-source={source.id}>
           <h2 data-owner={"source:" + source.id}>
@@ -126,7 +130,15 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
         </section>,
       );
     }
-    if (!groups.length)
+    if (groups.length) {
+      const count = (shown: number, total: number, noun: string) =>
+        (shown === total ? "" : shown + " of ") + countLabel(total, noun);
+      groups.unshift(
+        <small role="status">
+          {count(groups.length, sources.length, "source")} · {count(matches, checks, "expected check")}
+        </small>,
+      );
+    } else
       groups.push(
         <p>
           {sources.length ? (
@@ -186,8 +198,6 @@ export function initSources(doc: Document = document, fetchFn: FetchPage = fetch
       bindings = sourceBindings(bindings, body.sources);
       sources = body.sources;
       render();
-      const checks = sources.reduce((sum, source) => sum + source.checks.length, 0);
-      pageTitle(doc, countLabel(sources.length, "reporting source") + " · " + countLabel(checks, "expected check"));
     },
     unauthorized() {
       sources = undefined;

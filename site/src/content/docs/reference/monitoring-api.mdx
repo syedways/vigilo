@@ -376,6 +376,14 @@ The `service` scope includes other systemd services and timers. Only loaded
 services can report cgroup counters. An active timer can have a recent
 `observed_at_ms` and an empty `measurements` list.
 
+The optional `warning` describes a problem in the last observation, such as a
+failed unit, a collector error, exhausted space, or a reading outside a
+configured limit. Check `stale` before acting on it. For example, a failed
+unit can still have current measurements, and an overdue report can still
+carry a warning. Limit comparisons use the current policy. They do not
+evaluate sustain time, recovery, or incident state. Use
+[incidents](api.ref:api:listIncidents) to find open alerts.
+
 ### Read a history window
 
 For [resource history](api.ref:api:getResourceHistory), replace `{id}` in
@@ -419,7 +427,7 @@ later than `captured_at_ms`, **Sources** still shows it. The resource list
 returns a null timestamp and no measurements until the clock catches up.
 
 Once the server records a missed reporting deadline, moving the clock
-back does not make that reading current again. The overview excludes
+back does not make that reading current again. The status snapshot excludes
 it from the current count and summary measurements.
 A stale reading can remain visible after its raw history expires.
 Removing and re-enabling the check clears the current reading until the

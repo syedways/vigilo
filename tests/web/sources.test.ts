@@ -15,6 +15,7 @@ it("formats local midnight and distinguishes the repeated hour by offset", () =>
   expect(shortTime(now)).toBe(dateFormats().axis(now));
   expect(shortTime(0)).toBe(dateFormats().dated(0));
   expect(tokyo.full(midnight)).toContain("13:00:00 GMT+9");
+  expect(dateFormats("en-US", "UTC").full(midnight)).toContain("04:00:00 UTC");
   expect(ny.full(midnight + 5_400_000)).toContain("01:30:00 GMT-4");
   expect(ny.full(midnight + 9_000_000)).toContain("01:30:00 GMT-5");
   expect(ny.zone).toBe("America/New_York");
@@ -282,6 +283,8 @@ describe("Live Sources", () => {
       response = jsonResponse({ sources: [nas, unused] });
       await live.refresh();
       expect(ui.main.querySelectorAll("section[data-source]:not(:has(table))")).toHaveLength(1);
+      const totals = () => ui.get("[data-vigilo-sources] > [role=status]").textContent;
+      expect(totals()).toBe("2 sources · 1 expected check");
       const emptySource = ui.get('[data-source="unused"]');
       expect(emptySource.textContent).toContain("No expected checks.");
       expect(emptySource.textContent).not.toContain("Last delivery");
@@ -289,6 +292,7 @@ describe("Live Sources", () => {
       search.value = "BaCK";
       search.dispatchEvent(new Event("input"));
       expect(ui.main.textContent).not.toContain("unused");
+      expect(totals()).toBe("1 of 2 sources · 1 expected check");
       click("Failures");
       const link = ui.get("a");
       link.focus();
@@ -330,4 +334,6 @@ it("keeps relative times directional at unit boundaries", () => {
   expect(relativeTime(900_000, 0)).toBe("in 15 minutes");
   expect(relativeTime(1, 1_001)).toBe("1 second ago");
   expect(relativeTime(99, 99)).toBe("now");
+  expect(relativeTime(0, 18_000, true)).toBe("18s");
+  expect(relativeTime(0, 3_601_000, true)).toBe("1h");
 });

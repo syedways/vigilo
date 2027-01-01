@@ -2,6 +2,7 @@ import "go:context"
 import "go:database/sql"
 import "go:net/http"
 import "go:net/url"
+import "go:slices"
 import "go:strconv"
 import "go:strings"
 import "go:time"
@@ -12,40 +13,74 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
   <section class='panel stack resource-detail' data-owner='detail:{{.Selected}}'>
     <div class='history-header'>
       <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
-      <a href='/resources' data-focus='close-resource'>All resources</a>
+      <a href='{{.ListHref}}' data-focus='close-resource'>All resources</a>
     </div>
-    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources'>Sources</a></p>
+    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources?q={{.Source}}'>View source</a></p>
     <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
-    <p><a data-focus='window:1h' href='/resources?resource={{.Selected}}&amp;window=1h'>1 hour</a> · <a data-focus='window:24h' href='/resources?resource={{.Selected}}&amp;window=24h'>24 hours</a> · <a data-focus='window:7d' href='/resources?resource={{.Selected}}&amp;window=7d'>7 days</a></p>
+    <p>
+      <a data-focus='window:1h' href='{{.HistoryHref}}&amp;window=1h'>1 hour</a> ·
+      <a data-focus='window:24h' href='{{.HistoryHref}}&amp;window=24h'>24 hours</a> ·
+      <a data-focus='window:7d' href='{{.HistoryHref}}&amp;window=7d'>7 days</a>
+    </p>
     {{if .Series}}
     <div class='table-scroll' data-focus='resource-history' tabindex='0'>
       <table>
-        <thead><tr><th scope='col'>Measurement</th><th scope='col'>Unit</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
-        <tbody>{{range .Series}}<tr><th scope='row'>{{.Metric}}</th><td>{{.Unit}}</td><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
+        <thead><tr><th scope='col'>Measurement</th><th scope='col'>Minimum</th><th scope='col'>Mean</th><th scope='col'>Maximum</th><th scope='col'>Readings</th></tr></thead>
+        <tbody>{{range .Series}}<tr><th scope='row'>{{.Label}}</th><td>{{.Minimum}}</td><td>{{.Mean}}</td><td>{{.Maximum}}</td><td>{{.Count}} / {{$.Buckets}}</td></tr>{{end}}</tbody>
       </table>
     </div>
     <p>Each bucket contributes its last reading. Gaps are excluded.</p>
     {{else}}<p>No measurements in this window.</p>{{end}}
   </section>
 {{end}}
-{{if .Rows}}
-  <div class='table-scroll' tabindex='0' data-focus='resource-list'>
-    <table>
-      <thead><tr><th scope='col'>Resource</th><th scope='col'>Source</th><th scope='col'>Scope</th><th scope='col'>Observed</th><th scope='col'>Readings</th></tr></thead>
+{{if .Groups}}
+  <div class='resource-list table-scroll' tabindex='0' data-focus='resource-list'>
+    {{$grouped := gt (len .Groups) 1}}
+    {{range .Groups}}
+    {{if $grouped}}
+    <details data-owner='source:{{.Source}}'{{if .Issues}} open data-open{{end}}>
+      <summary data-focus='source:{{.Source}}'>
+        <strong id='source:{{.Source}}'>{{.Source}}</strong> · {{len .Rows}} resource{{if ne (len .Rows) 1}}s{{end}}{{if .Issues}}<span class='resource-warning'> · {{.Issues}} issue{{if ne .Issues 1}}s{{end}}</span>{{end}}{{if .WithoutCounters}} · {{.WithoutCounters}} without counters{{end}}
+      </summary>
+    {{end}}
+    <table{{if $grouped}} aria-labelledby='source:{{.Source}}'{{end}}>
+      <thead><tr><th scope='col'>Resource</th><th scope='col' data-label='Observed'>Observed</th><th scope='col'>Readings</th></tr></thead>
       <tbody>{{range .Rows}}
-        <tr data-owner='resource:{{.Id}}'>
-          <th scope='row'><a data-focus='open:{{.Id}}' href='/resources?resource={{.Id}}'>{{.Name}}</a>{{if ne .Name .Id}}<small>{{.Id}}</small>{{end}}</th>
-          <td data-label='Source'>{{.Source}}</td>
-          <td data-label='Scope'>{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</td>
-          <td data-label='Observed'>{{.Status}}{{if .Observed}}<br>{{template \"stamp\" .Observed}}{{end}}</td>
-          <td>{{range .Readings}}<div>{{.}}</div>{{else}}&mdash;{{end}}</td>
+        <tr data-owner='resource:{{.Id}}'{{if or .Warning (and .Status (ne .Status \"No counters\"))}} data-issue{{end}}>
+          <th scope='row'><a data-focus='open:{{.Id}}' href='{{$.RowPrefix}}{{.Id}}'>{{.Name}}</a><div><small>{{if not $grouped}}<strong data-label='Source'>{{.Source}}</strong> · {{end}}{{.Scope}}{{if .Guest}} · {{.Guest}}{{end}}{{if ne .Name .Id}} · {{.Id}}{{end}}</small>
+          {{range .Services}}<div><a data-focus='row-service:{{.}}' href='/checks?check={{.}}'>{{.}}</a></div>{{end}}</div></th>
+          <td data-label='Observed'>
+            {{if .Status}}<span class='pill'{{if ne .Status \"No counters\"}} data-tone='warn'{{end}}>{{.Status}}</span> {{end}}{{if .Observed}}<time datetime='{{.Observed}}'>{{.DisplayTime}} UTC</time>{{end}}
+          </td>
+          <td>
+            {{if or .Warning .Status}}<a data-focus='check:{{.Id}}' href='/checks?check={{.Id}}'{{if .Warning}} class='resource-warning'{{end}}>{{if .Warning}}{{.Warning}}{{else}}Check diagnostics{{end}}</a>{{end}}
+            {{if .Readings}}<div class='resource-measures grid gap-3'>
+              {{$id := .Id}}{{range .Readings}}
+                <div data-field='{{.Metric}}' title='{{.Exact}}'>
+                  <a data-focus='reading:{{$id}}:{{.Metric}}' href='{{$.RowPrefix}}{{$id}}&amp;metric={{.Metric}}'>
+                    <span>{{.Label}}</span><strong>{{.Text}}</strong>{{if .Share}}<small>{{.Share}}</small>{{end}}
+                  </a>
+                </div>
+              {{end}}
+            </div>{{end}}
+          </td>
         </tr>
       {{end}}</tbody>
     </table>
+    {{if $grouped}}</details>{{end}}
+    {{end}}
   </div>
 {{else}}<p>No resources configured.</p>{{end}}
 </div>
 {{end}}"
+
+pub struct ResourceValue {
+  pub metric: string,
+  pub label: string,
+  pub text: string,
+  pub exact: string,
+  pub share: string,
+}
 
 pub struct ResourceRow {
   pub id: string,
@@ -56,17 +91,125 @@ pub struct ResourceRow {
   pub services: Slice<string>,
   pub status: string,
   pub observed: string,
-  pub readings: Slice<string>,
+  pub display_time: string,
+  pub warning: string,
+  pub readings: Slice<ResourceValue>,
+}
+
+pub struct ResourceGroup {
+  pub source: string,
+  pub rows: Slice<ResourceRow>,
+  pub issues: int,
+  pub without_counters: int,
+}
+
+pub struct ResourceRange {
+  pub label: string,
+  pub minimum: string,
+  pub mean: string,
+  pub maximum: string,
+  pub count: int,
 }
 
 pub struct ResourcePage {
   pub title: string,
-  pub rows: Slice<ResourceRow>,
+  pub groups: Slice<ResourceGroup>,
   pub selected: string,
+  pub list_href: string,
+  pub row_prefix: string,
+  pub history_href: string,
+  pub source: string,
   pub captured: string,
   pub window: string,
-  pub series: Slice<ResourceSeries>,
+  pub series: Slice<ResourceRange>,
   pub buckets: int,
+}
+
+fn resource_amount(value: float64) -> string {
+  if value != 0.0 && value > -0.01 && value < 0.01 {
+    return strconv.FormatFloat(value, 'g' as byte, 2, 64)
+  }
+  let number = strconv.FormatFloat(value, 'f' as byte, 2, 64)
+  let text = strings.TrimSuffix(strings.TrimRight(number, "0"), ".")
+  if value < 1000.0 { return text }
+  let (whole, fraction, decimal) = strings.Cut(text, ".")
+  let digits = whole.bytes()
+  let mut end = digits.length()
+  let mut suffix = if decimal { f".{fraction}" } else { "" }
+  while end > 3 {
+    suffix = "," + (digits[end - 3..end] as string) + suffix
+    end -= 3
+  }
+  (digits[..end] as string) + suffix
+}
+
+fn resource_value(m: Measurement) -> string {
+  if m.unit == "boolean" { return if m.value == 0.0 { "No" } else { "Yes" } }
+  let mut amount = m.value
+  let suffix = match m.unit {
+    "bytes" | "bytes_per_second" => {
+      let mut scale = "B"
+      for unit in ["KiB", "MiB", "GiB", "TiB", "PiB"] {
+        if amount < 1024.0 { break }
+        amount /= 1024.0
+        scale = unit
+      }
+      if m.unit == "bytes" { f" {scale}" } else { f" {scale}/s" }
+    },
+    "milliseconds" => " ms",
+    "percent" => "%",
+    "celsius" => "°C",
+    "cores" => " cores",
+    "ticks" => " ticks",
+    _ => "",
+  }
+  f"{resource_amount(amount)}{suffix}"
+}
+
+// Match the primary readings in the live inventory. Keep secondary gauges and
+// capacities ahead of raw cumulative counters without scripting.
+fn reading_rank(metric: string) -> int {
+  match metric {
+    "cpu_utilization" |
+    "cpu_cores" |
+    "available_bytes" |
+    "read_bytes_per_second" |
+    "received_bytes_per_second" => 0,
+    "load_1m" |
+    "memory_current_bytes" |
+    "available_inodes" |
+    "write_bytes_per_second" |
+    "transmitted_bytes_per_second" => 1,
+    "memory_available_bytes" | "quota_used_bytes" => 2,
+    "memory_pressure" => 3,
+    "load_5m" | "load_15m" => 4,
+    "cpu_busy_ticks" |
+    "cpu_total_ticks" |
+    "cpu_usage_ms" |
+    "read_bytes" |
+    "write_bytes" |
+    "received_bytes" |
+    "transmitted_bytes" => 6,
+    _ => 5,
+  }
+}
+
+fn resource_range(series: ResourceSeries) -> ResourceRange {
+  let format = |value: float64| resource_value(
+    Measurement { value, unit: series.unit, .. },
+  )
+  let mean = if series.unit == "boolean" {
+    f"{resource_amount(series.mean * 100.0)}% read-only"
+  } else {
+    format(series.mean)
+  }
+  ResourceRange {
+    label: resource_label(series.metric),
+    minimum: format(series.minimum),
+    mean,
+    maximum: format(series.maximum),
+    count: series.count,
+  }
 }
 
 fn resource_row(info: ResourceInfo) -> ResourceRow {
@@ -74,28 +217,105 @@ fn resource_row(info: ResourceInfo) -> ResourceRow {
     "No reading"
   } else if info.stale {
     "Stale"
-  } else if info.measurements.is_empty() { "Unavailable" } else { "Current" }
-  let readings = info.measurements.map(|m| {
-    if m.unit == "boolean" {
-      if m.value == 0.0 { "Read-write" } else { "Read-only" }
-    } else {
-      let name = strings.ReplaceAll(m.metric, "_", " ")
-      let value = strconv.FormatFloat(m.value, 'f' as byte, -1, 64)
-      let unit = strings.ReplaceAll(m.unit, "_", " ")
-      f"{name} · {value} {unit}"
+  } else if !info.measurements.is_empty() {
+    ""
+  } else if info.warning == "" && (info.scope == "service" ||
+  info.scope == "guest") {
+    "No counters"
+  } else {
+    "Unavailable"
+  }
+  let capacity = info.measurements.find(
+    |m| m.metric == "total_bytes" && m.value > 0.0,
+  )
+  let mut readings = info.measurements.map(|m| {
+    let raw = strconv.FormatFloat(m.value, 'f' as byte, -1, 64)
+    let unit = strings.ReplaceAll(m.unit, "_", " ")
+    let share = match (capacity, m.metric) {
+      (Some(total), "available_bytes") => {
+        let percent = resource_amount(m.value * 100.0 / total.value)
+        f"{percent}%"
+      },
+      _ => "",
+    }
+    ResourceValue {
+      metric: m.metric,
+      label: resource_label(m.metric),
+      text: resource_value(m),
+      exact: f"{raw} {unit}",
+      share,
     }
   })
+  slices.SortStableFunc(
+    readings,
+    |a, b| reading_rank(a.metric) - reading_rank(b.metric),
+  )
+  let warning = if info.stale && info.warning != "" {
+    f"Last report · {info.warning}"
+  } else {
+    info.warning
+  }
+  let bytes = info.scope.bytes()
+  let scope = if bytes.is_empty() {
+    ""
+  } else {
+    strings.ToUpper(bytes[..1] as string) + (bytes[1..] as string)
+  }
   ResourceRow {
     id: info.id,
     name: info.name,
     source: info.source,
-    scope: info.scope,
+    scope,
     guest: info.guest.unwrap_or(""),
     services: info.services,
     status,
+    warning,
     observed: info.observed_at_ms.map_or("", format_utc_timestamp),
+    display_time: info.observed_at_ms.map_or("", |at| {
+      time.UnixMilli(at).UTC().Format("2006-01-02 15:04:05.000")
+    }),
     readings,
   }
+}
+
+fn resource_groups(list: ResourceList) -> Slice<ResourceGroup> {
+  let mut rows = list.resources.map(resource_row)
+  let priority = |row: ResourceRow| {
+    if row.status == "No counters" { return 2 }
+    if row.status != "" { 0 } else if row.warning != "" { 1 } else { 3 }
+  }
+  slices.SortStableFunc(rows, |a, b| {
+    let source = strings.Compare(a.source, b.source)
+    if source == 0 { priority(a) - priority(b) } else { source }
+  })
+  // Slice the sorted rows in place so grouping never recopies a large source.
+  let mut groups = Slice.new<ResourceGroup>()
+  let mut start = 0
+  let mut issues = 0
+  let mut without_counters = 0
+  for (i, row) in rows.enumerate() {
+    if priority(row) < 2 { issues += 1 }
+    if row.status == "No counters" { without_counters += 1 }
+    let end = i + 1
+    if end == rows.length() || rows[end].source != row.source {
+      groups = groups.append(
+        ResourceGroup {
+          source: row.source,
+          rows: rows[start..end],
+          issues,
+          without_counters,
+        },
+      )
+      start = end
+      issues = 0
+      without_counters = 0
+    }
+  }
+  slices.SortStableFunc(
+    groups,
+    |a, b| priority(a.rows[0]) - priority(b.rows[0]),
+  )
+  groups
 }
 
 fn resources_page(
@@ -105,12 +325,36 @@ fn resources_page(
   clock: fn() -> time.Time,
 ) -> Result<ResourcePage, ApiError> {
   let selected = params.Get("resource")
-  let page = ResourcePage { title: "Resources", selected, .. }
+  let requested = params.Get("window")
+  // Keep the same list and time range when following a link before hydration.
+  // Encode the shared part once, even for a large inventory.
+  let mut query = url.Values(Map.new())
+  for key in ["q", "scope", "sort"] {
+    let value = params.Get(key)
+    if value != "" { query.Set(key, value) }
+  }
+  let filters = query.Encode()
+  let (list_href, prefix) = if filters == "" {
+    ("/resources", "/resources?")
+  } else {
+    (f"/resources?{filters}", f"/resources?{filters}&")
+  }
+  let row_prefix = if requested == "1h" || requested == "7d" {
+    f"{prefix}window={requested}&resource="
+  } else {
+    f"{prefix}resource="
+  }
+  let page = ResourcePage {
+    title: "Resources",
+    selected,
+    list_href,
+    row_prefix,
+    ..,
+  }
   if selected == "" {
     let list = resource_list(history, ctx, clock).map_err(storage_unavailable)?
-    return Ok(ResourcePage { rows: list.resources.map(resource_row), ..page })
+    return Ok(ResourcePage { groups: resource_groups(list), ..page })
   }
-  let requested = params.Get("window")
   let window = if requested == "" { "24h" } else { requested }
   let choice = resource_window(f"window={url.QueryEscape(window)}")?
   let h = history.ok_or(ApiError.Missing)?
@@ -129,12 +373,22 @@ fn resources_page(
     choice,
     list.captured_at_ms,
   )?
+  let requested_metric = params.Get("metric")
+  query.Set("resource", selected)
+  if requested_metric != "" { query.Set("metric", requested_metric) }
+  let rank = |s: ResourceSeries| {
+    if s.metric == requested_metric { -1 } else { reading_rank(s.metric) }
+  }
+  let mut series = data.series.clone()
+  slices.SortStableFunc(series, |a, b| rank(a) - rank(b))
   Ok(
     ResourcePage {
-      rows: list.resources.map(resource_row),
+      groups: resource_groups(list),
+      source: data.source,
+      history_href: f"/resources?{query.Encode()}",
       captured: format_utc_timestamp(list.captured_at_ms),
       window,
-      series: data.series,
+      series: series.map(resource_range),
       buckets: data.observed_at_ms.length(),
       ..page,
     },

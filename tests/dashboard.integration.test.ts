@@ -83,7 +83,7 @@ describe("Live dashboard integration", () => {
 
       const view = apiViews(address, `Basic ${btoa(`admin:${password}`)}`);
       await view("overview", "/", ui => {
-        expect(ui.get('a[href="/resources"]').textContent).toContain("Least space 25.0% free");
+        expect(ui.get('.metrics a[href="/resources"]').hidden).toBe(true);
         expect(ui.get('[data-vigilo-monitor] [data-field="active-probes"]').textContent).toBe("0");
       });
       await view("checks", "/checks?check=volume", ui => {
@@ -94,7 +94,10 @@ describe("Live dashboard integration", () => {
       });
       await view("resources", "/resources?resource=volume&metric=available_bytes&window=1h", ui => {
         expect(ui.get(".resource-plot").textContent).toContain("2 / 60 readings");
-        expect(ui.get("#resource-reading").textContent).toContain("50 bytes");
+        expect(ui.get("#resource-reading").textContent).toContain("50 B");
+        const warning = ui.get('[data-resource="volume"] .resource-warning');
+        expect(warning.textContent).toBe("Free space below 100 B");
+        expect(warning.getAttribute("href")).toBe("/checks?check=volume");
       });
       await view("incidents", "/incidents", ui => {
         expect(ui.get(".incident-facts code").textContent).toBe("volume");
@@ -145,12 +148,18 @@ describe("Live dashboard integration", () => {
     const token = "ab".repeat(32);
     const config = await writeConfig(fixture.path, {
       auth: "none", storage: { path: join(fixture.path, "state.db") },
-      sources: { host: await tokenFile(fixture.path, "source", token) },
-      checks: { volume: { kind: "reported", source: "host", collector: "filesystem",
-        name: "Archive & logs", interval: "1m", report_within: "5m" } },
+      sources: {
+        host: await tokenFile(fixture.path, "source", token),
+        spare: await tokenFile(fixture.path, "spare", "cd".repeat(32)),
+      },
+      checks: {
+        volume: { kind: "reported", source: "host", collector: "filesystem",
+          name: "Archive & logs", interval: "1m", report_within: "5m" },
+        backup: { kind: "reported", source: "spare", collector: "disk", interval: "1m", report_within: "5m" },
+      },
     });
     await checkServer(config, async address => {
-      const route = "/resources?resource=volume&window=1h";
+      const route = "/resources?resource=volume&window=1h&metric=available_bytes&q=a";
       using ui = createDomHarness("resources", address + route);
       const at = Date.now() - 5000;
       const response = await postResults(address, token, {
@@ -159,21 +168,48 @@ describe("Live dashboard integration", () => {
         evidence: { read_only: true, total_bytes: 4096, available_bytes: 1024, total_inodes: 100, available_inodes: 0 },
       });
       expect(response.status, response.body).toBe(204);
+      const params = (key: string) => new URL(ui.get(`[data-focus="${key}"]`).getAttribute("href")!, address).searchParams;
+      const filters = "q=Archive+%26+logs&scope=filesystem&sort=available_percent";
+      const filterState = Object.fromEntries(new URLSearchParams(filters));
+      const list = await request(address, "/resources?window=1h&" + filters);
+      ui.main.innerHTML = mainContent(list.body);
+      for (const key of ["open:volume", "reading:volume:available_bytes"])
+        expect(Object.fromEntries(params(key))).toMatchObject({ ...filterState, resource: "volume", window: "1h" });
       const page = await request(address, route);
       expect(page.status, page.body).toBe(200);
       expect((await request(address, "/resources?resource=unknown")).status).toBe(404);
       expect((await request(address, "/resources?resource=volume&window=1y")).status).toBe(400);
       const summary: unknown = JSON.parse((await request(address, statusPath)).body);
       if (!isStatus(summary)) throw new Error("unexpected resource status");
-      expect(summary.resources).toMatchObject({ total: 1, current: 1, least_free_percent: 25 });
+      expect(summary.resources).toMatchObject({ total: 2, current: 1, least_free_percent: 25 });
       ui.main.innerHTML = mainContent(page.body);
       expect(ui.get('[data-focus="open:volume"]').textContent).toBe("Archive & logs");
       const link = () => ui.get('[data-focus="window:7d"]');
       const links = () => ["resource-sources", "window:1h", "window:24h", "window:7d"].map(key =>
         ui.get(`[data-focus="${key}"]`).textContent);
       const serverLinks = links();
+      const expectFilters = () => {
+        expect(Object.fromEntries(params("window:7d"))).toEqual({
+          q: "a", resource: "volume", metric: "available_bytes", window: "7d",
+        });
+        expect(Object.fromEntries(params("close-resource"))).toEqual({ q: "a" });
+      };
+      expectFilters();
+      const group = () => ui.get<HTMLDetailsElement>('[data-owner="source:spare"]');
+      expect(group().open).toBe(true);
+      group().open = false;
       expect(ui.get('[data-focus="resource-history"]').textContent).toContain("1 / 60");
-      expect(ui.get('[data-focus="resource-list"]').textContent).toContain("1024 bytes");
+      expect(ui.get('[data-focus="resource-history"] tbody th').textContent).toBe("Free space");
+      expect(ui.get('[data-owner="resource:volume"] [data-field]').getAttribute("data-field")).toBe("available_bytes");
+      const observed = () => ui.get('[data-focus="reading:volume:available_bytes"]');
+      for (const a of [ui.get('[data-focus="open:volume"]'), observed()]) {
+        expect(new URL(a.getAttribute("href")!, address).searchParams.get("window")).toBe("1h");
+      }
+      expect(observed().closest("[data-field]")?.getAttribute("title")).toBe("1024 bytes");
+      expect(observed().textContent).toContain("1 KiB");
+      expect(observed().textContent).toContain("25%");
+      const warning = () => ui.get('[data-focus="check:volume"]');
+      expect(warning().textContent).toBe("No free inodes");
       const requestPaths: string[] = [];
       link().focus();
       ui.start(async (path, options) => {
@@ -184,11 +220,15 @@ describe("Live dashboard integration", () => {
       expect(requestPaths).toEqual(["/api/v1/resources", "/api/v1/resources/volume?window=1h"]);
       expect(document.activeElement).toBe(link());
       expect(links()).toEqual(serverLinks);
+      expectFilters();
+      expect(group().open).toBe(false);
       expect(ui.get(".resource-plot").textContent).toContain("1 / 60");
-      expect(ui.get(".resource-space").textContent).toContain("25%");
-      expect(ui.get(".resource-space").textContent).toContain("0%");
+      expect(observed().textContent).toContain("25%");
+      expect(warning().textContent).toBe("No free inodes");
+      expect(ui.get(".resource-detail .resource-measures").textContent).toContain("0% free");
       expect(ui.get('[data-field="read_only"]').textContent).toContain("Yes");
-      expect(ui.get("#resource-reading").textContent).toContain("1024 bytes");
+      expect(ui.get("#resource-reading").textContent).toContain("1 KiB");
+      expect(ui.get("#resource-reading").title).toBe("1024 bytes");
     });
   });
 

@@ -124,7 +124,7 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       // Replacing even part of a selected text node collapses the browser's range.
       if (range?.intersectsNode(node)) continue;
-      const label = relativeTime(Number(node.dataset.relative), nowMs);
+      const label = relativeTime(Number(node.dataset.relative), nowMs, node.hasAttribute("data-compact"));
       if (node.firstChild && node.textContent !== label) node.firstChild.nodeValue = label;
     }
     pillEl.textContent = label;

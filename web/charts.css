@@ -97,10 +97,10 @@
     @apply text-label;
   }
   .detail-header {
-    @apply col-span-full gap-3 text-[.9rem];
+    @apply col-span-full;
   }
   .detail-badges {
-    @apply text-label;
+    @apply w-full text-label;
   }
   [data-find-check] {
     @apply ml-auto;

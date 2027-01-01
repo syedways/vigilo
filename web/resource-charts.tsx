@@ -129,7 +129,8 @@ export function historyChart(
     slider.value = String(i);
     const value = values[i];
     const when = times[i];
-    const measurement = value == null || Number.isInteger(value) ? display(i) : reading(value, unit);
+    const measurement = value == null ? "No reading" : reading(value, unit);
+    output.setAttribute("title", display(i));
     const text = (when == null ? "Bucket ending " : "") + at(i) + " · " + measurement;
     output.textContent = text;
     slider.setAttribute("aria-valuetext", text);
