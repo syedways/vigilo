@@ -1,8 +1,9 @@
-"""Exercise cancellation, expiry, crash recovery and reboot on one persistent guest disk."""
+"""Exercise crash recovery and launch refusals on one persistent guest disk."""
 
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from guest import (
@@ -50,6 +51,38 @@ if sys.argv[1:] == ["after-reboot"]:
         attempt("reboot")["boot"]
         != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     )
+    # Recreate volatile grants only after proving that the old run was recovered.
+    prepare()
+    started = time.monotonic()
+    for fault in (
+        "silent",
+        "empty",
+        "malformed",
+        "oversize",
+        "duplicate",
+        "version",
+        "stale",
+        "limits",
+        "device",
+        "user",
+        "extra-mount",
+        "undeclared",
+        "privileges",
+        "revoked",
+        "ineligible",
+        "revised",
+    ):
+        check(fault, "refused")
+    print("refusal checks", f"completed in {time.monotonic() - started:.2f}s")
+    # a silent helper has a one-second budget. an explicit setup failure
+    # should return promptly even with the normal thirty-second task budget.
+    for scenario, expected in (("short-silent", "timeout"), ("socket-error", "refused")):
+        started = time.monotonic()
+        check(scenario, expected)
+        elapsed = time.monotonic() - started
+        assert elapsed < 4, (scenario, elapsed)
+        print(scenario, f"completed in {elapsed:.2f}s")
+        assert attempt(scenario)["launch"] == "reserved"
     sys.exit(0)
 
 prepare()
