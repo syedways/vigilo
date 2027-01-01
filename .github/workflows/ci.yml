@@ -111,13 +111,12 @@ jobs:
 
       - name: Test and build
         if: ${{ matrix.check == 'Test and build' }}
-        run: mise run test:all
+        # Both tasks share test:deps. Wait for installation and the built binary.
+        run: "mise run test:all ::: ci:chromium"
 
       - name: Test the embedded dashboard in Chromium
         if: ${{ matrix.check == 'Test and build' }}
-        run: |
-          mise exec -- bun run --cwd tests --bun playwright install --with-deps --only-shell chromium
-          mise run test:browser
+        run: mise run test:browser
 
       - name: Warm Go caches
         id: warm
@@ -138,7 +137,8 @@ jobs:
   nixos:
     permissions:
       contents: read
-      actions: read # Detect evicted cache entries before substitution.
+      actions: read # Read previous KVM results and detect evicted cache entries.
+      pull-requests: read # Identify the merged PR for the base commit.
     name: ${{ matrix.check }}
     strategy:
       fail-fast: false
@@ -151,6 +151,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ startsWith(matrix.check, 'NixOS') && 2 || 1 }}
 
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
@@ -169,18 +170,50 @@ jobs:
           read-only: ${{ github.event_name != 'push' }}
           no-closure: true
 
-      - name: Validate flake outputs
+      - name: Test VM and docs input selection
         if: ${{ matrix.check == 'Nix package tests' }}
-        run: nix flake check --no-build
+        run: |
+          python3 -B nix/test_vm_reuse.py
+          python3 -B tools/test_docs_inputs.py
+
+      - name: Check for an identical KVM build
+        id: previous
+        if: ${{ startsWith(matrix.check, 'NixOS') && github.run_attempt == '1' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CHECK: ${{ matrix.check }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+          # Never invoke a changed decision helper with the workflow token.
+          if git diff --quiet "$BASE_SHA" HEAD -- .github/workflows/ci.yml nix; then
+            python3 -I -B nix/vm_reuse.py
+          fi
 
       - name: Build flake checks
+        # Report matches alongside full builds until the comparison is validated.
+        if: ${{ vars.CI_REUSE_KVM != 'true' || steps.previous.outputs.matched != 'true' }}
         env:
           CHECK: ${{ matrix.check }}
         run: |
+          preparation=
           if [[ $CHECK == NixOS* ]]; then
             [[ -r /dev/kvm && -w /dev/kvm ]]
+            echo "KVM build $(git rev-parse 'HEAD^{tree}') ${ImageVersion:-unknown}"
+            # Start the shared dependency while nix-fast-build evaluates the VMs.
+            # Nix serializes builds of the same store path on this runner.
+            nix build --no-write-lock-file --no-link .#vigilo &
+            preparation=$!
+          elif [[ $CHECK == 'Nix package tests' ]]; then
+            nix flake check --no-build --no-write-lock-file &
+            preparation=$!
           fi
-          # select before traversal so each runner only evaluates its own builds.
+          # Finish both commands and propagate either failure.
+          status=0
           nix run --inputs-from . --no-write-lock-file nixpkgs#nix-fast-build -- \
             --flake .#checks.x86_64-linux --eval-workers 2 \
-            --select "($(<nix/ci.nix)) \"$CHECK\""
+            --select "($(<nix/ci.nix)) \"$CHECK\"" || status=$?
+          if [[ -n $preparation ]]; then
+            wait "$preparation" || status=$?
+          fi
+          exit "$status"
