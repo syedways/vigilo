@@ -174,9 +174,11 @@ jobs:
         if: ${{ matrix.check == 'Nix package tests' }}
         run: nix flake check --no-build
 
-      - name: Test VM result selection
+      - name: Test VM and docs input selection
         if: ${{ matrix.check == 'Nix package tests' }}
-        run: python3 -B nix/test_vm_reuse.py
+        run: |
+          python3 -B nix/test_vm_reuse.py
+          python3 -B tools/test_docs_inputs.py
 
       - name: Check for an identical KVM build
         id: previous
