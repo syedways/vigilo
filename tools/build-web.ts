@@ -1,5 +1,5 @@
 import { $ } from "bun";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const args = process.argv.slice(2).values();
@@ -23,7 +23,6 @@ if (!outDir) {
 
 const root = resolve(import.meta.dir, "..");
 const targetDir = resolve(root, outDir);
-await mkdir(targetDir, { recursive: true });
 
 // the development watcher checks the emitted bytes against the files on disk.
 export const builtAssets = new Map<string, string>();
@@ -44,7 +43,7 @@ const renderer: Bun.BunPlugin = {
   },
 };
 
-async function buildEntry(entry: string, outName: string, plugin?: Bun.BunPlugin): Promise<void> {
+async function buildEntry(entry: string, plugin?: Bun.BunPlugin): Promise<string> {
   const result = await Bun.build({
     entrypoints: [join(root, entry)],
     minify: true,
@@ -57,24 +56,55 @@ async function buildEntry(entry: string, outName: string, plugin?: Bun.BunPlugin
     console.error(`expected one output for ${entry}, got ${result.outputs.length}`);
     process.exit(1);
   }
-  const text = (await artifact.text()).replace(/[ \t]+$/gm, "").replace(/\s+$/, "") + "\n";
-  await emit(outName, text);
+  return (await artifact.text()).replace(/[ \t]+$/gm, "").replace(/\s+$/, "") + "\n";
 }
 
-async function emit(outName: string, text: string) {
-  await writeFile(join(targetDir, outName), text);
-  if (!import.meta.main) builtAssets.set(outName, text);
-}
+const scripts: [entry: string, name: string, plugin?: Bun.BunPlugin][] = [
+  ["web/renderer.ts", "renderer.js"],
+  ["web/runtime.ts", "runtime.js"],
+  ["web/dashboard.tsx", "app.js", runtime],
+  ["web/resources.tsx", "resources.js", runtime],
+  ["web/checks.tsx", "checks.js", runtime],
+  ["web/sources.tsx", "sources.js", renderer],
+  ["web/agents.tsx", "agents.js", renderer],
+  ["web/incidents.tsx", "incidents.js", runtime],
+];
+const styles = ["app.css", "charts.css", "metrics.css", "events.css", "inventory.css", "reports.css", "resources.css"];
 
-await buildEntry("web/renderer.ts", "renderer.js");
-await buildEntry("web/runtime.ts", "runtime.js");
-await buildEntry("web/dashboard.tsx", "app.js", runtime);
-await buildEntry("web/resources.tsx", "resources.js", runtime);
-await buildEntry("web/checks.tsx", "checks.js", runtime);
-await buildEntry("web/sources.tsx", "sources.js", renderer);
-await buildEntry("web/agents.tsx", "agents.js", renderer);
-await buildEntry("web/incidents.tsx", "incidents.js", runtime);
-for (const file of ["app.css", "charts.css", "metrics.css", "events.css", "inventory.css", "reports.css", "resources.css"]) {
+for (const [entry, name, plugin] of scripts) {
+  builtAssets.set(name, await buildEntry(entry, plugin));
+}
+for (const file of styles) {
   const css = await $`tailwindcss --input ${"web/" + file} --minify --silent`.cwd(root).text();
-  await emit(file, css.trimEnd() + "\n");
+  builtAssets.set(file, css.trimEnd() + "\n");
+}
+
+// finish every compiler before replacing any working asset.
+const expected = [...scripts.map(([, name]) => name), ...styles];
+if (builtAssets.size !== expected.length || expected.some(name => !builtAssets.has(name))) {
+  throw new Error("expected one output per dashboard asset");
+}
+
+await mkdir(targetDir, { recursive: true });
+const staged = new Map<string, string>();
+try {
+  for (const [name, text] of builtAssets) {
+    const path = join(targetDir, name);
+    const current = Bun.file(path);
+    const bytes = Buffer.from(text);
+    if (await current.exists() && bytes.equals(await current.bytes())) continue;
+
+    const temporary = join(targetDir, `.${name}.${crypto.randomUUID()}.tmp`);
+    await using file = await open(temporary, "wx");
+    staged.set(temporary, path);
+    await file.writeFile(bytes);
+  }
+
+  // publish each file atomically once all changed files are ready.
+  for (const [temporary, path] of staged) {
+    await rename(temporary, path);
+    staged.delete(temporary);
+  }
+} finally {
+  await Promise.all([...staged.keys()].map(path => rm(path, { force: true })));
 }
