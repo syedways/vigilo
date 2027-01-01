@@ -592,12 +592,22 @@ impl Handler {
           serve_incidents(self, access.silences, response, request, query)
         }
       },
-      "/sources" => {
+      "/reporting" => {
+        if allow_method(response, request.Method, "GET") {
+          let target = if url.RawQuery != "" {
+            f"/reporting/sources?{url.RawQuery}"
+          } else {
+            "/reporting/sources"
+          }
+          http.Redirect(response, request, target, http.StatusSeeOther)
+        }
+      },
+      "/reporting/sources" => {
         if allow_method(response, request.Method, "GET") {
           serve_sources(self, response, request)
         }
       },
-      "/agents" => {
+      "/reporting/agents" => {
         if allow_method(response, request.Method, "GET") {
           serve_agents(self.agents_page, self.agents, response, request)
         }

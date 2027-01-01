@@ -22,7 +22,7 @@ const ROUTES: readonly Route[] = (
     ["agents", "initAgents", "Agent check-ins", "reports"],
   ] as const
 ).map(([page, init, title, styles]) => ({
-  path: page === "overview" ? "/" : "/" + page,
+  path: page === "overview" ? "/" : page === "sources" || page === "agents" ? "/reporting/" + page : "/" + page,
   page,
   script: page === "overview" ? "app" : page,
   init,

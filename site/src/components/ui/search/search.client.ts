@@ -41,7 +41,7 @@ export function initSearch(config: SearchConfig): SearchInstance {
     options.forEach((option, index) => {
       if (index === activeIndex) {
         option.setAttribute("data-highlighted", "");
-        option.scrollIntoView({ block: "nearest" });
+        option.scrollIntoView({ block: "nearest", behavior: "instant" });
         input.setAttribute("aria-activedescendant", option.id);
       } else {
         option.removeAttribute("data-highlighted");

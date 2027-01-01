@@ -67,7 +67,7 @@ function createRow(id: string) {
     <tbody data-check-id={id} data-owner={"check:" + id}>
       <tr>
         <th scope="row" data-label="Check">
-          <a data-focus={"report:" + id} href={"/checks?check=" + encodeURIComponent(id)}>
+          <a data-focus={"report:" + id} href={"/checks?check=" + encodeURIComponent(id) + "&from=sources"}>
             {id}
           </a>
           <button {...rowToggle(id, id, drawer)} />

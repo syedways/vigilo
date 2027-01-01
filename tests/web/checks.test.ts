@@ -416,7 +416,7 @@ describe("Checks dashboard", () => {
     last = 10000;
     await live.refresh();
     const trend = ui.get("[data-policy-trend]");
-    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/agents?q=host");
+    expect(trend.querySelector("a")?.getAttribute("href")).toBe("/reporting/agents?q=host");
     for (const text of ["100 ms", "Overdue", "After gap", "Unknown"]) expect(trend.textContent).toContain(text);
     const link = ui.get('[data-focus="policy-link"]');
     link.focus();
@@ -561,7 +561,7 @@ describe("Checks dashboard", () => {
     expect(outcomes.textContent).toContain("Reported success");
     outcomes.open = true;
     const link = ui.get('[data-focus="policy-link"]');
-    expect(link.getAttribute("href")).toBe("/sources?q=backup");
+    expect(link.getAttribute("href")).toBe("/reporting/sources?q=backup");
     const chart = ui.get(".charts-grid");
     link.focus();
     for (const [now, late] of [[185999, ""], [186000, "Overdue"], [3786000, "1h overdue"]] as const) {
@@ -1438,7 +1438,7 @@ describe("Checks dashboard", () => {
     expect(panel.querySelector("svg.avail-svg")).not.toBeNull();
     expect(panel.querySelector("details.chart-alt")?.textContent).toContain("Job failed: 1");
     expect(panel.querySelector('[data-field="Run ID"]')?.textContent).toBe("1");
-    expect(panel.querySelector('[data-focus="source"]')?.getAttribute("href")).toBe("/sources?q=storage");
+    expect(panel.querySelector('[data-focus="source"]')?.getAttribute("href")).toBe("/reporting/sources?q=storage");
     expect([...panel.querySelectorAll("thead th")].map(cell => cell.textContent)).toEqual(["Time", "Result", "Reason", "Run ID", "Evidence", "Detail"]);
     expect(panel.querySelector(".detail-grid")?.textContent).not.toContain("Duration");
     expect(panel.querySelector("tbody")?.textContent).not.toContain("0 ms");
@@ -1807,5 +1807,27 @@ describe("Checks dashboard", () => {
     check.latest = up;
     await live.refresh();
     expect(selection.toString()).toBe("");
+  });
+
+  it("shows Back to source reports when opened from Source reports", async () => {
+    using ui = createDomHarness("checks", "http://localhost/checks?check=backup&from=sources");
+    ui.root.insertAdjacentHTML(
+      "afterbegin",
+      `<div class="page-title" data-page="Checks"><div class="crumb" hidden><a></a></div><h1>Checks</h1></div>`,
+    );
+    ui.root.insertAdjacentHTML("beforeend", `<div class="list-return" hidden><a></a></div>`);
+    const check: CheckInfo<Sample> = { ...tcp("backup", "Backup"), kind: "reported" };
+    const live = ui.start(async path => {
+      if (path === statusPath) return status([check], 2000);
+      if (path.endsWith("/backup")) return jsonResponse({ ...check, ...reportedSettings });
+      return historyPage([]);
+    });
+    await live.refresh();
+    const links = [...document.querySelectorAll<HTMLAnchorElement>(".crumb a, .list-return a")];
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.textContent).toBe("Back to source reports");
+      expect(link.getAttribute("href")).toBe("/reporting/sources");
+    }
   });
 });

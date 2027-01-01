@@ -33,21 +33,21 @@
 .row-toggle {
   @apply absolute grid w-(--toggle-width) place-items-center bg-transparent p-0 text-muted hover:bg-ok-bg;
   border: 0;
-  inset: 50% 0 auto auto;
-  translate: 0 -50%;
+  inset: 0.5rem 0 auto auto;
 }
 .row-toggle::before,
 [aria-controls="check-view"]::after {
   content: "";
-  @apply mb-[.24rem] size-[.48rem];
+  @apply size-[.48rem];
   border: solid currentColor;
   border-width: 0 1.5px 1.5px 0;
   rotate: 45deg;
+  translate: 0 -0.12rem;
 }
 .row-toggle[aria-expanded="true"]::before,
 [aria-controls="check-view"][aria-expanded="true"]::after {
   rotate: 225deg;
-  margin-block: 0.24rem 0;
+  translate: 0 0.12rem;
 }
 /* Expanded rows share the same column tracks as the summaries.
    Cells that don't fit at this width move below them with their labels. */
@@ -56,10 +56,6 @@
   @apply bg-subtle;
   > [data-label] {
     @apply overflow-visible whitespace-pre-wrap;
-  }
-  .row-toggle {
-    top: 0.35rem;
-    translate: none;
   }
 }
 .records [data-label="Time"] {

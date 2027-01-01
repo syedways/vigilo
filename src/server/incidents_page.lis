@@ -117,7 +117,7 @@ const INCIDENTS_CONTENT = "{{define \"content\"}}
   <h2 data-parent='{{.Detail.Parent}}'>#{{.Selected}} {{.SelectedLabel}}</h2>
   <p class='detail-id'>
     <a id='incident-check-{{.Selected}}' href='/checks?q={{.Detail.CheckId}}'>Find check <code>{{.Detail.CheckId}}</code></a>
-    <span>Source {{if eq .Detail.Source \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/sources?q={{.Detail.Source}}'>{{.Detail.Source}}</a>{{end}}</span>
+    <span>Source {{if eq .Detail.Source \"server\"}}Vigilo server{{else}}<a id='incident-source-{{.Selected}}' href='/reporting/sources?q={{.Detail.Source}}'>{{.Detail.Source}}</a>{{end}}</span>
   </p>
   <p class='monitor-links'>{{if or .Notifications .NotifResetHref}}<a href='#notifications'>Notifications</a>{{end}} {{if or .Automations .AutomationResetHref}}<a href='#automations'>Automations</a>{{end}}{{if not (or .Notifications .NotifResetHref .Automations .AutomationResetHref)}}No notifications or automations recorded.{{end}}</p>
   {{template \"incident_evidence\" .Detail}}

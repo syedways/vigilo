@@ -324,6 +324,11 @@ html {
 }
 
 /* ---- Scroll lock (used by native <dialog> overlays) ---- */
+@media (min-width: 54.4375rem) {
+	html {
+		scrollbar-gutter: stable;
+	}
+}
 [data-scroll-locked] {
 	overflow: hidden;
 }
@@ -606,6 +611,7 @@ pre.astro-code .highlighted-word {
 		margin-inline: auto -1px;
 		background-color: currentColor;
 		opacity: 0.4;
+		transition: rotate 150ms ease, opacity 150ms ease;
 		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M96 48l80 80-80 80' fill='none' stroke='black' stroke-width='24' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
 			no-repeat center / contain;
 	}
@@ -750,9 +756,33 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 	background: color-mix(in srgb,var(--nb-card) 53%,transparent);
 }
 [data-search-trigger] kbd { margin-left: 1rem; font-size: .77rem; }
+[data-search-dialog] {
+	opacity: 0;
+	transition: opacity 150ms ease-out, display 150ms allow-discrete, overlay 150ms allow-discrete;
+}
+[data-search-dialog][open] {
+	opacity: 1;
+	@starting-style { opacity: 0; }
+}
 [data-search-dialog] [data-slot="dialog-content"] { padding: min(10vh, 5rem) 4% 0; }
-[data-search-dialog] [data-slot="dialog-content"] > div { max-width: 38.75rem; border-radius: 1.0625rem; }
-[data-search-dialog]::backdrop { background: #031b166b; backdrop-filter: blur(4px); }
+[data-search-dialog] [data-slot="dialog-content"] > div {
+	max-width: 38.75rem; border-radius: 1.0625rem;
+	transform: translateY(-.5rem) scale(.99);
+	transition: transform 160ms ease-out;
+}
+[data-search-dialog][open] [data-slot="dialog-content"] > div {
+	transform: translateY(0) scale(1);
+	@starting-style { transform: translateY(-.5rem) scale(.99); }
+}
+[data-search-dialog]::backdrop {
+	background: #031b166b; backdrop-filter: blur(4px);
+	opacity: 0;
+	transition: opacity 150ms ease-out, display 150ms allow-discrete, overlay 150ms allow-discrete;
+}
+[data-search-dialog][open]::backdrop {
+	opacity: 1;
+	@starting-style { opacity: 0; }
+}
 [data-search-dialog] [data-search-input] { padding: .375rem; font-size: 1rem; }
 [data-search-dialog] [role="option"][data-highlighted] { outline: 2px solid var(--nb-ring); outline-offset: -2px; }
 [data-search-dialog] [data-search-input]:focus-visible { outline: 2px solid var(--nb-ring); }

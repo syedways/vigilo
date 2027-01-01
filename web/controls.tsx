@@ -57,7 +57,7 @@ export function sourceLink(source: string, id?: string) {
   if (source === "server") return id ? label : <span data-version="">{label}</span>;
   const focus = id ? { id } : { "data-focus": "source", "data-version": "" };
   return (
-    <a {...focus} href={"/sources?q=" + encodeURIComponent(source)}>
+    <a {...focus} href={"/reporting/sources?q=" + encodeURIComponent(source)}>
       {source}
     </a>
   );

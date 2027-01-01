@@ -107,10 +107,10 @@ describe("Live dashboard integration", () => {
         expect(ui.get(".incident-facts code").textContent).toBe("volume");
         expect(ui.get('[data-owner^="transition:"]').getAttribute("data-state")).toBe("firing");
       });
-      await view("sources", "/sources", ui => {
+      await view("sources", "/reporting/sources", ui => {
         expect(ui.get('[data-check-id="volume"] [data-field="Latest run"]').textContent).toBe("sample-1");
       });
-      await view("agents", "/agents", ui => {
+      await view("agents", "/reporting/agents", ui => {
         expect(ui.get('[data-agent-name="archive"] .pill').textContent).toBe("Online");
       });
     });
@@ -440,7 +440,7 @@ describe("Live dashboard integration", () => {
       const compressed = gzipSync(snapshot.body, { level: 9 }).length;
       expect(bytes).toBeLessThanOrEqual(16 * 1024);
       expect(compressed).toBeLessThanOrEqual(2 * 1024);
-      const page = await request(address, "/sources");
+      const page = await request(address, "/reporting/sources");
       ui.main.innerHTML = mainContent(page.body);
       // Match the server cells to the live summary and its exact values in the drawer.
       const cells = () => [...ui.main.querySelectorAll("[data-check-id]")].map(row =>
@@ -480,7 +480,7 @@ describe("Live dashboard integration", () => {
       expect(tables().item(1).scrollLeft).toBe(240);
       expect(ssr).toHaveLength(reports.length);
       for (const report of reports) {
-        const link = ui.get<HTMLAnchorElement>(`a[href="/checks?check=${report.check}"]`);
+        const link = ui.get<HTMLAnchorElement>(`a[href="/checks?check=${report.check}&from=sources"]`);
         expect(link.closest("[data-check-id]")!.textContent).toContain(report.run_id);
         expect(link.closest("section")!.querySelector("h2")!.textContent).toBe(report.source);
       }

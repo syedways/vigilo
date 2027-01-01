@@ -522,7 +522,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
   let facts: Child;
   if ("agent" in rule && contact) {
     heading = "Heartbeat evaluations";
-    link = "/agents?q=" + encodeURIComponent(rule.agent);
+    link = "/reporting/agents?q=" + encodeURIComponent(rule.agent);
     action = "View agent";
     facts =
       contact.last_contact_ms === null
@@ -530,7 +530,7 @@ function policyTrend(detail: CheckDetail, samples: readonly HistorySample[], con
         : timedFact("Last contact", contact.last_contact_ms, contact.captured_at_ms, "age");
   } else if (timing) {
     heading = "Job reports";
-    link = "/sources?q=" + id;
+    link = "/reporting/sources?q=" + id;
     action = "View source";
     facts = [
       timing.last_success_at_ms === null

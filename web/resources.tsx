@@ -300,7 +300,7 @@ function detailView(
           Check diagnostics
         </a>
         {" · "}
-        <a href={"/sources?q=" + row.source} data-focus="resource-sources">
+        <a href={"/reporting/sources?q=" + row.source} data-focus="resource-sources">
           View source
         </a>
         {row.services.map((service) => [

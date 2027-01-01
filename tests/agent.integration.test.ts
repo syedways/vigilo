@@ -30,8 +30,8 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
   let lastContact: string | undefined;
 
   await checkServer(config, async (address) => {
-    expect((await request(address, "/agents")).status).toBe(401);
-    const before = await request(address, "/agents", admin);
+    expect((await request(address, "/reporting/agents")).status).toBe(401);
+    const before = await request(address, "/reporting/agents", admin);
     expect(before.status).toBe(200);
     expect(before.body.match(/Never seen/g)).toHaveLength(2);
     const names = Array.from(before.body.matchAll(/<th scope='row'>([^<]+)<\/th>/g), ([, name]) => name);
@@ -54,14 +54,14 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
         expect(rejected.headers.get("www-authenticate")).toBe("Bearer");
       }
     }
-    const stillUnseen = await request(address, "/agents", admin);
+    const stillUnseen = await request(address, "/reporting/agents", admin);
     expect(stillUnseen.body.match(/Never seen/g)).toHaveLength(2);
 
     const agentConfig = await writeToml(dir, "agent.toml", {
       agent: { name: "web", server_url: address, token_file: tokenFile },
     });
     await checkProcess("agent", agentConfig, ack, async () => {
-      const after = await request(address, "/agents", admin);
+      const after = await request(address, "/reporting/agents", admin);
       expect(after.status).toBe(200);
       expect(after.body).toContain(">web</th><td>Online</td>");
       expect(after.body).toContain(">worker</th><td>Never seen</td>");
@@ -71,7 +71,7 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
   });
 
   await checkServer(config, async (address) => {
-    const page = await request(address, "/agents", admin);
+    const page = await request(address, "/reporting/agents", admin);
     expect(page.status).toBe(200);
     expect(page.body).toContain(`<time datetime='${lastContact}'>${lastContact!.slice(0, 19).replace("T", " ")} UTC</time>`);
     expect(page.body).toContain(">web</th><td>Online</td>");
@@ -87,13 +87,13 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
     },
   });
   await checkServer(withoutWeb, async (address) => {
-    const page = await request(address, "/agents", admin);
+    const page = await request(address, "/reporting/agents", admin);
     expect(page.status).toBe(200);
     expect(page.body).not.toContain(">web</th>");
   }, { signal: "SIGINT" });
 
   await checkServer(config, async (address) => {
-    const page = await request(address, "/agents", admin);
+    const page = await request(address, "/reporting/agents", admin);
     expect(page.status).toBe(200);
     expect(page.body).toContain(">web</th><td>Never seen</td>");
 
@@ -155,7 +155,7 @@ it("limits reader tokens to monitoring reads and rejects reused credentials", as
     for (const token of [reporter, "invalid", reader.slice(1)]) {
       expect((await request(address, history, { headers: { authorization: `Bearer ${token}` } })).status).toBe(401);
     }
-    for (const path of ["/", "/checks", "/agents"]) {
+    for (const path of ["/", "/checks", "/reporting/agents"]) {
       expect((await request(address, path, { headers })).status).toBe(401);
     }
     expect((await request(address, "/api/v1/report/heartbeat", { headers, method: "POST", body: '{"name":"web"}' })).status).toBe(401);

@@ -148,6 +148,7 @@ pub struct ChecksPage {
   pub selected_name: string,
   pub current: CheckSummary,
   pub back_href: string,
+  pub back_label: string,
   pub guest: GuestRow,
   pub settings: Slice<CheckSetting>,
   pub availability: Slice<AvailabilityRow>,
@@ -416,6 +417,11 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
   let current = checks
     .find(|check| check.id == snapshot.selected)
     .unwrap_or(CheckSummary { .. })
+  let (back_href, back_label) = if params.Get("from") == "sources" {
+    ("/reporting/sources", "Back to source reports")
+  } else {
+    (check_href("", params), "Back to checks")
+  }
   ChecksPage {
     title: "Checks",
     checks,
@@ -423,7 +429,8 @@ fn checks_page(snapshot: CheckSnapshot, params: url.Values) -> ChecksPage {
     selected: snapshot.selected,
     selected_name: current.name,
     current,
-    back_href: check_href("", params),
+    back_href,
+    back_label,
     guest: snapshot.settings.guest.map_or(GuestRow { .. }, |guest| GuestRow {
       name: guest.name,
       source: guest.source,

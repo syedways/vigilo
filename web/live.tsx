@@ -71,6 +71,8 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
   let started = performance.now();
   let ageMs = 0;
   const pillEl = <span class="pill">Connecting</span>;
+  const bannerTitle = <strong />;
+  const bannerMeta = <small />;
   const pauseText = <span>Pause</span>;
   const playback = <path />;
   const icon = (path: JSX.Element) => (
@@ -127,10 +129,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
         ? `Couldn’t load current monitoring data (retry #${failures}). Select Refresh to try again.`
         : messageText;
     const baseBanner = (navError + " " + warning).trim();
-    const banner =
+    const stamp =
       (eff === "stale" || eff === "disconnected") && lastOkMs !== undefined
-        ? `${baseBanner} Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
-        : baseBanner;
+        ? `Last updated ${relativeTime(0, ageMs)} (${shortTime(lastOkMs)}).`
+        : "";
+    const primary = navError || warning;
+    const detail = [navError && warning, stamp].filter(Boolean).join(" ");
+    const banner = detail ? primary + " " + detail : primary;
     for (const node of doc.querySelectorAll<HTMLElement>("time[data-relative]")) {
       // Replacing even part of a selected text node collapses the browser's range.
       if (range?.intersectsNode(node)) continue;
@@ -149,7 +154,13 @@ export function startLive(doc: Document, fetchFn: FetchPage, view: LiveView) {
 
     bannerHost.hidden = !banner;
     if (banner) bannerHost.dataset.tone = navError ? "bad" : tone;
-    if (bannerHost.textContent !== banner) bannerHost.textContent = banner;
+    if (bannerHost.textContent !== banner) {
+      bannerTitle.textContent = primary;
+      if (detail) {
+        bannerMeta.textContent = detail;
+        bannerHost.replaceChildren(bannerTitle, " ", bannerMeta);
+      } else bannerHost.replaceChildren(bannerTitle);
+    }
     const message = eff === "paused" ? ("Live updates paused. " + baseBanner).trim() : baseBanner;
     if (lastMessage !== message) {
       lastMessage = message;

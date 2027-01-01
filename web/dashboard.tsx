@@ -156,7 +156,7 @@ export function initDashboard(doc: Document = document, fetchFn: FetchPage = fet
   const onlineCount = <strong />;
   const agentNotes = <span />;
   const agentsEl = (
-    <a href="/agents">
+    <a href="/reporting/agents">
       <span>Agents online</span>
       {onlineCount}
       {agentNotes}

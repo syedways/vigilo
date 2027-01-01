@@ -15,7 +15,7 @@ const RESOURCES_CONTENT = "{{define \"content\"}}
       <h2 id='resource-heading' tabindex='-1'>History for {{.Selected}}</h2>
       <a href='{{.ListHref}}' data-focus='close-resource'>All resources</a>
     </div>
-    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/sources?q={{.Source}}'>View source</a></p>
+    <p><a data-focus='resource-check' href='/checks?check={{.Selected}}'>Check diagnostics</a> · <a data-focus='resource-sources' href='/reporting/sources?q={{.Source}}'>View source</a></p>
     <p>Window {{.Window}} · through {{template \"stamp\" .Captured}}</p>
     <p>
       <a data-focus='window:1h' href='{{.HistoryHref}}&amp;window=1h'>1 hour</a> ·

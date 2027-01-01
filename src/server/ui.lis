@@ -17,7 +17,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
 {{- $back := \"\" -}}
 {{- if and (eq .Title \"Checks\") .Selected -}}
   {{- $title = .SelectedName -}}
-  {{- $back = \"Back to checks\" -}}
+  {{- $back = .BackLabel -}}
 {{- else if and (eq .Title \"Incidents\") .Selected -}}
   {{- $title = printf \"Incident #%d\" .Selected -}}
   {{- $back = \"Back to incidents\" -}}
@@ -62,7 +62,7 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
         <a href='/checks'{{if eq .Title \"Checks\"}} aria-current='page'{{end}}>Checks</a>
         <a href='/resources'{{if eq .Title \"Resources\"}} aria-current='page'{{end}}>Resources</a>
         <a href='/incidents'{{if eq .Title \"Incidents\"}} aria-current='page'{{end}}>Incidents</a>
-        <a href='/sources' data-reporting{{if $reporting}} aria-current='true'{{end}}>Reporting</a>
+        <a href='/reporting/sources' data-reporting{{if $reporting}} aria-current='true'{{end}}>Reporting</a>
       </nav>
       <div class='live-bar flow' data-vigilo-live></div>
       <button type='button' class='theme' aria-label='Dark theme' hidden>
@@ -78,8 +78,8 @@ const PAGE = "{{- $sources := eq .Title \"Source reports\" -}}
     <h1>{{if $back}}{{$title}}{{else}}{{$heading}}{{end}}</h1>
     <p role='status' class='empty:hidden text-muted'>{{if $sources}}{{len .Sources}} source{{if ne (len .Sources) 1}}s{{end}}<span> · {{.Expected}} expected check{{if ne .Expected 1}}s{{end}}</span>{{else if $agents}}{{len .Agents}} agent{{if ne (len .Agents) 1}}s{{end}}{{end}}</p>
     <nav aria-label='Reporting' class='flow'{{if not $reporting}} hidden{{end}}>
-      <a href='/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
-      <a href='/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>
+      <a href='/reporting/sources'{{if $sources}} aria-current='page'{{end}}>Source reports</a>
+      <a href='/reporting/agents'{{if $agents}} aria-current='page'{{end}}>Agent check-ins</a>
     </nav>
   </div>
 </header>

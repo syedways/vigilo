@@ -18,11 +18,23 @@ function initPagination(root: HTMLElement): () => void {
   let current: HTMLElement | null = null;
 
   // The highlight takes the box of the half being pointed at or focused.
+  const place = (item: HTMLElement) => {
+    if (!highlight) return;
+    highlight.style.width = `${item.offsetWidth}px`;
+    highlight.style.transform = `translateX(${item.offsetLeft}px)`;
+  };
   const show = (item: HTMLElement) => {
     current = item;
     if (!highlight) return;
-    highlight.style.left = `${item.offsetLeft}px`;
-    highlight.style.width = `${item.offsetWidth}px`;
+    const entering = highlight.dataset.state !== "visible";
+    if (entering) {
+      highlight.style.transition = "none";
+      place(item);
+      void highlight.offsetWidth;
+      highlight.style.transition = "";
+    } else {
+      place(item);
+    }
     highlight.dataset.state = "visible";
   };
   const hide = () => {
@@ -57,7 +69,7 @@ function initPagination(root: HTMLElement): () => void {
 
   // The highlight follows its half when the layout shifts under it.
   const resize = new ResizeObserver(() => {
-    if (current) show(current);
+    if (current) place(current);
   });
   resize.observe(root);
 
@@ -68,6 +80,10 @@ function initPagination(root: HTMLElement): () => void {
   // while focus is in it.
   const press = (item: HTMLAnchorElement) => {
     warm(item.href);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      item.click();
+      return;
+    }
     item.querySelector("[data-slot='pagination-key']")?.setAttribute("data-down", "");
     show(item);
     window.setTimeout(() => item.click(), 140);

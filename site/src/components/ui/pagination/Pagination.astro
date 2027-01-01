@@ -91,10 +91,10 @@ const next = composed ? undefined : prevNext?.next;
 
   /* The highlight moves between halves; it never jumps or blinks. */
   .nb-pagination-highlight {
+    left: 0;
     opacity: 0;
     transition:
-      left 280ms cubic-bezier(0.32, 0.72, 0, 1),
-      width 280ms cubic-bezier(0.32, 0.72, 0, 1),
+      transform 280ms cubic-bezier(0.32, 0.72, 0, 1),
       opacity 180ms ease-out;
   }
   .nb-pagination-highlight[data-state="visible"] {
