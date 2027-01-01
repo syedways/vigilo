@@ -66,10 +66,10 @@
 	--nb-success-foreground: var(--nb-success);
 	--nb-success-muted: #d8eee6;
 
-	--nb-warning: oklch(0.597 0.144 57.5);
-	/* Darker than the line colour so text on the warning tint reads at 4.5:1. */
-	--nb-warning-foreground: oklch(0.55 0.144 57.5);
-	--nb-warning-muted: oklch(0.931 0.107 94.6 / 0.2);
+	--nb-warning: #b4741c;
+	/* Pair the dashboard warning text with its tint. */
+	--nb-warning-foreground: #815008;
+	--nb-warning-muted: #fff1d3;
 
 	--nb-danger: #ac402d;
 	--nb-danger-foreground: var(--nb-danger);
@@ -188,9 +188,9 @@
 	--nb-success-foreground: var(--nb-success);
 	--nb-success-muted: #163c31;
 
-	--nb-warning: oklch(0.75 0.183 55.934);
-	--nb-warning-foreground: oklch(0.75 0.183 55.934);
-	--nb-warning-muted: oklch(0.353 0.079 65 / 0.37);
+	--nb-warning: #f9c062;
+	--nb-warning-foreground: #ffda92;
+	--nb-warning-muted: #392e1b;
 
 	--nb-danger: #ffab93;
 	--nb-danger-foreground: var(--nb-danger);

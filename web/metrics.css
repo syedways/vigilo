@@ -1,4 +1,5 @@
 @reference "./theme.css";
+@import "./incident-row.css" layer(components);
 
 @layer components {
   .metrics > * > :first-child {
@@ -144,6 +145,7 @@
     padding-left: 0;
   }
   .open-incidents strong {
+    color: var(--color-bad);
     font-weight: 400;
     font-size: 0.84rem;
   }

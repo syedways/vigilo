@@ -1,7 +1,7 @@
 /** @jsxRuntime classic */
 /** @jsx h */
 /** @jsxFrag Fragment */
-import { arrange, setText, DataTable, tableHead, limitList, rowToggle } from "./controls";
+import { arrange, setText, DataTable, tableHead, limitList, pill, rowToggle } from "./controls";
 import { localTime } from "./time";
 import { inspectedRows, rememberSelection } from "./selection";
 import { RESULT_WINDOWS } from "./history";
@@ -241,9 +241,7 @@ export function groupRenderer(
       element.append(
         <>
           <td {...observation} data-field="outcome" class="outcome" data-label="Status">
-            <span class="pill" data-tone={checkOutcomeTone(check)}>
-              {checkOutcomeLabel(check, state.server?.in_startup_grace)}
-            </span>
+            {pill(checkOutcomeLabel(check, state.server?.in_startup_grace), checkOutcomeTone(check))}
             {recent.limit > 0 && reason && <small class="check-reason">{reason}</small>}
           </td>
           {!recent.limit && (
