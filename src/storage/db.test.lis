@@ -550,49 +550,67 @@ fn restart_preserves_resource_run_identity() -> Result<(), error> {
   defer cleanup()
   let mut old = open(path)?
   defer old.Close()
-  // pin the compact json and digest independently of the encoder.
-  let payload = "{\"source\":\"monitor\",\"check\":\"usage\",\"run_id\":\"first\",\"observed_at_ms\":100,\"collector\":\"filesystem\",\"outcome\":\"healthy\",\"reason\":\"measured\",\"evidence\":{\"total_bytes\":10,\"available_bytes\":0,\"read_only\":false}}"
+  // pin the compact json and digests from before the host encoder changed.
+  let filesystem = "{\"source\":\"monitor\",\"check\":\"usage\",\"run_id\":\"first\",\"observed_at_ms\":100,\"collector\":\"filesystem\",\"outcome\":\"healthy\",\"reason\":\"measured\",\"evidence\":{\"total_bytes\":10,\"available_bytes\":0,\"read_only\":false}}"
+  let host = "{\"source\":\"monitor\",\"check\":\"load\",\"run_id\":\"first\",\"observed_at_ms\":100,\"collector\":\"host\",\"outcome\":\"healthy\",\"reason\":\"measured\",\"evidence\":{\"epoch\":\"0123456789abcdef0123456789abcdef\",\"cpu_busy_ticks\":0,\"cpu_total_ticks\":9,\"memory_total_bytes\":7,\"memory_available_bytes\":6,\"load_1_milli\":5,\"load_5_milli\":4,\"load_15_milli\":3,\"memory_pressure_milli_percent\":0}}"
   let _ = old.Exec(
     "INSERT INTO check_registrations(check_name,source,collector,registered_at_ms,
        processed_at_ms,retention_at_ms,received_at_ms,last_success_at_ms,latest)
-       VALUES('usage','monitor','filesystem',90,100,100,100,100,?);
+       VALUES('usage','monitor','filesystem',90,100,100,100,100,?),
+             ('load','monitor','host',90,100,100,100,100,?);
      INSERT INTO reporting_runs(check_name,run_id,digest,succeeded_at_ms,credited,local_at_ms)
-       VALUES('usage','first',X'97cb5b6e5d051aa02b18c8e335cd6e26811c3c005ec14b15614a1471d1dd097b',100,1,100);
+       VALUES('usage','first',X'97cb5b6e5d051aa02b18c8e335cd6e26811c3c005ec14b15614a1471d1dd097b',100,1,100),
+             ('load','first',X'bff24b57a14c060f377bbca7a004980451f7f79f1ec8a22ac40f469a22e9781c',100,1,100);
      INSERT INTO check_results(check_name,source,checked_at_ms,duration_ms,outcome,result,current_registration)
        SELECT check_name,source,100,0,'up',latest,1 FROM check_registrations",
-    payload,
+    filesystem,
+    host,
   )?
   old.Close()?
 
   let mut db = open(path)?
   defer db.Close()
-  let job = Job {
-    source: "monitor",
-    collector: "filesystem",
-    ..expected_job("usage", None, None),
-  }
-  let retry = |body: string, now: int64| -> Result<(), error> {
-    let results = agent.decode_results(body.bytes())?
-    step_jobs(db, [Job { results, ..job }], now)
-  }
-  retry(payload, 101)?
-  let changed = strings.Replace(
-    payload,
+  let more_space = strings.Replace(
+    filesystem,
     "\"available_bytes\":0",
     "\"available_bytes\":1",
     1,
   )
-  let assert Err(err) = retry(changed, 102)
-  assert assert_type<RunConflict>(err).is_some()
-  let state = job_state(db, job)?
-  let assert Some(100) = state.received_at_ms
-  let mut count = 0
-  let mut stored = ""
-  db
-    .QueryRow("SELECT count(*), min(result) FROM check_results")
-    .Scan(&count, &stored)?
-  assert count == 1
-  assert stored == payload
+  let missing_pressure = strings.Replace(
+    host,
+    ",\"memory_pressure_milli_percent\":0",
+    "",
+    1,
+  )
+  for (id, collector, payload, changed) in [
+    ("usage", "filesystem", filesystem, more_space),
+    ("load", "host", host, missing_pressure),
+  ] {
+    let job = Job {
+      source: "monitor",
+      collector,
+      ..expected_job(id, None, None),
+    }
+    let retry = |body: string, now: int64| -> Result<(), error> {
+      let results = agent.decode_results(body.bytes())?
+      step_jobs(db, [Job { results, ..job }], now)
+    }
+    retry(payload, 101)?
+    let assert Err(err) = retry(changed, 102)
+    assert assert_type<RunConflict>(err).is_some()
+    let state = job_state(db, job)?
+    let assert Some(100) = state.received_at_ms
+    let mut count = 0
+    let mut stored = ""
+    db
+      .QueryRow(
+        "SELECT count(*), min(result) FROM check_results WHERE check_name=?",
+        id,
+      )
+      .Scan(&count, &stored)?
+    assert count == 1
+    assert stored == payload
+  }
   Ok(())
 }
 
