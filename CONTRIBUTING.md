@@ -106,6 +106,8 @@ to check examples, links and generated Markdown.
 
 ## Run the VM tests
 
+To reproduce a CI failure without KVM, use the matching `-emulated` build.
+
 Run `nix build --no-link .#capacity-emulated` to measure resource use and
 test full-disk recovery in a disposable VM. The test advances the guest
 clock by eight days, interrupts cleanup, and measures WAL size and free space

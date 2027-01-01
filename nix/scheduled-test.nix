@@ -48,7 +48,8 @@ let
       checks.portable = {
         command = [ "/bin/probe" ];
         runtimeInputs = [ (pkgs.writeShellScriptBin "probe" (builtins.readFile ./isolation/offline.sh)) ];
-        interval = "15s";
+        # Match the standalone fixture and keep the full default 10s timeout.
+        interval = "10s";
         # keep both unsampled checks current through the emulated timer cycles
         reportWithin = "15m";
         failureThreshold = 2;
