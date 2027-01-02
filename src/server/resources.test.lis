@@ -93,6 +93,27 @@ fn resource_groups_surface_issues_without_counting_the_same_check_twice() {
 }
 
 #[test]
+fn current_readings_can_have_a_warning_without_a_status_pill() {
+  let info = ResourceInfo {
+    scope: "service",
+    observed_at_ms: Some(1000),
+    measurements: [
+      Measurement {
+        metric: "memory_current_bytes",
+        unit: "bytes",
+        value: 1024.0,
+      },
+    ],
+    ..,
+  }
+  let healthy = resource_row(info)
+  let warned = resource_row(ResourceInfo { warning: "Unit failed", ..info })
+  assert healthy.status == "" && !healthy.issue
+  assert warned.status == "" && warned.issue
+  assert warned.warning == "Unit failed"
+}
+
+#[test]
 fn resource_fallback_orders_primary_measurements_and_groups_large_numbers() {
   let row = resource_row(
     ResourceInfo {

@@ -30,9 +30,10 @@ fn validate_collection(input: CollectInput) -> Result<Config, error> {
 
 fn validate_collector(fields: Fields) -> Result<Collector, error> {
   let text = |key: string| -> Result<string, error> {
-    let Some(value) = fields.get(key).and_then(|raw| assert_type<string>(raw)) else {
-      return Err(errors.New(f"expected a string for {key}"))
-    }
+    let value = fields
+      .get(key)
+      .and_then(|raw| assert_type<string>(raw))
+      .ok_or_else(|| errors.New(f"expected a string for {key}"))?
     if value.is_empty() || strings.ContainsRune(value, '\0') {
       return Err(errors.New(f"{key} must be nonempty without NUL"))
     }

@@ -104,9 +104,10 @@ fn script_duration(
   raw: Option<string>,
   fallback: time.Duration,
 ) -> Result<time.Duration, error> {
-  let Some(text) = raw else {
-    return Ok(fallback)
-  }
+  raw.map_or(Ok(fallback), parse_script_duration)
+}
+
+fn parse_script_duration(text: string) -> Result<time.Duration, error> {
   let invalid = || errors.New(
     "expected a positive integer followed by s, m or h",
   )

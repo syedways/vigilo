@@ -67,3 +67,13 @@ fn rejects_ambiguous_or_incomplete_delivery_options() {
   ])
   assert err.Error() == "vigilo collect: invalid reporting source"
 }
+
+#[test]
+fn queue_operations_require_a_queue_before_checking_for_conflicts() {
+  let args = ["--source", "host", "--quiesce", "--resume"]
+  let assert Err(missing) = collect(args)
+  assert missing.Error() == "expected --queue"
+  let assert Err(conflict) = collect(args.append("--queue", "/unused"))
+  assert conflict.Error() ==
+  "choose one queue operation without delivery or collection options"
+}

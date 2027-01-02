@@ -218,9 +218,9 @@ fn parse_check_target(
       ))
     }
     if is_contact {
-      let Some(name) = spec.agent else {
-        return Err(errors.New("agent check requires agent"))
-      }
+      let name = spec.agent.ok_or_else(|| errors.New(
+        "agent check requires agent",
+      ))?
       agent.validate_name(name)?
       let Some(storage.AlertCondition.Silence(silent_after)) = condition else {
         return Err(errors.New(

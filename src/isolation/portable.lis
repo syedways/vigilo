@@ -153,9 +153,7 @@ pub fn install(name: string) -> Result<(), error> {
     let info = os.Lstat(dir)?
     require(info.Mode().Perm() == 0o700, "private directory required")?
   }
-  let Some(lock) = acquire(name)? else {
-    return Err(errors.New("check in progress"))
-  }
+  let lock = acquire(name)?.ok_or_else(|| errors.New("check in progress"))?
   defer lock.Close()
   let mut db = journal()?
   defer db.Close()

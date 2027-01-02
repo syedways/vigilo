@@ -143,6 +143,32 @@ pub struct FilesystemEvidence {
   pub modified_at_ms: Option<int64>,
 }
 
+fn valid_unit_evidence(unit: Ref<UnitEvidence>) -> bool {
+  let service = !unit.service_type.is_empty()
+  let valid_counter = |counter: Option<uint64>| counter.map_or(
+    true,
+    |value| service && value <= MAX_COUNTER,
+  )
+  if !valid_counter(unit.cpu_usage_ms) || !valid_counter(
+    unit.memory_current_bytes,
+  ) {
+    return false
+  }
+  let valid = |name, value| valid_unit_property(name, value, service)
+  if !valid("LoadState", unit.load_state) || !valid(
+    "ActiveState",
+    unit.active_state,
+  ) {
+    return false
+  }
+  if unit.load_state != "loaded" {
+    return !service && unit.start_monotonic_us.is_none() &&
+    unit.result.is_empty()
+  }
+  valid("Result", unit.result) && service == unit.start_monotonic_us.is_some() &&
+  (!service || valid("Type", unit.service_type))
+}
+
 // only accept a combination that the local collector can actually return.
 // the source chooses the expectation and keeps the unit name private.
 fn unit_result(
@@ -150,35 +176,13 @@ fn unit_result(
   outcome: string,
   reason: string,
 ) -> Option<ReportData> {
-  let service = unit.service_type != ""
-  for counter in [unit.cpu_usage_ms, unit.memory_current_bytes] {
-    if let Some(value) = counter {
-      if !service || value > MAX_COUNTER { return None }
-    }
+  if !valid_unit_evidence(unit) { return None }
+  let expectations = if unit.service_type.is_empty() {
+    [Expectation.Active]
+  } else {
+    [Expectation.Active, Expectation.OnDemand, Expectation.Oneshot]
   }
-  if !valid_unit_property("LoadState", unit.load_state, service) || !valid_unit_property(
-    "ActiveState",
-    unit.active_state,
-    service,
-  ) {
-    return None
-  }
-  if unit.load_state == "loaded" {
-    if !valid_unit_property("Result", unit.result, service) || service != unit.start_monotonic_us.is_some() {
-      return None
-    }
-    if service && !valid_unit_property("Type", unit.service_type, service) {
-      return None
-    }
-  } else if service || unit.start_monotonic_us.is_some() || unit.result != "" {
-    return None
-  }
-  for expected in [
-    Expectation.Active,
-    Expectation.OnDemand,
-    Expectation.Oneshot,
-  ] {
-    if !service && expected != Expectation.Active { break }
+  for expected in expectations {
     let health = unit_health(expected, unit.*)
     if health.status() == (outcome, reason) {
       return Some(ReportData.Systemd { health, unit })

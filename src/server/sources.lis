@@ -216,6 +216,7 @@ fn list_sources(
     }
     let states = (configured.states)(ctx, ids)?
     let now = clock().UnixMilli()
+    sources = sources.reserve(configured.names.length())
     for id in configured.names {
       sources = sources.append(configured.info(states, id, now)?)
     }

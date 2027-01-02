@@ -145,10 +145,12 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   // finish local declarations before checking server policy and deadlines.
   let mut projected = Map.new<string, LocalCheck>()
   let identity = |section: string, name: string, override_id: string| -> Result<(string, Fields), error> {
-    let table = require_table_field(fields, section, "expected declarations")?
-    let Some(entry) = table.get(name).and_then(|raw| assert_type<Fields>(raw)) else {
-      return Err(errors.New(f"expected a table for {section}.{name}"))
-    }
+    let table = table_field(fields, section).ok_or_else(|| errors.New(
+      "expected declarations",
+    ))?
+    let entry = table_field(table, name).ok_or_else(|| errors.New(
+      f"expected a table for {section}.{name}",
+    ))?
     let id = present(entry, "id", override_id).unwrap_or_else(
       || f"{source}-{name}",
     )
@@ -221,22 +223,15 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
           return Err(errors.New("reporting token cannot be a check input"))
         }
       }
-      let period = script.interval.Milliseconds() / 1000
-      let limit = present(entry, "report_within", check.report_within)
-      let within = script_duration(limit, 0)?
-      if limit.is_some() && within <= script.interval {
-        return Err(errors.New("script report_within must exceed interval"))
-      }
-      let report_within = if limit.is_some() {
-        f"{within.Milliseconds() / 1000}s"
-      } else {
-        f"{period * 3}s"
-      }
+      let report_within = script_report_within(
+        present(entry, "report_within", check.report_within),
+        script.interval,
+      )?
       projected[id] = LocalCheck {
         entry,
         CheckPolicy: check.CheckPolicy,
         collector: Some("script"),
-        interval: f"{period}s",
+        interval: f"{script.interval.Milliseconds() / 1000}s",
         report_within: Some(report_within),
         ..,
       }
@@ -303,6 +298,20 @@ fn local_plan(input: SectionsInput, fields: Fields) -> Result<Plan, error> {
   )
 }
 
+fn script_report_within(
+  raw: Option<string>,
+  interval: time.Duration,
+) -> Result<string, error> {
+  let Some(text) = raw else {
+    return Ok(f"{interval.Milliseconds() / 1000 * 3}s")
+  }
+  let within = parse_script_duration(text)?
+  if within <= interval {
+    return Err(errors.New("script report_within must exceed interval"))
+  }
+  Ok(f"{within.Milliseconds() / 1000}s")
+}
+
 fn policy_keys() -> Slice<string> {
   [
     "name",
@@ -336,9 +345,6 @@ impl LocalCheck {
 }
 
 pub fn export_plan(plan: Plan) -> Result<Slice<byte>, error> {
-  let mut section = Map.new<string, Unknown>()
-  section["checks"] = plan.expectations
-  let mut root = Map.new<string, Unknown>()
-  root["server"] = section
-  toml.Marshal(root)
+  let section = Map.from([("checks", plan.expectations)])
+  toml.Marshal(Map.from([("server", section)]))
 }

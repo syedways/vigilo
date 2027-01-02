@@ -1353,9 +1353,7 @@ fn parse_cursor(id: string, cursor: string) -> Result<int64, ApiError> {
     Partial.Ok(decoded) => decoded,
     Partial.Err(_) | Partial.Both(_, _) => return Err(invalid),
   }
-  let Some(number) = strings.CutPrefix(bytes as string, f"{id}:") else {
-    return Err(invalid)
-  }
+  let number = strings.CutPrefix(bytes as string, f"{id}:").ok_or(invalid)?
   let before = parse_positive_id(number).map_err(|_| invalid)?
   if cursor_for(id, before) != cursor { return Err(invalid) }
   Ok(before)

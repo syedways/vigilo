@@ -79,11 +79,11 @@ fn dispatch(
     [name, ..rest] => (name, rest),
   }
 
-  let Some(command) = commands.find(|entry| entry.name == name) else {
-    return Err(errors.New(
+  let command = commands
+    .find(|entry| entry.name == name)
+    .ok_or_else(|| errors.New(
       f"{parent_path}: unknown command. Run '{parent_path} --help' to list commands.",
-    ))
-  }
+    ))?
   let command_path = f"{parent_path} {name}"
 
   match command.action {
