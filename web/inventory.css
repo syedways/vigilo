@@ -22,7 +22,7 @@
   #check-view {
     @apply order-last min-w-0 basis-full gap-2;
     select {
-      flex: 1 1 9rem;
+      flex-grow: 1;
     }
   }
   .group details + details {

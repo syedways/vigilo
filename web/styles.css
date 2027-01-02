@@ -257,7 +257,7 @@ body:not(:has(.skeleton)) .landscape {
   @apply flex-[1_1_12rem];
 }
 .toolbar select {
-  @apply text-ellipsis phone:flex-auto;
+  @apply shrink-0 phone:grow;
 }
 #clear-filters {
   white-space: nowrap;

@@ -173,9 +173,6 @@
   .warnings > span {
     @apply rounded-md px-1.5 py-0.5 text-[.8rem];
   }
-  [data-source] th a {
-    @apply overflow-hidden text-ellipsis;
-  }
   .records [data-label="Observed"] {
     @apply @max-xl:hidden;
   }
@@ -250,10 +247,6 @@
     }
   }
   .report-table {
-    tbody th[data-label="Check"],
-    tbody:has([aria-expanded="true"]) th {
-      @apply whitespace-normal;
-    }
     [data-label$=" due"] {
       @apply @max-[54rem]:hidden;
     }
@@ -330,13 +323,10 @@
         display: contents;
       }
       th a {
-        @apply min-w-0 flex-1 whitespace-nowrap pl-1;
+        @apply min-w-0 flex-1 pl-1;
       }
       [aria-expanded="true"] {
         color: var(--color-brand);
-      }
-      tbody:has([aria-expanded="true"]) th a {
-        @apply whitespace-normal;
       }
       .warnings {
         @apply order-1 basis-full pl-1;

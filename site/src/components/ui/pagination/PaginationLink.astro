@@ -30,7 +30,7 @@ const key = isNext ? shortcuts.nextPage : shortcuts.previousPage;
   data-nb-shortcut-for={key || undefined}
   data-slot="pagination-link"
   class={cn(
-    "nb-pagination-link relative flex min-w-0 flex-1 items-center gap-3 rounded-full py-1 no-underline",
+    "nb-pagination-link relative flex min-w-0 flex-1 items-center gap-3 rounded-3xl max-sm:rounded-xl py-1 no-underline",
     "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
     isNext ? "justify-end pe-2.5 ps-5 text-end" : "pe-5 ps-2.5",
     className,
@@ -40,7 +40,7 @@ const key = isNext ? shortcuts.nextPage : shortcuts.previousPage;
   {!isNext && key && <PaginationKey data-nb-shortcut-hint={key}>{shortcutLabel(key)}</PaginationKey>}
   <span class="min-w-0">
     <span data-slot="pagination-label" class="block text-[0.6875rem] leading-4 text-muted-foreground">{caption}</span>
-    <span data-slot="pagination-title" class="nb-pagination-title block text-sm leading-5 font-medium text-foreground"><slot /></span>
+    <span data-slot="pagination-title" class="block wrap-anywhere text-sm leading-5 font-medium text-foreground"><slot /></span>
   </span>
   {isNext && key && <PaginationKey data-nb-shortcut-hint={key}>{shortcutLabel(key)}</PaginationKey>}
 </a>
@@ -60,22 +60,5 @@ const key = isNext ? shortcuts.nextPage : shortcuts.previousPage;
   :global([data-slot="pagination-bar"]:hover) .nb-pagination-link + .nb-pagination-link::before,
   :global([data-slot="pagination-bar"]:focus-within) .nb-pagination-link + .nb-pagination-link::before {
     opacity: 0;
-  }
-
-  /* Long titles get two lines on a phone and an ellipsis on wider screens. */
-  .nb-pagination-title {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-  }
-  @media (min-width: 40rem) {
-    .nb-pagination-title {
-      display: block;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-    }
   }
 </style>
