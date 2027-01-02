@@ -1,0 +1,11 @@
+[source]
+id = "nas"
+
+[checks.machine]
+resource = "host"
+
+[checks.capacity]
+resource = "filesystem"
+path = "/"
+failure_threshold = 1
+recovery_threshold = 1

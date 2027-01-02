@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
 import { join } from "node:path";
-import { temporaryDirectory, runVigilo } from "./fixtures";
+import { checkServer, postResults, request, runVigilo, temporaryDirectory, testTimeoutMs, tokenFile } from "./fixtures";
 
 const example = join(import.meta.dir, "../site/src/examples/source.toml");
 const show = (path: string) => JSON.parse(runVigilo(["config", "show", path]).stdout);
@@ -22,6 +22,70 @@ it("exports the documented source without requiring access to inputs or credenti
   await Bun.write(file, exported.replace("[server]", "[server]\nauth = 'none'\nsources.nas.token_file = '/run/absent'"));
   expect(show(file)).toEqual(checks);
 });
+
+it("exports the Linux resource plan and alerts on sustained low disk space", async () => {
+  await using fixture = await temporaryDirectory();
+  const dir = join(import.meta.dir, "../site/src/examples/resources");
+  const source = join(dir, "source.toml");
+  runVigilo(["config", "check", source]);
+  const checks = show(source);
+  expect(checks).toMatchObject({
+    "nas-machine": { type: "host", source: "nas" },
+    "nas-capacity": {
+      type: "filesystem", source: "nas", report_within_ms: 300000, failure_threshold: 1, recovery_threshold: 1,
+    },
+  });
+
+  const token = "ab".repeat(32);
+  const { token_file } = await tokenFile(fixture.path, "nas.token", token);
+  const policy = await Bun.file(join(dir, "headroom.toml")).text();
+  const exported = runVigilo(["config", "export", source]).stdout;
+  const settings = Bun.TOML.stringify({
+    server: { auth: "none", listen: "127.0.0.1:0", storage: { path: join(fixture.path, "state.db") } },
+  });
+  const attach = (id: string) => [
+    settings,
+    exported.replace("[server]", "").replace(`[server.checks.${id}]`, '$&\nalert_policy = "headroom"'),
+    policy.replace("/absolute/path/to/monitor/nas.token", token_file),
+  ].join("\n");
+  const file = join(fixture.path, "vigilo.toml");
+  await Bun.write(file, attach("nas-machine"));
+  expect(runVigilo(["config", "check", file], 1).stderr).toContain("measurement does not match the configured collector");
+  const config = attach("nas-capacity");
+  await Bun.write(file, config);
+  expect(show(file)).toEqual(checks);
+
+  // Keep the first observation fresh while replaying five minutes of readings in one test.
+  await Bun.write(file, config.replaceAll(/^report_within = .+$/gm, 'report_within = "10m"'));
+  await checkServer(file, async address => {
+    const start = Date.now() - 360_000;
+    const gib = 1024 ** 3;
+    const capacity = "/api/v1/checks/nas-capacity";
+    const detail = await request(address, capacity);
+    expect(detail.status, detail.body).toBe(200);
+    const policyDetail: unknown = JSON.parse(detail.body);
+    expect(policyDetail).toMatchObject({
+      alert_policy: { name: "headroom", measurement: "available_bytes", below: 10 * gib, clear_at: 12 * gib, sustain_ms: 300000 },
+    });
+    const reading = async (seconds: number, available: number): Promise<unknown> => {
+      const sent = await postResults(address, token, [{
+        source: "nas", check: "nas-capacity", collector: "filesystem", run_id: "sample-" + seconds,
+        observed_at_ms: start + seconds * 1000, outcome: "healthy", reason: "measured",
+        evidence: { total_bytes: 100 * gib, available_bytes: available, read_only: false },
+      }]);
+      expect(sent.status, sent.body).toBe(204);
+      const incident = await request(address, capacity + "/incident");
+      expect(incident.status, incident.body).toBe(200);
+      return JSON.parse(incident.body);
+    };
+    const low = 10 * gib - 1;
+    expect(await reading(0, low)).toMatchObject({ state: "unknown" });
+    expect(await reading(240, low)).toMatchObject({ state: "unknown" });
+    expect(await reading(300, low)).toMatchObject({ state: "firing", reason: "measurement_threshold" });
+    expect(await reading(330, 12 * gib - 1)).toMatchObject({ state: "firing" });
+    expect(await reading(360, 12 * gib)).toMatchObject({ state: "recovered" });
+  });
+}, testTimeoutMs);
 
 it("uses the declared identity and defaults when collecting offline", async () => {
   await using fixture = await temporaryDirectory();

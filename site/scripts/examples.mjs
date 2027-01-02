@@ -8,6 +8,8 @@ import { writeExamples } from "./write-examples.mjs";
 const examples = {
   "source-toml": ["source.toml", "toml"],
   "source-nix": ["source.nix", "nix"],
+  "resource-source": ["resources/source.toml", "toml"],
+  "resource-alert": ["resources/headroom.toml", "toml"],
   "read-monitoring": ["read-monitoring.mjs", "js"],
   "bash-check": ["integrations/bash/check.sh", "bash"],
   "bash-config": ["integrations/bash/checks.toml", "toml"],
