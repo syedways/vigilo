@@ -7,9 +7,10 @@ import { gunzipSync, gzipSync } from "node:zlib";
 
 import { refreshDemoBinary } from "../tools/dev-build";
 import { refreshWebAssets } from "../tools/dev-web";
+import type { Guard } from "../web/guards";
 import { historyFor, isAgentList, isDetail, isStatus } from "../web/model";
 import { isReadiness } from "../web/readiness";
-import { checkServer, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
+import { checkServer, getJson, request, temporaryDirectory, testTimeoutMs, writeConfig } from "./fixtures";
 
 describe("Embedded dashboard assets", () => {
   const releaseOrder = [
@@ -570,14 +571,8 @@ echo 'new styles'
       expect(stale.status).toBe(200);
       expect(stale.body).toBe(jsRes.body);
 
-      async function api<T>(path: string, valid: (body: unknown) => body is T) {
-        const res = await request(address, "/api/v1" + path, { headers: adminHeaders });
-        expect(res.status, path).toBe(200);
-        const body: unknown = JSON.parse(res.body);
-        if (!valid(body)) throw new Error(`Invalid dashboard response for ${path}`);
-        return body;
-      }
-
+      const api = <T>(path: string, valid: Guard<T>) =>
+        getJson(address, "/api/v1" + path, valid, { headers: adminHeaders });
       const status = await api("/status?view=summary", isStatus);
       expect(status.checks.map(check => check.id)).toEqual(["downcheck"]);
       expect(status.agents).toEqual([{ name: "nuc", offline_after_ms: 90_000, last_contact_ms: null, online: false }]);

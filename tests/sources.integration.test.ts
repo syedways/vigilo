@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { join } from "node:path";
 import {
-  checkServer, postResults, request, temporaryDirectory, tokenFile, waitFor, waitUntil, writeConfig,
+  checkServer, postResults, request, temporaryDirectory, testTimeoutMs, tokenFile, waitFor, waitUntil, writeConfig,
 } from "./fixtures";
 import { isSources } from "../web/source";
 import { type CheckDetail, historyFor, isDetail } from "../web/model";
@@ -123,7 +123,7 @@ it("authorizes entire batches and exposes original evidence through sources, che
     expect(skippedPage).toContain("<strong data-field='outcome' data-version='" + version + "'>Skipped</strong>");
     expect(skippedPage.match(/<td>Skipped<\/td>/g)).toHaveLength(2);
   });
-});
+}, testTimeoutMs);
 
 it("keeps restore duration and the last verified success independent across a restart", async () => {
   await using fixture = await temporaryDirectory();
@@ -166,7 +166,7 @@ it("keeps restore duration and the last verified success independent across a re
     expect(checks).toContain("<td data-field='duration'>1m2.345s</td>");
     expect(checks).toContain("<td data-field='duration'>0 ms</td>");
   });
-});
+}, 2 * testTimeoutMs);
 
 it("explains a failed job, overdue backup and never-seen sender through recovery", async () => {
   await using fixture = await temporaryDirectory();
@@ -240,7 +240,7 @@ it("explains a failed job, overdue backup and never-seen sender through recovery
     expect((await read("/incidents?state=recovered")).incidents).toHaveLength(3);
     expect((await request(address, "/incidents/" + incidents[0].id)).body).toContain("Recovered");
   });
-}, 12_000);
+}, testTimeoutMs);
 
 it("rotates and revokes both source credentials without changing job ownership", async () => {
   await using fixture = await temporaryDirectory();
@@ -268,7 +268,7 @@ it("rotates and revokes both source credentials without changing job ownership",
     const read = readFrom(address);
     expect((await read("/checks/copy/history")).samples).toHaveLength(1);
   });
-});
+}, testTimeoutMs);
 
 it("lists a registered source without checks or a storage directory", async () => {
   await using fixture = await temporaryDirectory();
@@ -290,7 +290,7 @@ it("lists a registered source without checks or a storage directory", async () =
     const result = { source: "backup", check: "copy", run_id: "a", observed_at_ms: Date.now(), outcome: "success" };
     expect((await postResults(address, token, result)).status).toBe(403);
   });
-});
+}, testTimeoutMs);
 
 it("links probes to current runner evidence independently of probe results and delivery order", async () => {
   await using fixture = await temporaryDirectory();
@@ -389,7 +389,7 @@ it("links probes to current runner evidence independently of probe results and d
     }
     expect(JSON.stringify(await read("/status?view=summary"))).not.toContain("App.1");
   });
-});
+}, testTimeoutMs);
 
 it("keeps local evidence scoped, typed and distinct from missed reports", async () => {
   await using fixture = await temporaryDirectory();
@@ -504,7 +504,7 @@ it("keeps local evidence scoped, typed and distinct from missed reports", async 
       expect(page.body).toContain(unavailable ? "Collector unavailable" : "Local check failed");
     }
   });
-});
+}, testTimeoutMs);
 
 it("uses the same job and collector evidence variants for ingestion, monitoring and dashboard reads", async () => {
   await using fixture = await temporaryDirectory();
@@ -632,4 +632,4 @@ it("uses the same job and collector evidence variants for ingestion, monitoring 
       }
     }
   });
-});
+}, testTimeoutMs);

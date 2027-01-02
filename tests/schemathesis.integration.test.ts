@@ -1,12 +1,21 @@
 import { expect, it } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { shape, text } from "../web/guards";
 import { checkServer, localReceiver, request, temporaryDirectory, tokenFile, waitUntil, writeConfig } from "./fixtures";
 
 // Give each role its own server lifetime. A slow reader pass must not leave
 // the readiness check talking to a server that has already shut down.
 const contractTimeoutMs = 45_000;
 const serverTimeoutMs = contractTimeoutMs + 5_000;
+
+const hasStatus = shape({ status: text });
+
+function actionStatus(body: string) {
+  const action: unknown = JSON.parse(body);
+  if (!hasStatus(action)) throw new Error("missing action status");
+  return action.status;
+}
 
 it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schemathesis as %s", async role => {
   await using fixture = await temporaryDirectory();
@@ -61,21 +70,22 @@ it.each(["reader", "admin"])("checks monitoring reads against OpenAPI with Schem
   const deadline = AbortSignal.timeout(contractTimeoutMs);
   await checkServer(config, async (address, { runClient }) => {
     const headers = { authorization: "Bearer " + token };
+    const read = (path: string) => request(address, path, { headers, signal: deadline });
     await waitUntil(async () => {
       const [incident, notif, automation] = await Promise.all([
-        request(address, "/api/v1/incidents/1", { headers }),
-        request(address, "/api/v1/notifications/1", { headers }),
-        request(address, "/api/v1/automations/1", { headers }),
+        read("/api/v1/incidents/1"),
+        read("/api/v1/notifications/1"),
+        read("/api/v1/automations/1"),
       ]);
-      const notifReady = notif.status === 200 && JSON.parse(notif.body).status === "sent";
-      const actReady = automation.status === 200 && JSON.parse(automation.body).status === "succeeded";
+      const notifReady = notif.status === 200 && actionStatus(notif.body) === "sent";
+      const actReady = automation.status === 200 && actionStatus(automation.body) === "succeeded";
       return incident.status === 200 && notifReady && actReady;
     }, "contract examples with completed actions");
     const spec = join(import.meta.dir, "../site/public/openapi.json");
     const diagnostics = "/api/v1/readiness";
     const basic = btoa("admin:" + password);
     const admin = role === "admin";
-    if (admin) expect((await request(address, diagnostics, { headers })).status).toBe(403);
+    if (admin) expect((await read(diagnostics)).status).toBe(403);
     const authorization = admin ? "Basic " + basic : headers.authorization;
     const { exitCode, stdout, stderr } = await runClient([
       "st", "run", spec, "--url", address, admin ? "--include-path" : "--exclude-path", diagnostics,

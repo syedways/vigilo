@@ -13,6 +13,7 @@ import {
   type GroupMode,
   type SortOrder,
   sortOrder,
+  GROUP_TITLES,
   STATUS_GROUP_ORDER,
   configuredGroups,
   checkGroup,
@@ -36,14 +37,11 @@ export function inventory(
   const host = <div data-vigilo-groups="" />;
   const recent = recentResults(host, renderCheckGroups, (ids) => renderer.updateTrends(host, ids));
   const renderer = groupRenderer(state, recent, clear, checkHref, actions);
-  const filters: [CheckFilter, string, HTMLElement][] = (
-    [
-      ["all", "All"],
-      ["attention", "Attention"],
-      ["pending", "Pending"],
-      ["up", "Healthy"],
-    ] as const
-  ).map((option) => [...option, doc.createElement("strong")]);
+  const filters = (["all", ...STATUS_GROUP_ORDER] as const).map((key): [CheckFilter, string, HTMLElement] => [
+    key,
+    key === "all" ? "All" : key === "attention" ? "Attention" : GROUP_TITLES[key],
+    doc.createElement("strong"),
+  ]);
 
   let renderedSearch: string | undefined;
   let search: URLSearchParams;

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, onTestFinished, setSystemTime } from "bun:test";
 import { localTime } from "../../web/time";
-import type { CheckDetail, CheckInfo, Sample } from "../../web/model";
+import type { CheckDetail, CheckInfo, Sample, ServerInfo } from "../../web/model";
 import { configuredGroups, isDetail, isStatus } from "../../web/model";
 import {
   chartWindow,
@@ -33,7 +33,7 @@ function timeout(checked_at_ms: number): Sample {
   return { ...sampleDefaults, source: "server", checked_at_ms, duration_ms: 2, outcome: "down", reason: "timeout" };
 }
 
-function status(checks: object[], captured_at_ms = 10, info = server) {
+function status(checks: object[], captured_at_ms = 10, info: ServerInfo = server) {
   return jsonResponse({ captured_at_ms, server: info, checks, agents: [] });
 }
 
@@ -860,7 +860,7 @@ describe("Checks dashboard", () => {
     const first = { ...tcp("a", "First"), group: "Web", link: "https://example.com" };
     const last = { ...first, id: "z", name: "Last" };
     const checks = [last, first];
-    let info = server;
+    let info: ServerInfo = server;
     const requests: string[] = [];
     const live = ui.startChecks(async input => {
       if (input === statusPath) return status(checks, 10, info);

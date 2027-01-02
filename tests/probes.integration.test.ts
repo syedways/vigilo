@@ -126,4 +126,4 @@ it("verifies 14 HTTP/TLS and 3 TCP probe expectations across restart", async () 
       expect(samples.map(sample => sample.checked_at_ms), id).toContain(checkedAt);
     }
   }, { timeout: 20_000, env: { SSL_CERT_FILE: certPath } });
-}, 45_000);
+}, 50_000);

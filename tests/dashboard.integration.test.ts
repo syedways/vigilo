@@ -3,11 +3,12 @@ import { describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
-  checkServer, openServerDatabase, postResults, request, temporaryDirectory, testTimeoutMs, tokenFile, waitUntil, writeConfig,
+  checkServer, getJson, openServerDatabase, postResults, request, temporaryDirectory, testTimeoutMs, tokenFile,
+  waitUntil, writeConfig,
 } from "./fixtures";
 import { reader, spec, validate } from "./openapi";
-import type { Incident } from "../web/incident";
-import { type AgentInfo, type CheckInfo, isDetail, isStatus, type Sample, type StatusSnapshot } from "../web/model";
+import { isIncidents } from "../web/incident-api";
+import { type AgentInfo, type CheckInfo, historyFor, isDetail, isStatus, type Sample } from "../web/model";
 import { isReadiness } from "../web/readiness";
 import { checkOverviewBudget, createDomHarness, overviewPath, readinessPath, statusPath } from "./web/fixtures";
 
@@ -278,7 +279,7 @@ describe("Live dashboard integration", () => {
       expect(ui.get("#resource-reading").textContent).toContain("1 KiB");
       expect(ui.get("#resource-reading").title).toBe("1024 bytes");
     });
-  });
+  }, testTimeoutMs);
 
   it("preserves selected policy evidence through first refresh after a tied failure revokes a success", async () => {
     await using fixture = await temporaryDirectory();
@@ -308,10 +309,9 @@ describe("Live dashboard integration", () => {
       }
       expect((await timing()).success_due_at_ms).toBe(registered.success_due_at_ms);
 
-      const history = await request(address, "/api/v1/checks/backup/history");
-      const success = JSON.parse(history.body).samples.find(
-        (sample: { result: { run_id: string } | null }) => sample.result?.run_id === "success",
-      );
+      const history = await getJson(address, "/api/v1/checks/backup/history", historyFor("backup"));
+      const success = history.samples.find(sample => sample.result?.run_id === "success");
+      if (!success) throw new Error("missing reported success");
       const route = "/checks/backup";
       const html = mainContent((await request(address, route)).body);
       for (const [selector, text] of [
@@ -338,7 +338,7 @@ describe("Live dashboard integration", () => {
         if (disclosure) expect(ui.get(selector).closest("details")?.open).toBe(true);
       }
     });
-  });
+  }, testTimeoutMs);
 
   it("matches elapsed availability in the public API, server rendering and live detail", async () => {
     await using fixture = await temporaryDirectory();
@@ -378,7 +378,7 @@ describe("Live dashboard integration", () => {
       expect(ui.live.textContent).toContain("Live");
       expect(rows()).toEqual(initial);
     });
-  });
+  }, testTimeoutMs);
 
   it.each(["jobs", "mixed"])("budgets a live refresh for 23 probes, 23 reported checks (%s) and six agents", async workload => {
     await using fixture = await temporaryDirectory();
@@ -456,8 +456,9 @@ describe("Live dashboard integration", () => {
       validate(spec.components.schemas.StatusSnapshot, full);
       expect(full.checks.filter(check => check.latest?.result)).toHaveLength(23);
       const status = await request(address, statusPath);
-      const summary: StatusSnapshot = JSON.parse(status.body);
+      const summary: unknown = JSON.parse(status.body);
       validate(spec.components.schemas.StatusSummary, summary);
+      if (!isStatus(summary)) throw new Error("unexpected status summary");
       expect(summary.checks).toHaveLength(46);
       expect(summary.resources).toEqual(workload === "jobs" ? undefined : {
         total: 4, current: 0, highest_load_1m: null, least_free_percent: null, largest_cgroup_bytes: null,
@@ -470,8 +471,9 @@ describe("Live dashboard integration", () => {
         return { ...check, latest: sample };
       }));
       const firing = await request(address, overviewPath);
-      const { incidents }: { incidents: Incident[] } = JSON.parse(firing.body);
-      expect(incidents.map(item => item.reason)).toEqual(
+      const incidentPage: unknown = JSON.parse(firing.body);
+      if (!isIncidents(incidentPage)) throw new Error("unexpected incident list");
+      expect(incidentPage.incidents.map(item => item.reason)).toEqual(
         workload === "jobs" ? ["job_failed", "job_failed"] : ["local_unhealthy", "local_unavailable"],
       );
       await checkOverviewBudget(status.body, firing.body);

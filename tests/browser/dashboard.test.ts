@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { chromium, type Browser, type Locator, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page, type Route } from "playwright";
+import { type Guard, list, nonnegative, positive, record, shape } from "../../web/guards";
+import type { Notification } from "../../web/incident-api";
+import { isDetail, isStatus } from "../../web/model";
 import { checkServer, openServerDatabase, postResults, request, temporaryDirectory, tokenFile, writeConfig } from "../fixtures";
 
-const timeout = 30_000;
+const actionTimeout = 5_000;
+const serverOptions = { timeout: 30_000 };
+const timeout = serverOptions.timeout + 2 * actionTimeout;
 const media = '[data-check-id="media-volume"]';
 const focused = (element: Element) => element === document.activeElement;
 const inViewport = (element: Element) => {
@@ -57,7 +62,7 @@ const it = test.extend<{
           iif(i = 11, 'upstream HTTP status 503', NULL)
         FROM seq ORDER BY i DESC`, [now]);
       await withPage(browser, address, page => use({ page, db, recover }));
-    }, { timeout });
+    }, serverOptions);
   },
   resources: async ({ browser }, use) => {
     await using dir = await temporaryDirectory();
@@ -97,7 +102,7 @@ const it = test.extend<{
       ]);
       const reportZero = () => submit(address, token, [disk(0, 0)]);
       await withPage(browser, address, page => use({ page, reportZero }));
-    }, { timeout });
+    }, serverOptions);
   },
 });
 
@@ -110,7 +115,7 @@ async function withPage(browser: Browser, address: string, use: (page: Page) => 
   await using page = await browser.newPage({
     baseURL: address, hasTouch: true, viewport: { width: 390, height: 844 }, reducedMotion: "reduce",
   });
-  page.setDefaultTimeout(5_000);
+  page.setDefaultTimeout(actionTimeout);
   const errors: string[] = [];
   page.on("pageerror", error => {
     if (errors.length < 3) errors.push(error.message.slice(0, 240));
@@ -125,6 +130,13 @@ async function withPage(browser: Browser, address: string, use: (page: Page) => 
     await page.unrouteAll({ behavior: "wait" });
   }
   expect(errors).toEqual([]);
+}
+
+async function routeJson<T>(route: Route, valid: Guard<T>) {
+  const response = await route.fetch({ timeout: actionTimeout });
+  const json: unknown = await response.json();
+  if (!valid(json)) throw new Error(`unexpected response from ${response.url()}`);
+  return { response, json };
 }
 
 async function visit(page: Page, path: string) {
@@ -662,8 +674,8 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("keeps related check filters together as Clear filters appears", async ({ dashboard: { page } }) => {
     await page.route("**/api/v1/status?*", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
+      const { response, json } = await routeJson(route, isStatus);
+      if (!json.checks[0]) throw new Error("expected a check to group");
       json.checks[0].group = "Production edge services";
       await route.fulfill({ response, json });
     });
@@ -949,7 +961,7 @@ describe("Embedded dashboard in Chromium", () => {
           .map(item => item.textContent));
         expect(clipped).toEqual([]);
       });
-    }, { timeout });
+    }, serverOptions);
   }, timeout);
 
   it("distinguishes failed samples and keeps durations aligned if a history request fails", async ({ dashboard: { page } }) => {
@@ -1032,9 +1044,8 @@ describe("Embedded dashboard in Chromium", () => {
     await visit(page, "/reporting/sources");
     await page.route("**/api/v1/checks/media-volume**", route => route.fulfill({ status: 404 }));
     await page.route("**/api/v1/status?view=summary", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
-      json.checks = json.checks.filter((check: { id: string }) => check.id !== "media-volume");
+      const { response, json } = await routeJson(route, isStatus);
+      json.checks = json.checks.filter(check => check.id !== "media-volume");
       await route.fulfill({ response, json });
     });
     await duringRead(page, "**/assets/inventory.css?*", () => page.locator(media + " th a").first().click(), async () => {
@@ -1188,21 +1199,21 @@ describe("Embedded dashboard in Chromium", () => {
     await page.setViewportSize({ width: 320, height: 760 });
     await recover();
     await page.route("**/api/v1/action-summaries?*", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
+      const summary = shape({ counts: shape({ pending: nonnegative }) });
+      const { response, json } = await routeJson(route, shape({ summaries: list(summary) }));
       for (const row of json.summaries) row.counts.pending = 1;
       await route.fulfill({ response, json });
     });
     await page.route("**/api/v1/notifications?*", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
+      const { response, json } = await routeJson(route, shape({ notifications: list(record) }));
       const incident = Number(new URL(route.request().url()).searchParams.get("incident"));
+      if (!positive(incident)) throw new Error("expected an incident ID");
       json.notifications = [{
         id: 1, incident_id: incident, check_id: "media-volume", event_id: "alert", event_kind: "open",
         destination: "team", destination_kind: "webhook", status: "pending", suppression_reason: null,
         created_at_ms: 1000, completed_at_ms: null, attempt_count: 0, max_attempts: 3, last_status_code: null,
         last_error: null, next_attempt_at_ms: 2000,
-      }];
+      } satisfies Notification];
       await route.fulfill({ response, json });
     });
     await visit(page, "/incidents?check=media-volume&state=recovered");
@@ -1237,8 +1248,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("moves focus to main when clearing the last filter hides the empty inventory toolbar", async ({ dashboard: { page } }) => {
     await page.route("**/api/v1/status?*", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
+      const { response, json } = await routeJson(route, isStatus);
       await route.fulfill({ response, json: { ...json, checks: [] } });
     });
     await visit(page, "/checks?q=retired&status=attention");
@@ -1452,8 +1462,7 @@ describe("Embedded dashboard in Chromium", () => {
 
   it("restores the policy link when two links lead to the same incidents", async ({ dashboard: { page } }) => {
     await page.route("**/api/v1/checks/api", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
+      const { response, json } = await routeJson(route, isDetail);
       json.alert_policy = { name: "expiry", certificate_within_ms: 86400000 };
       await route.fulfill({ response, json });
     });

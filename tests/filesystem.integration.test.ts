@@ -1,7 +1,10 @@
 import { expect, it } from "bun:test";
 import { symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { shape, timestamp } from "../web/guards";
 import { temporaryDirectory, runVigilo } from "./fixtures";
+
+const hasObservationTime = shape({ observed_at_ms: timestamp });
 
 function check(args: string[], outcome: string, reason: string, stage: string, ...targets: string[]) {
   const before = Date.now();
@@ -9,7 +12,8 @@ function check(args: string[], outcome: string, reason: string, stage: string, .
   const output = stdout + stderr;
   for (const path of [args.at(-1)!, ...targets]) expect(output).not.toContain(path);
   if ([...args, ...targets].some(arg => arg.includes("private"))) expect(output).not.toContain("private");
-  const report = JSON.parse(stdout);
+  const report: unknown = JSON.parse(stdout);
+  if (!hasObservationTime(report)) throw new Error("missing filesystem observation time");
   expect(report).toMatchObject({ check: args[0], outcome, reason, evidence: { stage } });
   expect(report.observed_at_ms).toBeGreaterThanOrEqual(before);
   expect(report.observed_at_ms).toBeLessThanOrEqual(Date.now());
@@ -28,8 +32,7 @@ it("checks regular files without following symlinks or revealing paths", async (
   check([...absent, file], "unhealthy", "unexpected_entry", "file");
   check([...present, file], "healthy", "present", "file");
   const stale = check([...present, "--max-age", "24h", file], "unhealthy", "stale", "file");
-  expect(stale.expectation).toBe("present");
-  expect(stale.evidence.modified_at_ms).toBe(123000);
+  expect(stale).toMatchObject({ expectation: "present", evidence: { modified_at_ms: 123000 } });
   check([...present, dir.path], "unhealthy", "wrong_type", "file");
   const link = join(dir.path, "link");
   await symlink(file, link);

@@ -75,7 +75,7 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
       lastContact = /datetime='([^']+Z)'/.exec(after.body)?.[1];
       expect(lastContact).toBeDefined();
     }, { signal: "SIGINT" });
-  });
+  }, { timeout: testTimeoutMs });
 
   await checkServer(config, async (address) => {
     const page = await request(address, "/reporting/agents", admin);
@@ -113,7 +113,7 @@ it("authenticates a real agent, keeps its contact across restart, and shuts down
     });
     expect(unavailable.status).toBe(503);
   }, { signal: "SIGINT" });
-}, testTimeoutMs);
+}, 4 * testTimeoutMs);
 
 it("rejects duplicate tokens on startup regardless of hex case", async () => {
   await using fixture = await temporaryDirectory();

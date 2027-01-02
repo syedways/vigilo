@@ -1,7 +1,8 @@
 import type { Load } from "./connection";
-import { type Incident, parentKey, isIncident, isIncidents, evidenceFields } from "./incident";
+import { type Incident, parentKey, isIncident, evidenceFields } from "./incident";
 import {
   type Decoded,
+  type Guard,
   bool,
   cursor,
   exact,
@@ -93,10 +94,22 @@ const isCounts = exact({
   automation_abandoned: nonnegative,
 });
 const isSummaries = shape({ dry_run: bool, summaries: list(shape({ incident_id: positive, counts: isCounts })) });
-const isTransitions = shape({ transitions: list(isTransition), next_cursor: cursor });
-const isNotifications = shape({ notifications: list(isNotification), next_cursor: cursor });
-const isAutomations = shape({ automations: list(isAutomation), next_cursor: cursor });
-const isAttempts = shape({ notification: isNotification, attempts: list(isAttempt), next_cursor: (v) => v === null });
+
+function descendingIds<T extends { id: number }>(valid: Guard<T>): Guard<T[]> {
+  const matches = list(valid);
+  return (value): value is T[] =>
+    matches(value) && value.length <= 100 && value.every((row, i) => !i || row.id < value[i - 1]!.id);
+}
+
+export const isIncidents = shape({ incidents: descendingIds(isIncident), next_cursor: cursor });
+const isTransitions = shape({ transitions: descendingIds(isTransition), next_cursor: cursor });
+const isNotifications = shape({ notifications: descendingIds(isNotification), next_cursor: cursor });
+const isAutomations = shape({ automations: descendingIds(isAutomation), next_cursor: cursor });
+const isAttempts = shape({
+  notification: isNotification,
+  attempts: descendingIds(isAttempt),
+  next_cursor: (v) => v === null,
+});
 const isSilences = shape({ silences: list(isSilence) });
 export type Counts = Decoded<typeof isCounts>;
 export type Notification = Decoded<typeof isNotification>;
@@ -117,8 +130,12 @@ export function invalidSnapshot(): never {
   throw new Error("Inconsistent incident snapshot");
 }
 
-function requireUniqueIds(ids: (number | string)[]) {
+function requireUniqueIds(ids: string[]) {
   if (new Set(ids).size !== ids.length) invalidSnapshot();
+}
+
+function requireProgress(current: string | null, next: string | null) {
+  if (next && next === current) invalidSnapshot();
 }
 
 function requireSameIncident(original: Incident, item: Incident) {
@@ -146,6 +163,7 @@ async function readSilences(load: Load) {
 
 async function readDetail(load: Load, selected: number, params: URLSearchParams) {
   const path = "/api/v1/incidents/" + selected;
+  const transitionCursor = params.get("transition_cursor");
   const notificationCursor = params.get("notif_cursor");
   const automationCursor = params.get("automation_cursor");
   const item = await load(path, isIncident);
@@ -161,10 +179,13 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
     load("/api/v1/checks/" + item.check_id, shape({ id: identity, group: maybeText }), 404),
     readSilences(load),
     actionTotals(load, [selected]),
-    load(path + "/transitions" + query({ cursor: params.get("transition_cursor") }), isTransitions),
+    load(path + "/transitions" + query({ cursor: transitionCursor }), isTransitions),
     load("/api/v1/notifications" + query({ incident: selected, cursor: notificationCursor }), isNotifications),
     load("/api/v1/automations" + query({ incident: selected, cursor: automationCursor }), isAutomations),
   ]);
+  requireProgress(transitionCursor, nextTransitions);
+  requireProgress(notificationCursor, nextNotifications);
+  requireProgress(automationCursor, nextAutomations);
   if (check && check.id !== item.check_id) invalidSnapshot();
   const maintenance =
     check &&
@@ -179,7 +200,6 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
   requireUniqueIds(automations.map((row) => row.automation));
   if (transitions.some((step) => step.source !== item.source)) invalidSnapshot();
   for (const rows of [transitions, notifications, automations]) {
-    requireUniqueIds(rows.map((row) => row.id));
     if (rows.some((row) => row.incident_id !== selected || row.check_id !== item.check_id)) invalidSnapshot();
   }
   const counts = summaries[0]!.counts;
@@ -221,9 +241,10 @@ async function readDetail(load: Load, selected: number, params: URLSearchParams)
 
 async function incidentPage(load: Load, params: URLSearchParams, filter: string | null) {
   const check = params.get("check");
-  const path = "/api/v1/incidents" + query({ state: filter, check, cursor: params.get("cursor") });
+  const cursor = params.get("cursor");
+  const path = "/api/v1/incidents" + query({ state: filter, check, cursor });
   const data = await load(path, isIncidents);
-  requireUniqueIds(data.incidents.map((row) => row.id));
+  requireProgress(cursor, data.next_cursor);
   if (data.incidents.some((item) => (filter && item.state !== filter) || (check && item.check_id !== check)))
     invalidSnapshot();
   return { ...data, filter };
@@ -334,7 +355,7 @@ export async function readAttempts(load: Load, n: Notification) {
     rows.length !== notification.attempt_count ||
     rows.length < n.attempt_count ||
     rows.length > n.max_attempts ||
-    rows.some((a, i) => a.notification_id !== n.id || a.attempt_number !== i + 1 || (i > 0 && a.id <= rows[i - 1]!.id))
+    rows.some((a, i) => a.notification_id !== n.id || a.attempt_number !== i + 1)
   )
     invalidSnapshot();
   return rows.slice(0, n.attempt_count);

@@ -50,7 +50,7 @@ function firingPage(rows: readonly unknown[], cursor: string | null = null): Rou
   return query => page({ incidents: query.get("state") === "firing" ? rows : [] }, cursor);
 }
 
-const elevenIncidents = () => Array.from({ length: 11 }, (_, i) => ({ ...incident, id: i + 4 }));
+const elevenIncidents = () => Array.from({ length: 11 }, (_, i) => ({ ...incident, id: 14 - i }));
 
 function incidentApi(routes: Record<string, Route>) {
   return async (path: string, options: RequestInit) => {
@@ -121,7 +121,7 @@ describe("Incidents dashboard", () => {
       "/api/v1/incidents": () => page({ incidents: rows }, "older"),
       "/api/v1/action-summaries": () => jsonResponse({
         dry_run: false,
-        summaries: rows.map(({ id }) => ({ incident_id: id, counts: { ...zeroCounts, failed: id === 14 ? 1 : 0 } })),
+        summaries: rows.map(({ id }) => ({ incident_id: id, counts: { ...zeroCounts, failed: id === 4 ? 1 : 0 } })),
       }),
     }));
     await nextTurn();
@@ -129,10 +129,10 @@ describe("Incidents dashboard", () => {
     const more = ui.get("#more-incidents-recovered");
     expect(more.textContent).toContain("1 needs attention");
     more.click();
-    const row = ui.get('[data-owner="incident:14"]');
+    const row = ui.get('[data-owner="incident:4"]');
     expect(row.hidden).toBe(false);
     expect(Array.from(row.querySelectorAll(".history-header small span"), span => span.textContent))
-      .toEqual(["backup-14", "Source host-14"]);
+      .toEqual(["backup-4", "Source host-4"]);
     expect(get(".card-label", row).textContent).toContain("Duration 1s");
     expect(get('[data-tone="bad"]', row).textContent).toBe("1 notification failed");
     expect(get("time[data-relative]", row).getAttribute("datetime")).toBe("1970-01-01T00:00:02.000Z");
@@ -322,7 +322,7 @@ describe("Incidents dashboard", () => {
   const summaryRows = (ids: number[]) => ids.map(incident_id => ({ incident_id, counts: totals }));
   const actions = ["succeeded", "failed", "uncertain", "suppressed", "dry_run"].map((status, i) => ({
     ...automation, id: i + 1, automation: "wake-" + status, status, created_at_ms: now,
-  }));
+  })).reverse();
 
   async function refreshAndExpect(live: { refresh(): Promise<void> }, state: "Live" | "Disconnected" | "Paused") {
     await live.refresh();
@@ -347,7 +347,7 @@ describe("Incidents dashboard", () => {
         : page({ notifications: [{ ...alert, incident_id: Number(query.get("incident")) }] }, "n/1"),
       "/api/v1/automations": query => page({ automations: actions.map(row => ({
         ...row, incident_id: Number(query.get("incident")),
-      })) }, "a+1"),
+      })) }, query.has("cursor") ? null : "a+1"),
       ...routes,
     });
     const live = ui.start((path, options) => {
@@ -406,6 +406,10 @@ describe("Incidents dashboard", () => {
     await refreshAndExpect(live, "Disconnected");
     expect(ui.main.textContent).toBe(original);
     firingRows.pop();
+    firingRows.reverse();
+    await refreshAndExpect(live, "Disconnected");
+    expect(ui.main.textContent).toBe(original);
+    firingRows.reverse();
     for (const [row, change] of [
       [other, { id: "deploy" }], [closed, { check_id: "other" }], [closed, { source: "other" }],
       [closed, { opened_at_ms: now - 1000 }],
@@ -498,7 +502,7 @@ describe("Incidents dashboard", () => {
     const conflicts = [
       [step, { check_id: "other" }], [message, { check_id: "other" }], [executions[0]!, { check_id: "other" }],
       [executions[0]!, { automation: executions[1]!.automation }], [step, { source: "other" }],
-      [message, { incident_id: 99 }],
+      [message, { incident_id: 99 }], [pending, { id: 101 }], [executions[1]!, { id: 6 }],
     ] as const;
     for (const [row, change] of conflicts) {
       const before = { ...row };
@@ -592,12 +596,14 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     const refreshedAttempts = ui.get("#attempts-7");
     refreshedAttempts.focus();
-    notifications.push(notifications[0]!);
-    await refreshAndExpect(live, "Disconnected");
-    expect(document.activeElement).toBe(refreshedAttempts);
-    expect(refreshedAttempts.getAttribute("aria-expanded")).toBe("true");
-    expectInterruptedAttempt(ui.main);
-    notifications.pop();
+    for (const id of [7, 8]) {
+      notifications.push({ ...notifications[0]!, id });
+      await refreshAndExpect(live, "Disconnected");
+      expect(document.activeElement).toBe(refreshedAttempts);
+      expect(refreshedAttempts.getAttribute("aria-expanded")).toBe("true");
+      expectInterruptedAttempt(ui.main);
+      notifications.pop();
+    }
     await refreshAndExpect(live, "Live");
   });
 
@@ -825,11 +831,58 @@ describe("Incidents dashboard", () => {
     expect(ui.main.childNodes).toHaveLength(0);
   });
 
+  it("keeps focus when an incident history repeats its own cursor", async () => {
+    const path = "/incidents/2?transition_cursor=t&notif_cursor=n&automation_cursor=a";
+    using ui = createDomHarness("incidents", "http://localhost" + path);
+    let repeated = "";
+    const next = (cursor: string) => repeated === cursor ? cursor : null;
+    const { live } = startHistory(ui, {
+      "/api/v1/incidents/2/transitions": () => page({ transitions: [] }, next("t")),
+      "/api/v1/notifications": () => page({ notifications: [] }, next("n")),
+      "/api/v1/automations": () => page({ automations: [] }, next("a")),
+    });
+    await nextTurn();
+    const link = ui.get("#latest-automations");
+    link.focus();
+    for (const cursor of ["t", "n", "a"]) {
+      repeated = cursor;
+      await refreshAndExpect(live, "Disconnected");
+      expect(document.activeElement).toBe(link);
+      repeated = "";
+      await refreshAndExpect(live, "Live");
+    }
+  });
+
+  it("keeps the focused incident when a page repeats its cursor or exceeds the limit", async () => {
+    using ui = createDomHarness("incidents", "http://localhost/incidents?state=firing&cursor=old");
+    let rows = [incident];
+    let next: string | null = null;
+    const live = ui.start(incidentApi({
+      "/api/v1/incidents": () => page({ incidents: rows }, next),
+      "/api/v1/action-summaries": () => summaries(rows.map(row => row.id)),
+    }));
+    await nextTurn();
+    const link = ui.get("#incident-4");
+    link.focus();
+    next = "old";
+    await refreshAndExpect(live, "Disconnected");
+    expect(document.activeElement).toBe(link);
+    expect(ui.main.querySelector("#older-firing")).toBeNull();
+    next = null;
+    rows = Array.from({ length: 101 }, (_, i) => ({ ...incident, id: 101 - i }));
+    await refreshAndExpect(live, "Disconnected");
+    expect(document.activeElement).toBe(link);
+    expect(ui.main.querySelector("#incident-101")).toBeNull();
+    rows = [incident];
+    await refreshAndExpect(live, "Live");
+  });
+
   it("returns to the expanded row after it moves past ten and avoids restoring a reused ID", async () => {
     const list = "http://localhost/incidents?state=firing&check=backup&cursor=old%2B";
     using ui = createDomHarness("incidents", list);
-    const rows = elevenIncidents();
-    const item = rows[0]!;
+    const newer = elevenIncidents();
+    const item = newer.pop()!;
+    const rows = [item];
     const form = ui.get("form");
     const live = ui.start(incidentApi({
       "/api/v1/incidents": () => page({ incidents: rows }),
@@ -845,7 +898,7 @@ describe("Incidents dashboard", () => {
     await clickAndWait(link());
     expect(form.hidden).toBe(true);
     expect(document.activeElement).toBe(ui.get("#incident-detail"));
-    rows.push(rows.shift()!);
+    rows.unshift(...newer);
     ui.triggerPopState(list);
     await nextTurn();
     expect(form.hidden).toBe(false);
@@ -1298,7 +1351,7 @@ describe("Incidents dashboard", () => {
     setSystemTime(11_000);
     const live = ui.start(incidentApi({
       "/api/v1/incidents": firingPage(rows),
-      "/api/v1/incidents/4": () => jsonResponse(rows[0]),
+      "/api/v1/incidents/4": () => jsonResponse(rows.at(-1)),
       "/api/v1/action-summaries": query => summaries(query.get("incidents") === "4" ? [4] : rows.map(({ id }) => id)),
     }));
     await live.refresh();
@@ -1312,10 +1365,10 @@ describe("Incidents dashboard", () => {
     ui.triggerPopState("/incidents");
     await nextTurn();
     expect(ui.get("#more-incidents-firing").textContent).toContain("1 needs attention");
-    const fields = () => ui.get("#incident-fields-13");
+    const fields = () => ui.get("#incident-fields-5");
     fields().click();
     ui.get("[name=check]").focus();
-    rows.unshift(rows.pop()!);
+    rows.unshift({ ...incident, id: 15 });
     await live.refresh();
     expect(fields().getAttribute("aria-expanded")).toBe("true");
     expect(fields().closest("[hidden]")).toBeNull();
@@ -1324,10 +1377,10 @@ describe("Incidents dashboard", () => {
     await live.refresh();
     expect(fields().closest("[hidden]")).not.toBeNull();
 
-    const reason = () => ui.get('[data-owner="incident:12"] [data-field="reason"]');
+    const reason = () => ui.get('[data-owner="incident:6"] [data-field="reason"]');
     const text = reason().textContent.slice(0, 3);
     const selection = ui.selectText(reason(), 0, 3);
-    rows.unshift(rows.pop()!);
+    rows.unshift({ ...incident, id: 16 });
     await live.refresh();
     expect(reason().closest("[hidden]")).toBeNull();
     expect(selection.toString()).toBe(text);
@@ -1381,12 +1434,14 @@ describe("Incidents dashboard", () => {
       <h2 data-parent="4:backup:host:1000">#4 Backup</h2>
       <a id="incident-check-4" href="/checks/backup">Find check</a>
       <a id="incident-source-4" href="/reporting/sources?source=host">Source</a>`);
-    const incidents = elevenIncidents();
-    const parent = incidents[0]!;
-    const alerts = incidents.map((_, i) => ({
-      ...notification, id: 7 + i, incident_id: 4, destination: i === 1 ? "pager" : "alerts",
-      created_at_ms: 2000, max_attempts: 2, attempt_count: 1, status: i < 10 ? "sent" : "failed",
-    }));
+    const parent = { ...incident };
+    const alerts = Array.from({ length: 11 }, (_, i) => {
+      const id = 16 - i;
+      return {
+        ...notification, id, incident_id: 4, destination: id === 8 ? "pager" : "alerts",
+        created_at_ms: 2000, max_attempts: 2, attempt_count: 1, status: i < 10 ? "sent" : "failed",
+      };
+    });
     const attempts = mock<() => Response | Promise<Response>>(unavailable);
     const start = () => ui.start(incidentApi({
       "/api/v1/incidents/4": () => jsonResponse(parent),
@@ -1408,12 +1463,13 @@ describe("Incidents dashboard", () => {
         next_attempt_at_ms: row.status === "pending" ? 3000 : null,
       })) }),
       "/api/v1/notifications/7/attempts": attempts,
-      "/api/v1/automations": () => page({ automations: incidents.map((_, i) => ({
-        ...automation, check_id: parent.check_id, id: i + 1, incident_id: 4, automation: "wake-" + i,
+      "/api/v1/automations": () => page({ automations: alerts.map(({ id }, i) => ({
+        ...automation, check_id: parent.check_id, id, incident_id: 4, automation: "wake-" + i,
         created_at_ms: 2000, status: i < 10 ? "succeeded" : "uncertain",
       })) }),
     }));
-    return { host, parent, alerts, first: alerts[0]!, attempts, start, retry: () => get("#retry-7", host) };
+    const expanded = alerts.find(row => row.id === 7)!;
+    return { host, parent, alerts, expanded, attempts, start, retry: () => get("#retry-7", host) };
   }
 
   const focusTargets = ["#attempts-7", "#incident-check-4", "#incident-source-4"];
@@ -1438,7 +1494,7 @@ describe("Incidents dashboard", () => {
 
   it("blocks new and in-flight attempt reads when the incident or notification changes owner", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents/4");
-    const { host, parent, first, attempts, retry, start } = serverHistory(ui);
+    const { host, parent, expanded, attempts, retry, start } = serverHistory(ui);
     const live = start();
     await nextTurn();
     const samePanel = retry();
@@ -1456,9 +1512,9 @@ describe("Incidents dashboard", () => {
       expect(get("#attempts-8", host).getAttribute("aria-expanded")).toBe("false");
       expect(retry().getAttribute("aria-disabled")).toBe("true");
     }
-    first.destination = "reassigned";
+    expanded.destination = "reassigned";
     await expectBlocked();
-    first.destination = "alerts";
+    expanded.destination = "alerts";
     for (const changed of [{ check_id: "other" }, { source: "remote" }, { opened_at_ms: 999 }]) {
       Object.assign(parent, changed);
       await expectBlocked();
@@ -1486,19 +1542,19 @@ describe("Incidents dashboard", () => {
 
   it("preserves server attempts across invalid counts, malformed responses and retry", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents/4");
-    const { host, first, attempts, retry, start } = serverHistory(ui);
+    const { host, expanded, attempts, retry, start } = serverHistory(ui);
     const live = start();
     await nextTurn();
     const restoredRetry = retry();
-    first.attempt_count = 3;
+    expanded.attempt_count = 3;
     await refreshAndExpect(live, "Disconnected");
     expect(host.textContent).not.toContain("3 of 2");
     expect(retry()).toBe(restoredRetry);
-    first.attempt_count = 1;
+    expanded.attempt_count = 1;
     await refreshAndExpect(live, "Live");
     retry().focus();
     const before = attempts.mock.calls.length;
-    for (first.attempt_count of [2, 1]) {
+    for (expanded.attempt_count of [2, 1]) {
       await live.refresh();
       await nextTurn();
       expect(document.activeElement).toBe(host.querySelector("#attempts-7"));
@@ -1558,7 +1614,7 @@ describe("Incidents dashboard", () => {
 
   it.each([1, 2])("keeps focus and expansion only for the same live attempt (new ID %i)", async id => {
     using ui = createDomHarness("incidents", "http://localhost/incidents/4");
-    const { first, attempts, start } = serverHistory(ui);
+    const { expanded, attempts, start } = serverHistory(ui);
     attempts.mockImplementation(validAttempts);
     const live = start();
     await nextTurn();
@@ -1566,7 +1622,7 @@ describe("Incidents dashboard", () => {
     toggle().click();
     toggle().focus();
     attempts.mockImplementation(() => attemptPage([latest, { ...earliest, id }]));
-    first.attempt_count = 2;
+    expanded.attempt_count = 2;
     await live.refresh();
     await nextTurn();
     expect(toggle().getAttribute("aria-expanded")).toBe(String(id === earliest.id));
@@ -1575,7 +1631,7 @@ describe("Incidents dashboard", () => {
 
   it("preserves scroll and removes obsolete attempts immediately on rollback", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents/4");
-    const { host, first, attempts, start } = serverHistory(ui);
+    const { host, expanded, attempts, start } = serverHistory(ui);
     attempts.mockImplementation(validAttempts);
     const live = start();
     await nextTurn();
@@ -1583,7 +1639,7 @@ describe("Incidents dashboard", () => {
     expect(scroller.tabIndex).toBe(0);
     scroller.focus();
     scroller.scrollLeft = 121;
-    first.attempt_count = 2;
+    expanded.attempt_count = 2;
     await live.refresh();
     await nextTurn();
     expect(document.activeElement).toBe(scroller);
@@ -1594,7 +1650,7 @@ describe("Incidents dashboard", () => {
 
     const rollback = Promise.withResolvers<Response>();
     attempts.mockReturnValueOnce(rollback.promise);
-    first.attempt_count = 1;
+    expanded.attempt_count = 1;
     await live.refresh();
     expect(second()).toBeNull();
     rollback.resolve(unavailable());
@@ -1631,7 +1687,7 @@ describe("Incidents dashboard", () => {
 
   it("reveals moved attempts until collapsed and ignores retries after removal", async () => {
     using ui = createDomHarness("incidents", "http://localhost/incidents/4");
-    const { host, parent, first, alerts, attempts, retry, start } = serverHistory(ui);
+    const { host, parent, expanded, alerts, attempts, retry, start } = serverHistory(ui);
     const toggle = () => get("#more-notifications", host);
     alerts.at(-1)!.status = "sent";
     attempts.mockImplementation(validAttempts);
@@ -1640,7 +1696,8 @@ describe("Incidents dashboard", () => {
     const checkLink = () => ui.get("#incident-check-4");
     checkLink().focus();
     attempts.mockImplementation(unavailable);
-    alerts.push(alerts.shift()!);
+    const oldest = alerts.pop()!;
+    alerts.unshift({ ...oldest, id: 17 });
     for (const row of alerts) row.attempt_count = 2;
     await live.refresh();
     await nextTurn();
@@ -1663,15 +1720,16 @@ describe("Incidents dashboard", () => {
     attempts.mockReturnValueOnce(delayed.promise);
     await clickAndWait(staleRetry);
     const started = attempts.mock.calls.length;
-    alerts.unshift(alerts.pop()!);
-    first.destination = "reassigned";
+    alerts.shift();
+    alerts.push(oldest);
+    expanded.destination = "reassigned";
     await refreshAndExpect(live, "Disconnected");
     expect(host.textContent).toContain("Interrupted");
-    first.destination = "alerts";
-    first.attempt_count = 0;
+    expanded.destination = "alerts";
+    expanded.attempt_count = 0;
     await live.refresh();
     expect(host.querySelector("#attempts-7")).toBeNull();
-    first.attempt_count = 1;
+    expanded.attempt_count = 1;
     await live.refresh();
     staleRetry.click();
     delayed.resolve(validAttempts());

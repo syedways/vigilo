@@ -1,10 +1,11 @@
 import { expect, it } from "bun:test";
 import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { list, shape, text } from "../web/guards";
 import { temporaryDirectory, runVigilo } from "./fixtures";
 
 const example = join(import.meta.dir, "../site/src/examples/source.toml");
-type Change = { action: string; path: string };
+const isChangeList = list(shape({ action: text, path: text }));
 
 it("binds only declared host interfaces into an isolated collection service", async () => {
   await using dir = await temporaryDirectory();
@@ -49,8 +50,11 @@ it("previews, installs and reconciles only owned systemd resources", async () =>
   const config = await readFile(example, "utf8");
   await writeFile(source, config);
   const args = ["config", "systemd", "--directory", dir.path];
-  const changes = (apply = false): Change[] =>
-    JSON.parse(runVigilo([...args, ...(apply ? ["--apply"] : []), source]).stdout);
+  function changes(apply = false) {
+    const rows: unknown = JSON.parse(runVigilo([...args, ...(apply ? ["--apply"] : []), source]).stdout);
+    if (!isChangeList(rows)) throw new Error("expected systemd changes with action and path");
+    return rows;
+  }
   await using alias = await temporaryDirectory();
   await mkdir(join(alias.path, "nested"));
   await writeFile(join(alias.path, "source.toml"), config.replace('"nas"', '"other"'));

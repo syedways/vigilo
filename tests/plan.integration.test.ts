@@ -1,9 +1,15 @@
+import { record } from "../web/guards";
 import { expect, it } from "bun:test";
 import { join } from "node:path";
 import { checkServer, postResults, request, runVigilo, temporaryDirectory, testTimeoutMs, tokenFile } from "./fixtures";
 
 const example = join(import.meta.dir, "../site/src/examples/source.toml");
-const show = (path: string) => JSON.parse(runVigilo(["config", "show", path]).stdout);
+
+function show(path: string) {
+  const checks: unknown = JSON.parse(runVigilo(["config", "show", path]).stdout);
+  if (!record(checks)) throw new Error("expected checks keyed by ID");
+  return checks;
+}
 
 it("exports the documented source without requiring access to inputs or credentials", async () => {
   await using fixture = await temporaryDirectory();
@@ -104,7 +110,7 @@ report_within = "20m"
 read_only_paths = ["/data/private"]
 `);
   const checks = show(file);
-  expect(checks.pinned.interval_ms).toBe(60000);
+  expect(checks.pinned).toMatchObject({ interval_ms: 60000 });
   expect(checks["box-index"]).toMatchObject({
     type: "script", timeout_ms: 10000, report_within_ms: 1200000, failure_threshold: 2,
   });
@@ -114,7 +120,7 @@ read_only_paths = ["/data/private"]
   expect(JSON.stringify(checks)).not.toContain("private");
   const collect = ["collect", "--config", file, "--source"];
   expect(runVigilo([...collect, "other"], 1).stderr).toContain("configured source must match --source");
-  const results = JSON.parse(runVigilo([...collect, "box"]).stdout);
+  const results: unknown = JSON.parse(runVigilo([...collect, "box"]).stdout);
   expect(results).toMatchObject([{ check: "pinned", outcome: "healthy", source: "box" }]);
 });
 

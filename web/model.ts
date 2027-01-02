@@ -741,7 +741,7 @@ export function isDetail(value: unknown): value is CheckDetail {
 
 export const HISTORY_PAGE_SIZE = 100;
 
-export function historyFor(id: string) {
+export function historyFor(id: string, limit = HISTORY_PAGE_SIZE) {
   return (value: unknown): value is HistoryPage => {
     // a single page cannot span a run id's expiration and reuse.
     const runs = new Map<string, Report>();
@@ -751,6 +751,7 @@ export function historyFor(id: string) {
       !timestamp(retained_since_ms) ||
       !Array.isArray(samples) ||
       samples.length > HISTORY_PAGE_SIZE ||
+      samples.length > limit ||
       !cursor(next_cursor)
     )
       return false;

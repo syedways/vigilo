@@ -2,9 +2,11 @@ import { expect, it } from "bun:test";
 import { chmod, readFile, readdir, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  binary, checkProcess, localReceiver, readinessLine, request, runVigilo, runVigiloAsync, tcpListener, temporaryDirectory,
-  testTimeoutMs, waitUntil, writeConfig,
+  binary, checkProcess, getJson, localReceiver, readinessLine, request, runVigilo, runVigiloAsync,
+  tcpListener, temporaryDirectory, testTimeoutMs, timeBudget, waitUntil, writeConfig,
 } from "./fixtures";
+import { record } from "../web/guards";
+import { historyFor } from "../web/model";
 
 it("runs a disposable loopback demo and removes its state after shutdown", async () => {
   await using dir = await temporaryDirectory();
@@ -18,8 +20,8 @@ it("runs a disposable loopback demo and removes its state after shutdown", async
         expect(runVigilo(["ready", address])).toEqual({ stdout: "ready\n", stderr: "" });
         expect((await request(address, "/")).status).toBe(200);
         await waitUntil(async () => {
-          const page = await request(address, "/api/v1/checks/homepage/history");
-          return JSON.parse(page.body).samples[0]?.status_code === 200;
+          const page = await getJson(address, "/api/v1/checks/homepage/history", historyFor("homepage"));
+          return page.samples[0]?.status_code === 200;
         }, "demo observation");
       }, { timeout: 10_000, env: { TMPDIR: dir.path } });
       break;
@@ -40,8 +42,9 @@ it("checks readiness without redirecting or treating arbitrary pages as ready", 
     if (paths.length === 3) return new Response(null, { status: 302, headers: { location: "/private%ZZ" } });
     return new Response("ok\nprivate");
   });
+  const remaining = timeBudget();
   for (const diagnostic of ["HTTP 302", "HTTP 503", "request to /readyz failed", "unexpected /readyz"]) {
-    const result = await runVigiloAsync(["ready", receiver.url.origin], 1);
+    const result = await runVigiloAsync(["ready", receiver.url.origin], 1, { timeout: remaining() });
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(diagnostic);
     expect(result.stderr).not.toContain("private");
@@ -98,7 +101,9 @@ it("creates a private server and rotates bearer tokens with one protected overla
   expect((await stat(file)).mode & 0o777).toBe(0o600);
   expect((await stat(password)).mode & 0o777).toBe(0o600);
   runVigilo(["config", "check", file]);
-  const ids = Object.keys(JSON.parse(runVigilo(["config", "show", file]).stdout)).sort();
+  const shown: unknown = JSON.parse(runVigilo(["config", "show", file]).stdout);
+  if (!record(shown)) throw new Error("invalid configuration summary");
+  const ids = Object.keys(shown).sort();
   expect(ids).toEqual(["homepage", expect.stringMatching(/^site-[a-f0-9]{16}$/)]);
   expect(Bun.TOML.parse(config)).toMatchObject({
     server: { checks: { homepage: { url: "https://example.net/?c=3" }, [ids[1]!]: { url } } },
@@ -183,8 +188,9 @@ it("tests only the selected notification, honors dry-run and never schedules act
   expect(runVigilo(["notification", "test", "--", "-h", file]).stdout).toContain("dry run");
   expect(messages).toEqual([]);
   await setup(false);
+  const remaining = timeBudget();
   for (const id of ["hook", "put", "get", "phone", "hook"]) {
-    await runVigiloAsync(args(id), status === 204 ? 0 : 1, { timeout: 5_000 });
+    await runVigiloAsync(args(id), status === 204 ? 0 : 1, { timeout: remaining(5_000) });
     if (id === "phone") status = 503;
   }
   expect(messages).toEqual([

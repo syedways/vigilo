@@ -1,6 +1,12 @@
 import Ajv2020 from "ajv/dist/2020";
 import { expect, it } from "bun:test";
 import { join } from "node:path";
+import manifestSchema from "../site/public/integration/v1/manifest.json";
+import requestSchema from "../site/public/integration/v1/request.json";
+import responseSchema from "../site/public/integration/v1/response.json";
+import collector from "../site/src/examples/integrations/python/manifest.json";
+import requestExample from "../site/src/examples/integrations/python/request.json";
+import responseExample from "../site/src/examples/integrations/python/response.json";
 import { temporaryDirectory, runVigilo, testTimeoutMs } from "./fixtures";
 
 const examples = join(import.meta.dir, "../site/src/examples/integrations");
@@ -15,26 +21,20 @@ const check = (path: string, args: string[] = [], code = 0) =>
   runVigilo(["integration", "check", "--manifest", path, ...args], code);
 const pair = (input: string, output: string) => ["--request", input, "--response", output];
 
-it("publishes schemas for package authors and rejects malformed documents", async () => {
+it("publishes schemas for package authors and rejects malformed documents", () => {
   const ajv = new Ajv2020();
-  const schema = async (name: string) => ajv.compile(await Bun.file(
-    join(import.meta.dir, "../site/public/integration/v1", name + ".json"),
-  ).json());
-  const validManifest = await schema("manifest");
-  const validRequest = await schema("request");
-  const validResponse = await schema("response");
-  const collector = await Bun.file(manifest(python)).json();
-  const input = await Bun.file(request).json();
-  const output = await Bun.file(response).json();
+  const validManifest = ajv.compile(manifestSchema);
+  const validRequest = ajv.compile(requestSchema);
+  const validResponse = ajv.compile(responseSchema);
   expect(validManifest(collector)).toBe(true);
   expect(validManifest({ ...collector, mode: "exit-status" })).toBe(false);
   expect(validManifest({ ...collector, credentials: ["slot", "slot"] })).toBe(false);
-  expect(validRequest(input)).toBe(true);
-  expect(validRequest({ ...input, protocol: 2 })).toBe(false);
-  expect(validResponse(output)).toBe(true);
-  expect(validResponse({ ...output, stdout: "" })).toBe(false);
-  expect(validResponse({ ...output, results: { size: { state: "healthy" } } })).toBe(false);
-  expect(validResponse({ ...output, results: { size: { state: "unavailable" } } })).toBe(true);
+  expect(validRequest(requestExample)).toBe(true);
+  expect(validRequest({ ...requestExample, protocol: 2 })).toBe(false);
+  expect(validResponse(responseExample)).toBe(true);
+  expect(validResponse({ ...responseExample, stdout: "" })).toBe(false);
+  expect(validResponse({ ...responseExample, results: { size: { state: "healthy" } } })).toBe(false);
+  expect(validResponse({ ...responseExample, results: { size: { state: "unavailable" } } })).toBe(true);
 });
 
 const healthy = "valid results: 1 healthy, 0 unhealthy, 0 unavailable\n";
@@ -70,20 +70,21 @@ it("generates matching requests and validates piped and saved results", async ()
   expect(runVigilo([...offline, "--help"]).stdout).toContain("--manifest");
   const config = ["--config", pythonConfig];
   runVigilo(["config", "check", pythonConfig]);
-  const generated = runVigilo([...generate, ...config]);
-  expect(JSON.parse(generated.stdout)).toEqual(await Bun.file(request).json());
+  const generated: unknown = JSON.parse(runVigilo([...generate, ...config]).stdout);
+  expect(generated).toEqual(requestExample);
   expect(check(manifest(python)).stdout).toBe("valid manifest\n");
   await using fixture = await temporaryDirectory();
   const invalid = join(fixture.path, "out-of-range.json");
-  const result = await Bun.file(response).json();
+  const result = structuredClone(responseExample);
   result.results.size.measurements.length = -1;
   await Bun.write(invalid, JSON.stringify(result));
+  const body = await Bun.file(response).text();
   for (const source of [config, ["--manifest", manifest(python), "--request", request]]) {
     const args = [...offline, ...source, "--response"];
     expect(runVigilo([...args, response]).stdout).toBe(healthy);
-    expect(runVigilo([...args, "-"], 0, await Bun.file(response).text()).stdout).toBe(healthy);
+    expect(runVigilo([...args, "-"], 0, body).stdout).toBe(healthy);
     expect(runVigilo([...args, invalid], 1).stderr).toContain("outside declared bounds");
-    for (const input of ["", "{}", (await Bun.file(response).text()).padEnd(65537)]) {
+    for (const input of ["", "{}", body.padEnd(65537)]) {
       expect(runVigilo([...args, "-"], 1, input).stdout).toBe("");
     }
   }
@@ -108,7 +109,8 @@ it("selects a check without executing programs, opening inputs or leaking settin
   runVigilo(["collect", "--source", "sample", ...config], 1);
   expect(runVigilo([...offline, ...first, "--exit-status", "0"]).stdout).toBe(healthy);
   expect(runVigilo([...offline, ...second])).toEqual({ stdout: "valid check\n", stderr: "" });
-  expect(JSON.parse(runVigilo([...generate, ...second]).stdout)).toEqual({
+  const generated: unknown = JSON.parse(runVigilo([...generate, ...second]).stdout);
+  expect(generated).toEqual({
     protocol: 1, instance: "second", outputs: ["done", "ok"], settings: { key: "private value" },
   });
   for (const args of [

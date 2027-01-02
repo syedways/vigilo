@@ -49,7 +49,7 @@ export function isIncident(value: unknown): value is Incident {
     (value.state === "recovered") === (value.recovered_at_ms !== null)
   );
 }
-export const isIncidents = shape({ incidents: list(isIncident), next_cursor: cursor });
+
 export function incidentTitle(item: Incident) {
   return "#" + item.id + " " + item.check_name;
 }
@@ -59,6 +59,7 @@ export function parentKey(item: Incident) {
 }
 
 export const OVERVIEW_INCIDENT_LIMIT = 3;
+const openPage = shape({ incidents: list(isIncident), next_cursor: cursor });
 
 // Keep the common Overview poll small. Only a truncated preview needs another
 // page to distinguish successful observations from unresolved incidents.
@@ -69,7 +70,7 @@ export async function readOpen(load: Load, limit = 100) {
   const seen = new Set<string>();
   let cursor = "";
   do {
-    const page = await load(path + limit + (cursor && "&cursor=" + encodeURIComponent(cursor)), isIncidents);
+    const page = await load(path + limit + (cursor && "&cursor=" + encodeURIComponent(cursor)), openPage);
     cursor = page.next_cursor ?? "";
     if (seen.has(cursor) || page.incidents.length > limit || (cursor && page.incidents.length !== limit))
       throw new Error("Invalid incident page");

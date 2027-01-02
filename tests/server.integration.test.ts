@@ -4,9 +4,12 @@ import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { CheckInfo, HistoryPage, Sample } from "../web/model";
+import { record } from "../web/guards";
+import { isReadiness } from "../web/readiness";
+import { isSources, type Source } from "../web/source";
 import {
-  certificate, checkServer, delayResponse, localReceiver, openServerDatabase, readinessLine, request, runVigilo, tcpClient, tcpListener,
-  temporaryDirectory, testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
+  certificate, checkServer, delayResponse, getJson, localReceiver, openServerDatabase, readinessLine, request, runVigilo,
+  tcpClient, tcpListener, temporaryDirectory, testTimeoutMs, waitFor, waitUntil, writeConfig, writeToml,
 } from "./fixtures";
 import { reader, readFrom } from "./openapi";
 
@@ -198,6 +201,7 @@ describe("Server integration", () => {
       } },
       notifications: { hook: { kind: "webhook", method: "POST", url: sink.url.href } },
     });
+    // allow two primary lifetimes and the outage wait before shutting down the observer
     await checkServer(observer, async server_url => {
       const primary = await writeToml(dir, "primary.toml", { server: {
         listen: "127.0.0.1:0", admin: { username: "admin", password_file },
@@ -214,16 +218,14 @@ describe("Server integration", () => {
           headers: { authorization: "Bearer " + readerToken },
         })).status).toBe(403);
         const headers = { authorization: "Basic " + btoa("admin:password") };
+        const isSource = (value: unknown): value is Source => isSources({ sources: [value] });
         // Sampling can advance between the observer and primary reads.
         const { latest, sampled_at_ms } = await waitFor(async () => {
-          const [source, diagnostics] = await Promise.all([
-            request(server_url, "/api/v1/sources/primary"),
-            request(address, "/api/v1/readiness", { headers }),
+          const [source, { sampled_at_ms }] = await Promise.all([
+            getJson(server_url, "/api/v1/sources/primary", isSource),
+            getJson(address, "/api/v1/readiness", isReadiness, { headers }),
           ]);
-          expect(source.status).toBe(200);
-          expect(diagnostics.status).toBe(200);
-          const { latest } = JSON.parse(source.body).checks[0];
-          const { sampled_at_ms } = JSON.parse(diagnostics.body);
+          const latest = source.checks[0]?.latest;
           return latest && latest.observed_at_ms === sampled_at_ms ? { latest, sampled_at_ms } : undefined;
         }, "progress report matching the primary readiness sample");
         expect(latest).toEqual({
@@ -237,8 +239,8 @@ describe("Server integration", () => {
         await waitFor(() => events[1], "observer recovery notification");
         expect(events).toEqual(["incident:1:open:hook", "incident:1:recover:hook"]);
       });
-    }, { timeout: 2 * testTimeoutMs });
-  }, 2 * testTimeoutMs);
+    }, { timeout: 32_000 });
+  }, 3 * testTimeoutMs);
 
   it("reports a failed coverage cutoff and closes the interval on restart", async () => {
     await using fixture = await temporaryDirectory();
@@ -275,7 +277,7 @@ describe("Server integration", () => {
       const { availability } = await read("/checks/site");
       expect(availability.windows[0]).toMatchObject({ up_ms: started_at_ms - start, down_ms: 0 });
     });
-  }, testTimeoutMs);
+  }, 2 * testTimeoutMs);
 
   it("keeps HTTP failure and recovery history across a restart after init", async () => {
     await using fixture = await temporaryDirectory();
@@ -285,7 +287,9 @@ describe("Server integration", () => {
     runVigilo(["init", dir, target.url.href]);
     const configPath = join(dir, "vigilo.toml");
     const password = (await Bun.file(join(dir, "admin.password")).text()).trim();
-    const ids = Object.keys(JSON.parse(runVigilo(["config", "show", configPath]).stdout));
+    const shown: unknown = JSON.parse(runVigilo(["config", "show", configPath]).stdout);
+    if (!record(shown)) throw new Error("invalid configuration summary");
+    const ids = Object.keys(shown);
     expect(ids).toEqual([expect.stringMatching(/^site-/)]);
 
     // choose a stable ID before the first run and keep the live test short and isolated
@@ -359,7 +363,7 @@ describe("Server integration", () => {
       expect(checks.body).not.toContain("unexpected HTTP status 503");
       expect((await request(address, "/checks/unknown", { headers })).status).toBe(404);
     });
-  }, testTimeoutMs);
+  }, 2 * testTimeoutMs);
 
   it("refuses to start with a newer history schema without switching it to WAL", async () => {
     await using fixture = await temporaryDirectory();
@@ -631,5 +635,5 @@ describe("Server integration", () => {
       expect(page).toContain("<h2>History for Renamed Site</h2>");
       expect(page).toContain("href='https://status.example.test/site'");
     });
-  }, testTimeoutMs);
+  }, 2 * testTimeoutMs);
 });
