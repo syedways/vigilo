@@ -10,7 +10,7 @@ import { sharedImages } from "./scripts/image-cache.mjs";
 export const docs = defineNimbusConfig({
   site: "https://vigilo.syed.page",
   title: "Vigilo",
-  description: "Monitor websites, services, and scheduled jobs with Vigilo.",
+  description: "Monitor websites, Linux resources, services, and scheduled jobs with Vigilo.",
   locale: "en",
   github: "https://github.com/syedways/vigilo",
   editPattern: "https://github.com/syedways/vigilo/edit/main/site/{path}",
@@ -35,7 +35,7 @@ export const docs = defineNimbusConfig({
         label: "Set up checks",
         collapsed: true,
         items: [
-          "monitor/http-tcp", "monitor/machines", "monitor/systemd",
+          "monitor/http-tcp", "monitor/machines", "monitor/resources", "monitor/systemd",
           "monitor/files-and-mounts", "monitor/jobs", "monitor/scripts", "monitor/microvms",
         ],
       },

@@ -1,0 +1,124 @@
+---
+title: Linux resources
+description: Collect CPU, memory, and filesystem readings, compare them in the dashboard, and set a low disk space alert.
+aiGenerated: true
+---
+
+A successful reading tells you the collector could measure free space.
+The filesystem can still be full. Use a server alert policy to decide
+how little space is acceptable and how long the shortage can last.
+
+## Take a reading on the host
+
+On Linux with [Vigilo installed](/reference/cli/#install-vigilo), save
+this [source plan](/reference/source-plans/) as `source.toml`. If you
+followed [Monitor your first website](/start/first-website/), put it
+beside the `monitor/` directory. The plan checks the host and the root
+filesystem. To measure another volume, replace `/` with its exact mountpoint.
+
+```toml title="source.toml"
+[source]
+id = "nas"
+
+[checks.machine]
+resource = "host"
+
+[checks.capacity]
+resource = "filesystem"
+path = "/"
+failure_threshold = 1
+recovery_threshold = 1
+```
+
+Run these commands as the user who will collect the readings.
+
+```sh
+vigilo config check source.toml
+vigilo collect --source nas --config source.toml
+```
+
+Look for `memory_available_bytes` on `nas-machine` and `available_bytes`
+on `nas-capacity`. This command prints one batch locally. If a result
+says `unavailable`, check that the collector can see the mountpoint and
+read the [required Linux files](/reference/local-checks/#linux-resource-readings).
+
+## Set a low space alert
+
+Use the [test server](/start/first-website/) on the same machine.
+These commands assume port 8080 and a new source named `nas`. Stop
+the server with Ctrl+C. From the directory containing `source.toml`
+and `monitor/`, create a reporting token and print the check definitions
+for the server.
+
+```sh
+vigilo token create monitor/nas.token
+vigilo config export source.toml
+```
+
+Copy the `[server.checks.nas-machine]` and `[server.checks.nas-capacity]`
+tables and their settings into `monitor/vigilo.toml`. Skip the parent
+`[server]` and `[server.checks]` headings. Add `alert_policy = "headroom"` inside
+`[server.checks.nas-capacity]`. Append these tables, replacing the token
+path with the absolute path to the file you just created.
+
+```toml
+[server.sources.nas]
+token_file = "/absolute/path/to/monitor/nas.token"
+
+[server.alert_policies.headroom]
+measurement = "available_bytes"
+below = 10737418240
+clear_at = 12884901888
+sustain = "5m"
+```
+
+The first reading below 10 GiB starts a timer. If every reading stays
+below 10 GiB, the first one at least five minutes later opens an incident.
+A fresh reading of at least 12 GiB clears it. This example sets both
+incident thresholds to one.
+
+A gap of five minutes or more interrupts the timer and can trigger a
+[missing report incident](/concepts/deadlines/). To test the warning
+without filling the disk, set `below` just above the current available bytes
+and raise `clear_at` to at least that value on your test server.
+
+## Send readings and compare them
+
+Start the server when you're ready to send reports. The server starts
+counting down to the first reporting deadline at registration.
+
+```sh
+vigilo config check monitor/vigilo.toml &&
+  vigilo server monitor/vigilo.toml
+```
+
+In a second terminal in the same working directory, send a batch now
+and repeat about every two minutes during the trial.
+
+```sh
+vigilo collect --source nas --config source.toml \
+  --queue "$PWD/monitor/nas.db" --server-url http://127.0.0.1:8080 \
+  --token-file "$PWD/monitor/nas.token"
+```
+
+If delivery fails, [inspect the queue](/operate/queues/). Printed JSON
+alone doesn't confirm delivery.
+
+1. Open **Resources** and select `nas-capacity`. Compare **Free space**
+   with the last reading. A warning can appear before an incident opens.
+2. Select `nas-machine` to see memory and load. CPU utilization needs
+   two readings from the same boot. [Compare the charts](/operate/dashboard/#compare-resource-usage)
+   to see when usage changed.
+3. In **Checks**, select `nas-capacity` to compare recent readings with
+   the [policy limits](/reference/server/#measurement-thresholds).
+   To receive an alert outside the dashboard, [configure notifications](/notify/first-notification/).
+
+Stop the test server when you finish. To keep monitoring the website
+alone, remove the two new checks, source registration, and policy before
+restarting.
+
+For regular collection on standalone Linux, add `server_url` and
+`token_file` to the [source plan](/reference/source-plans/#describe-a-source-in-toml)
+and [install systemd units](/reference/source-plans/#install-systemd-units).
+On NixOS, [add resource checks to your plan](/reference/source-plans/#add-linux-resource-checks).
+You can also collect [disk activity, network traffic, and temperatures](/reference/local-checks/#linux-resource-readings).

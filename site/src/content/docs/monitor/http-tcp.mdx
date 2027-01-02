@@ -42,6 +42,18 @@ gives the operator somewhere to go when the check fails.
 port can still reject logins. Use a [script](/monitor/scripts/) to check
 a condition on the SSH host itself.
 
+## Watch for an expiring certificate
+
+For an HTTPS site, define a [certificate policy](/reference/server/#certificate-lead-time)
+under `server.alert_policies` and set `alert_policy` on the check.
+A policy with `certificate_within = "336h"` counts a failure when a
+certificate in the verified chain has 14 days or less left. If you
+follow redirects, every hop must have a verified chain.
+
+The HTTP result can still be **Up**. In **Checks**, open the site and
+compare **Certificate lead at check** with the policy limit. The usual
+[incident thresholds](/concepts/incidents/) apply to policy failures.
+
 ## Check aggregate health
 
 An order processor can keep shipping orders while its invoice queue

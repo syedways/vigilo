@@ -341,6 +341,11 @@ the operator. The wording can change. For example, on the demo,
 {"error":{"code":"invalid_request","message":"Use an integer from 1 to 100 without leading zeros for limit"}}
 ```
 
+Use each query parameter only once. For paginated requests, Vigilo
+rejects unknown parameter names before checking values. If several
+values are invalid, it checks them in the order listed by `GET /api/v1`,
+regardless of their order in the URL.
+
 | HTTP | Code | Next step |
 | --- | --- | --- |
 | `400` | `invalid_request` | Check parameter names, values, and duplicate keys. For an invalid cursor, start again without it. |
