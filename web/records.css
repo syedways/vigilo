@@ -16,13 +16,11 @@
 }
 .records thead [data-label] {
   padding-block: 0.72rem;
+  white-space: nowrap;
 }
 .records [data-label] {
   padding: 0.48rem clamp(0.3rem, 1cqi, 0.7rem);
-  @apply min-w-0 whitespace-nowrap @max-[23rem]:px-[.18rem];
-}
-.records tbody [data-label] {
-  @apply overflow-hidden text-ellipsis;
+  @apply min-w-0 @max-[23rem]:px-[.18rem];
 }
 .records :focus-visible {
   outline-offset: -2px;
@@ -55,7 +53,7 @@
   --reveal: block;
   @apply bg-subtle;
   > [data-label] {
-    @apply overflow-visible whitespace-pre-wrap;
+    @apply whitespace-pre-wrap;
   }
 }
 .records [data-label="Time"] {

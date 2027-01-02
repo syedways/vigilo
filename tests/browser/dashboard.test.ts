@@ -145,6 +145,18 @@ async function visit(page: Page, path: string) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
+function fitsOptions(select: Locator) {
+  // Native selects can ellipsize the value without increasing scrollWidth.
+  return select.evaluate(el => {
+    const full = el.cloneNode(true) as HTMLElement;
+    full.style.cssText = "position:absolute;width:max-content";
+    el.after(full);
+    const fits = el.clientWidth >= full.clientWidth;
+    full.remove();
+    return fits;
+  });
+}
+
 function afterPaint(page: Page) {
   return page.evaluate(() => new Promise<void>(resolve => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
@@ -257,15 +269,7 @@ describe("Embedded dashboard in Chromium", () => {
     await page.setViewportSize({ width: 320, height: 812 });
     const state = page.getByLabel("Filter by incident state");
     expect(await state.inputValue()).toBe("recovered");
-    // Native selects can ellipsize the value without increasing scrollWidth.
-    expect(await state.evaluate(el => {
-      const full = el.cloneNode(true) as HTMLElement;
-      full.style.cssText = "position:absolute;width:max-content";
-      el.after(full);
-      const fits = el.clientWidth >= full.clientWidth;
-      full.remove();
-      return fits;
-    })).toBe(true);
+    expect(await fitsOptions(state)).toBe(true);
     expect((await state.boundingBox())!.y).toBe((await page.getByRole("link", { name: "Clear filters" }).boundingBox())!.y);
 
     const session = await page.context().newCDPSession(page);
@@ -690,6 +694,8 @@ describe("Embedded dashboard in Chromium", () => {
     expect(await group.isVisible()).toBe(false);
     await options.press("Enter");
     expect((await group.boundingBox())!.y).toBe((await sort.boundingBox())!.y);
+    expect(await fitsOptions(sort)).toBe(true);
+    expect(await fitsOptions(group)).toBe(true);
     await sort.selectOption("name");
     await options.press("Space");
     await search.fill("media-volume");
@@ -804,6 +810,32 @@ describe("Embedded dashboard in Chromium", () => {
       expect(await page.locator(".table-scroll").evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     }
+  }, timeout);
+
+  it("shows full reporting identifiers before expanding the row", async ({ browser }) => {
+    await using dir = await temporaryDirectory();
+    const name = "production-east-database-replication-worker-archive-01";
+    const config = await writeConfig(dir.path, {
+      auth: "none", storage: { path: join(dir.path, "state.db") },
+      agents: { [name]: await tokenFile(dir.path, "agent", randomBytes(32).toString("hex")) },
+      sources: { nas: await tokenFile(dir.path, "source", randomBytes(32).toString("hex")) },
+      checks: { [name]: { kind: "reported", source: "nas", interval: "1h", report_within: "2h" } },
+    });
+    await checkServer(config, address => withPage(browser, address, async page => {
+      for (const path of ["/reporting/agents", "/reporting/sources"]) {
+        await visit(page, path);
+        const label = page.locator(".report-table tbody th");
+        expect(await label.innerText()).toContain(name);
+        for (const width of [320, 768, 2080]) {
+          await page.setViewportSize({ width, height: 844 });
+          const clipped = await label.evaluate(cell =>
+            [cell, ...cell.querySelectorAll("a"), cell.closest(".table-scroll")!].some(el =>
+              el.clientWidth && el.scrollWidth > el.clientWidth + 1));
+          expect(clipped, path + " at " + width).toBe(false);
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        }
+      }
+    }), serverOptions);
   }, timeout);
 
   it("keeps a machine check-in separate from a late backup with both deadlines past", async ({ browser }) => {

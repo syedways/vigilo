@@ -446,7 +446,7 @@ pre.astro-code span { color: color-mix(in srgb, var(--shiki-dark, currentColor) 
 }
 /* Title bar: the filename, and the copy button at the right end (positioned
    below). The filename's extension already names the language, so the
-   language chip stays hidden here. 8 + 20 + 8 + 1px rule = 37px. */
+   language chip stays hidden here. */
 .nb-code-title {
 	display: flex;
 	align-items: center;
@@ -463,9 +463,7 @@ pre.astro-code span { color: color-mix(in srgb, var(--shiki-dark, currentColor) 
 	min-width: 0;
 	color: var(--code-fg);
 	font-weight: 500;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	overflow-wrap: anywhere;
 }
 .nb-code-title-lang {
 	display: none;
@@ -804,7 +802,6 @@ body:not(:has([data-mobile-sidebar])) [data-menu-btn] {
 	.ridge::before { display: none; }
 	.ridge h1, .ridge [data-slot="breadcrumbs"] { max-width: 100%; }
 	.ridge h1 { font-size: clamp(1.75rem, 8.2vw, 2rem); }
-	.ridge [data-slot="breadcrumbs"] :is(a,span) { max-width: none; white-space: normal; overflow-wrap: anywhere; }
 	.lead { font-size: 1.0625rem; margin-block: .75rem .5rem; }
 	[data-nb-sidebar-filter-input] { font-size: 1rem; }
 	.docs-content { font-size: 1rem; }
